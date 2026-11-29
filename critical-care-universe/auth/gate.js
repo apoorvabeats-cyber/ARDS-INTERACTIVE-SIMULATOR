@@ -6,7 +6,7 @@
   "use strict";
 
   var CFG = window.CCU_AUTH_CONFIG || {};
-  var APP_SRC = "./assets/startup.js?v=20261129c";   /* the original, unchanged startup script */
+  var APP_SRC = "./assets/startup.js?v=20261129e";   /* the original, unchanged startup script */
   var MIN_PW = 8;
   var WATCH_MS = 120000;                              /* re-check approval while the app is open */
 
