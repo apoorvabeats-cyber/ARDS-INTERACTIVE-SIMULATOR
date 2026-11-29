@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { createSfx } from "./critical-care-universe/universe/sfx.js?v=20261122g";
-import { buildRooms } from "./hub-rooms.js?v=20261129a";
+import { buildRooms } from "./hub-rooms.js?v=20261129b";
 
 const gate = document.getElementById("icu-gate");
 const canvas = document.getElementById("lobby");

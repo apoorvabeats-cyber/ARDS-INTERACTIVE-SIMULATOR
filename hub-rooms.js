@@ -535,12 +535,17 @@ export function buildRooms(T, env) {
       putModel(g, mc, { scale: 0.3, x, y: 0.935, z: b.z + 0.33, ry: 0 });
       stool(g, x, b.z + 1.55, 0.5); putModel(g, hc, { scale: 0.68, x, z: b.z + 1.5, ry: Math.PI });
     }),
-    path: () => Promise.all(["mic2", "seat_ph"].map(getGLB)).then(([mc, ph]) => {
+    path: () => Promise.all(["mic2", "seat_ph", "mic3", "seat_hc"].map(getGLB)).then(([mc, ph, m3, hc]) => {
       /* a small lab desk in the left back corner with a microscope and a physician in an office chair; the person sits at its open end and faces the room */
-      const g = out.path, x = -3.7, z = 6.8, desk = new T.Group(); desk.position.set(x, 0, z); g.add(desk);
-      B(1.3, 0.04, 0.7, M(0xffffff, { roughness: 0.2 }), 0, 0.76, 0, desk); [-1, 1].forEach((sx) => [-1, 1].forEach((sz) => B(0.04, 0.74, 0.04, steel, sx * 0.6, 0.37, sz * 0.31, desk))); B(1.3, 0.02, 0.03, emit(ACC.path, 1.4), 0, 0.745, 0.34, desk);
-      putModel(g, mc, { scale: 0.237, x, y: 0.78, z: z + 0.12, ry: 0 });
-      putModel(g, ph, { scale: 0.7, x, z: z + 0.9, ry: Math.PI });
+      const g = out.path, lab = (x, z) => { const desk = new T.Group(); desk.position.set(x, 0, z); g.add(desk);
+        B(1.3, 0.04, 0.7, M(0xffffff, { roughness: 0.2 }), 0, 0.76, 0, desk); [-1, 1].forEach((sx) => [-1, 1].forEach((sz) => B(0.04, 0.74, 0.04, steel, sx * 0.6, 0.37, sz * 0.31, desk))); B(1.3, 0.02, 0.03, emit(ACC.path, 1.4), 0, 0.745, 0.34, desk); };
+      lab(-3.7, 6.8);
+      putModel(g, mc, { scale: 0.237, x: -3.7, y: 0.78, z: 6.92, ry: 0 });
+      putModel(g, ph, { scale: 0.7, x: -3.7, z: 7.7, ry: Math.PI });
+      /* the right back corner mirrors it: a second desk with the third microscope and a scientist on a stool (clear of the organ cases, which end at z 5.5) */
+      lab(3.7, 6.8);
+      putModel(g, m3, { scale: 0.237, x: 3.7, y: 0.78, z: 6.92, ry: 0 });
+      stool(g, 3.7, 7.65, 0.45); putModel(g, hc, { scale: 0.68, x: 3.7, z: 7.6, ry: Math.PI });
     })
   };
   const dressed = {};
