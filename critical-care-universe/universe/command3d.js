@@ -11,10 +11,11 @@
        the real pages take over, from the same pose, a few steps inside.
    buildSuite(T, scene, P, H, env, {gateSet}) -> { doors, update(t,dt), clamp(x,z), hits, rooms }          */
 
-import { buildOutdoor } from "./outdoor3d.js?v=20261126k";
+import { buildOutdoor } from "./outdoor3d.js?v=20261129d";
+import { loadGLB, fit } from "./scene-models.js?v=20261129a";
 import { loadVisitorCopy, createVisitor } from "./visitor-avatar.js?v=20261124g";
 import { liveUpdates } from "./live-updates.js?v=20261128a";
-import { buildUpper } from "./upper-level.js?v=20261126r";
+import { buildUpper } from "./upper-level.js?v=20261129a";
 import { loadAvatar, createRigDoctor } from "./doctor-rig.js?v=20261126m";
 
 export function buildSuite(T, S, P, H, env, opt = {}) {
@@ -433,6 +434,16 @@ export function buildSuite(T, S, P, H, env, opt = {}) {
     const v = createVisitor(T, gl, { mode: "sit", height: 1.68 }), sx = cxA + 3.15 + 0.6, sz = -7.4 - 1.35; aud.add(v.group);
     v.group.position.set(sx, 0.64 - v.hipsHeight, sz + 0.06); v.group.rotation.y = Math.PI;       /* faces the exit end of the hall, like every seat */
     visitors.push({ v, kind: "sit" });
+  }).catch(() => {});
+  /* ordinary people in the audience: three small groups of three (a Meshy model each) sitting in the seat blocks, in rows 0, 1 and 3 so every group has
+     empty rows in front and behind it and the hall stays airy. Each group takes three seats side by side (1.8 m, the seat pitch is 0.6 m), faces the exit
+     end like every seat, and sits inside the solid seat blocks, so the visitor can never walk into anyone. The seat taken by the existing seated visitor
+     (right block, row 1, second seat) is left alone. */
+  loadGLB("trio").then((gl) => {
+    [[-1, 1, 2], [1, 3, 2], [1, 0, 3]].forEach(([side, r, c]) => {
+      const w = fit(T, gl.scene.clone(true), "trio", { scale: 0.95 });
+      w.position.set(cxA + side * (3.15 + c * 0.6), 0, -7.4 - r * 1.35 - 0.27); w.rotation.y = Math.PI; aud.add(w);
+    });
   }).catch(() => {});
   /* a third visitor strolls the plaza outside the exit */
   const plazaPts = [[cxA - 5.5, -34.0], [cxA + 5.5, -34.8], [cxA + 5.0, -36.4], [cxA - 5.0, -35.6]];

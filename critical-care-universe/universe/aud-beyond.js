@@ -84,6 +84,15 @@
       m4.makeTranslation(x, 0.45, z); sb.setMatrixAt(q, m4); m4.makeTranslation(x, 0.75, z + 0.24); sk.setMatrixAt(q, m4); m4.makeTranslation(x, 0.21, z); sl.setMatrixAt(q, m4); q++;
     }
     [sb, sk, sl].forEach((m) => { m.instanceMatrix.needsUpdate = true; g.add(m); });
+    /* the same three small groups of ordinary people as in the real auditorium (command3d.js): rows 0, 1 and 3, three seats each, facing the exit end */
+    try {
+      import("./scene-models.js?v=20261129a").then((sm) => sm.loadGLB("trio").then((gl) => {
+        [[-1, 1, 2], [1, 3, 2], [1, 0, 3]].forEach(([side, r, c]) => {
+          const w = sm.fit(THREE, gl.scene.clone(true), "trio", { scale: 0.95 });
+          w.position.set(cxA + side * (3.15 + c * 0.6), 0, -7.4 - r * 1.35 - 0.27); w.rotation.y = Math.PI; g.add(w);
+        });
+      })).catch(() => {});
+    } catch (e) { /* an old browser without dynamic import: the empty seats stay */ }
     return g;
   };
 })();

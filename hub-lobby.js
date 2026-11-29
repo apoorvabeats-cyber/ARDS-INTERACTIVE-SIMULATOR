@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { createSfx } from "./critical-care-universe/universe/sfx.js?v=20261122g";
-import { buildRooms } from "./hub-rooms.js?v=20261124a";
+import { buildRooms } from "./hub-rooms.js?v=20261129c";
 
 const gate = document.getElementById("icu-gate");
 const canvas = document.getElementById("lobby");
@@ -499,6 +499,7 @@ if (!gate || !canvas || !document.body.classList.contains("icu-gate")) {
     if (mode !== "look" || !DOORS[kind]) return;
     mode = "go";
     window.doorChosen = true;
+    try { R.dress(kind); } catch (err) {}                        /* the Meshy scanners, microscopes and people load as the door slides open */
     clearTimeout(window.hubVoiceTimer);
     clearTimeout(leaveTimer);
     leaveTimer = setTimeout(() => finish(kind), calm ? 40 : kind === "aud" ? 6500 : kind === "rad" ? 60000 : 16000);
