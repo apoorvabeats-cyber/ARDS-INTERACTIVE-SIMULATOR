@@ -250,6 +250,7 @@ export function buildRooms(T, env) {
     /* a label on the left wall and the safety sign */
     const sn = sign("MICROBIOLOGY", col, 2.4); sn.position.set(0, 3.05, 0.2); sn.rotation.y = 0; g.add(sn);
     g.userData.stand = { z: bz - 2.6, x: 0 };
+    g.userData.ms2 = ms2; g.userData.bench = { x: bx, z: bz };
     return g;
   }
 
@@ -392,7 +393,7 @@ export function buildRooms(T, env) {
   const backScreen = (g0, w, h, draw, y, x, o) => { const s = holo(w, h, draw, 5, o); s.position.set(x || 0, y || 1.75, ROOMD - 0.12); s.rotation.y = Math.PI; g0.add(s); return s; };
 
   function xrayRoom(col) {
-    const g0 = new T.Group(); g0.add(techShell(col)); const g = new T.Group(); g.position.z = ROOMD * 0.5; g0.add(g);
+    const g0 = new T.Group(); g0.add(techShell(col)); const g = new T.Group(); g.position.z = ROOMD * 0.5; g0.add(g); g0.userData.machine = g;
     /* motorised table with a floating detector tray */
     B(0.9, 0.12, 2.1, pearl, 0, 0.8, 0, g); B(0.5, 0.7, 0.9, graphite, 0, 0.42, 0, g); B(0.84, 0.03, 2.0, M(0x2a3a58, { roughness: 0.25, metalness: 0.4 }), 0, 0.875, 0, g); B(0.5, 0.03, 0.4, emit(col, 1.2), 0, 0.89, 0.25, g); [-1, 1].forEach((s) => B(0.03, 0.04, 2.1, emit(col, 1.6), s * 0.44, 0.8, 0, g));
     const pt = patient(col, true); pt.position.set(0, 0.9, 0.05); g.add(pt);
@@ -409,7 +410,7 @@ export function buildRooms(T, env) {
     return g0;
   }
   function ctRoom(col) {
-    const g0 = new T.Group(); g0.add(techShell(col)); const g = new T.Group(); g.position.z = ROOMD * 0.66; g.scale.setScalar(0.85); g0.add(g);
+    const g0 = new T.Group(); g0.add(techShell(col)); const g = new T.Group(); g.position.z = ROOMD * 0.66; g.scale.setScalar(0.85); g0.add(g); g0.userData.machine = g;
     const sh = new T.Shape(); sh.moveTo(-1.1, 0); sh.lineTo(1.1, 0); sh.lineTo(1.1, 2.25); sh.lineTo(-1.1, 2.25); sh.closePath();
     const hole = new T.Path(); hole.absarc(0, 1.2, 0.54, 0, Math.PI * 2, true); sh.holes.push(hole);
     mesh(new T.ExtrudeGeometry(sh, { depth: 0.95, bevelEnabled: true, bevelSize: 0.05, bevelThickness: 0.05, bevelSegments: 3, curveSegments: 48 }), pearl, 0, 0, 0, g);
@@ -430,7 +431,7 @@ export function buildRooms(T, env) {
     return g0;
   }
   function mriRoom(col) {
-    const g0 = new T.Group(); g0.add(techShell(col)); const g = new T.Group(); g.position.z = ROOMD * 0.64; g.scale.setScalar(0.85); g0.add(g);
+    const g0 = new T.Group(); g0.add(techShell(col)); const g = new T.Group(); g.position.z = ROOMD * 0.64; g.scale.setScalar(0.85); g0.add(g); g0.userData.machine = g;
     const pts = [[0.42, 0], [0.92, 0], [1.05, 0.12], [1.05, 1.55], [0.92, 1.7], [0.42, 1.7], [0.4, 1.5], [0.4, 0.2]].map(([x, y]) => new T.Vector2(x, y));
     const shell2 = mesh(new T.LatheGeometry(pts, 72), M(0xf4f7fb, { roughness: 0.25, metalness: 0.15, emissive: 0xd3deec, emissiveIntensity: 0.42, side: T.DoubleSide }), 0, 1.2, 0.0, g); shell2.rotation.x = Math.PI / 2;
     B(1.8, 0.3, 1.5, pearl, 0, 0.12, 0.85, g); const cr1 = emit(col, 2.0), cr2 = emit(col, 2.0); mesh(new T.TorusGeometry(0.44, 0.03, 10, 90), cr1, 0, 1.2, -0.02, g); mesh(new T.TorusGeometry(0.44, 0.03, 10, 90), cr2, 0, 1.2, 1.72, g); mesh(new T.TorusGeometry(1.06, 0.02, 8, 90), cr1, 0, 1.2, 0.85, g).scale.z = 1;
@@ -496,7 +497,57 @@ export function buildRooms(T, env) {
     return g;
   }
 
+  /* =================================================================== MESHY MODELS
+     Real scanners, microscopes and people (small GLB files in ./models/scene), loaded the first time a door is chosen, so the lobby opens as fast as before.
+     dress("rad") swaps the three procedural scanners for the X-ray, CT and MRI models and adds a pair of doctors reading a film, a patient and a nurse;
+     dress("micro") and dress("path") put a microscope on the bench with a person sitting at it. If a file cannot load, the procedural room stays as it was.
+     Every piece is placed on a plan with clear gaps (at least 0.3 m between any two pieces and the walls, nothing within 1 m of the doorway where the
+     visitor stands), faces where it belongs, and nothing is added to the hit list, so nothing can be tapped by mistake. Sizes are real: a person is 1.6 to 1.8 m. */
+  const MODELS = {}; let gltfMod = null;
+  const getGLB = (n) => MODELS[n] || (MODELS[n] = (gltfMod || (gltfMod = import("three/addons/loaders/GLTFLoader.js"))).then((m) => new Promise((res, rej) => new m.GLTFLoader().load(new URL("./models/scene/" + n + ".glb", import.meta.url).href, res, undefined, rej))));
+  /* stand a model on the floor at (x, y, z): its footprint centred there, `scale` times the 1.9 unit model, turned `ry` about the vertical (it faces +z when ry = 0) */
+  const putModel = (parent, gl, o) => {
+    const sc = gl.scene.clone(true), wrap = new T.Group(), inner = new T.Group(); inner.add(sc); wrap.add(inner);
+    const b = new T.Box3().setFromObject(sc), c = b.getCenter(new T.Vector3());
+    inner.position.set(-c.x, -b.min.y, -c.z); wrap.scale.setScalar(o.scale); wrap.position.set(o.x, o.y || 0, o.z); wrap.rotation.y = o.ry || 0;
+    sc.traverse((m) => { if (m.isMesh) m.frustumCulled = false; });
+    parent.add(wrap); return wrap;
+  };
+  const faceTo = (fx, fz, tx, tz) => Math.atan2(tx - fx, tz - fz);
+  const stool = (parent, x, z, h) => { const g = new T.Group(); g.position.set(x, 0, z); parent.add(g); C(0.2, 0.2, 0.05, graphite, 0, h, 0, g, 24); C(0.025, 0.025, h, steel, 0, h / 2, 0, g, 8); C(0.22, 0.22, 0.03, steel, 0, 0.02, 0, g, 6); return g; };
+  const dressers = {
+    rad: () => Promise.all(["xray", "radixact", "mri", "doc_xray", "patient", "nurse"].map(getGLB)).then(([xr, ct, mr, dx, pt, nu]) => {
+      const rooms = out.rad.userData.rooms, swap = (k) => { const m = rooms[k].children[0].userData.machine; if (m) m.visible = false; };
+      /* X-ray room: the table runs front to back, left of the control booth; the film readers stand left of it, facing the big viewer on the back wall */
+      swap("rx"); putModel(rooms.rx, xr, { scale: 1.3, x: -0.25, z: 3.25, ry: Math.PI / 2 });
+      putModel(rooms.rx, dx, { scale: 0.92, x: -1.95, z: 5.0, ry: faceTo(-1.95, 5.0, 0, 6.2) });
+      /* CT room: gantry at the back, couch toward the door; the patient waits to its left */
+      swap("rct"); putModel(rooms.rct, ct, { scale: 1.4, x: -0.3, z: 4.5, ry: Math.PI });
+      putModel(rooms.rct, pt, { scale: 0.853, x: -1.9, z: 3.4, ry: faceTo(-1.9, 3.4, -0.3, 4.5) });
+      /* MRI room: the same plan, with the technologist beside the couch */
+      swap("rmri"); putModel(rooms.rmri, mr, { scale: 1.35, x: -0.3, z: 4.55, ry: Math.PI });
+      putModel(rooms.rmri, nu, { scale: 0.874, x: -1.9, z: 3.4, ry: faceTo(-1.9, 3.4, -0.3, 4.55) });
+    }),
+    micro: () => Promise.all(["mic1", "seat_hc"].map(getGLB)).then(([mc, hc]) => {
+      /* the island bench: the second (procedural) microscope gives way to the Meshy one, its eyepieces toward the back of the bench where a scientist sits on a stool, facing the visitor */
+      const g = out.micro, b = g.userData.bench, x = b.x + 0.95;
+      g.userData.ms2.visible = false;
+      putModel(g, mc, { scale: 0.3, x, y: 0.935, z: b.z + 0.33, ry: 0 });
+      stool(g, x, b.z + 1.55, 0.5); putModel(g, hc, { scale: 0.68, x, z: b.z + 1.5, ry: Math.PI });
+    }),
+    path: () => Promise.all(["mic2", "seat_ph"].map(getGLB)).then(([mc, ph]) => {
+      /* a small lab desk in the left back corner with a microscope and a physician in an office chair; the person sits at its open end and faces the room */
+      const g = out.path, x = -3.7, z = 6.8, desk = new T.Group(); desk.position.set(x, 0, z); g.add(desk);
+      B(1.3, 0.04, 0.7, M(0xffffff, { roughness: 0.2 }), 0, 0.76, 0, desk); [-1, 1].forEach((sx) => [-1, 1].forEach((sz) => B(0.04, 0.74, 0.04, steel, sx * 0.6, 0.37, sz * 0.31, desk))); B(1.3, 0.02, 0.03, emit(ACC.path, 1.4), 0, 0.745, 0.34, desk);
+      putModel(g, mc, { scale: 0.237, x, y: 0.78, z: z + 0.12, ry: 0 });
+      putModel(g, ph, { scale: 0.7, x, z: z + 0.9, ry: Math.PI });
+    })
+  };
+  const dressed = {};
+  const dress = (k) => (dressers[k] ? dressed[k] || (dressed[k] = dressers[k]().catch(() => {})) : Promise.resolve());
+
   still = true; const out = { micro: buildMicro(), path: buildPath(), icu: buildIcu(), rad: (still = false, buildRad()), hits, PASS, ROOMW, ROOMD };
+  out.dress = dress;
   out.update = (t) => { for (let i = 0; i < anims.length; i += 1) anims[i](t); };
   return out;
 }

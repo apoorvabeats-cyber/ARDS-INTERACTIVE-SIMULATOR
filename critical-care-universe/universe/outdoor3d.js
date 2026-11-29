@@ -4,6 +4,8 @@
    Everything is unlit (baked colours multiplied by a time-of-day tint), so it costs little and never leaks light into the interior rooms.
    buildOutdoor(T, scene, { cx, cz }) -> { group, groundY(x,z), clamp(x,z), exitness(x,z), update(t,dt,camPos,visible), info }                       */
 
+import { loadGLB, cloneOwn, fit, flapBird } from "./scene-models.js?v=20261129a";
+
 export function buildOutdoor(T, S, opt = {}) {
   const LOW = typeof matchMedia === "function" && matchMedia("(pointer:coarse)").matches;
   const cx = opt.cx == null ? -15.3 : opt.cx, cz = opt.cz == null ? -22.2 : opt.cz;
@@ -245,6 +247,19 @@ export function buildOutdoor(T, S, opt = {}) {
   if (night < 0.6) for (let i = 0; i < 7; i++) {
     const g = new T.Group(), w1 = new T.Mesh(wingG, birdM), w2 = new T.Mesh(wingG, birdM); w2.scale.x = -1; g.add(w1, w2); g.userData = { w1, w2, a: rnd() * 6.28, r: 18 + rnd() * 30, y: 14 + rnd() * 16, sp: 0.18 + rnd() * 0.2, ph: rnd() * 6 }; g.scale.setScalar(1.0 + rnd() * 0.6); OUT.add(g); birds.push(g);
   }
+  /* real birds on the wing: each procedural pair of wings is swapped for a Meshy bird whose wings flap in the vertex shader. Orbits are spaced
+     4.3 m apart in radius and stepped in height, so two birds never cross paths. If the models cannot load, the dark wing shapes stay. */
+  birds.forEach((b, i) => { b.userData.r = 18 + i * 4.3; b.userData.y = 13 + ((i * 7) % 5) * 3.2; });
+  if (birds.length) Promise.all([loadGLB("bird1"), loadGLB("bird2")]).then((gl) => {
+    birds.forEach((b, i) => {
+      const nm = i % 2 ? "bird2" : "bird1", o = cloneOwn(T, gl[i % 2].scene), w = fit(T, o, nm, { scale: i % 2 ? 0.55 : 0.5 });
+      /* the outdoors is unlit (baked colours), so the birds use their own colour map unlit too, dimmed a little toward dusk */
+      o.traverse((m) => { if (m.isMesh) { const mt = m.material; m.material = new T.MeshBasicMaterial({ map: mt.map || null, color: new T.Color(0xffffff).multiplyScalar(1 - night * 0.6), side: T.DoubleSide, fog: false, transparent: !!mt.transparent, alphaTest: mt.alphaTest || 0 }); } });
+      w.position.y = -w.userData.size.h / 2;
+      b.userData.fl = flapBird(T, o, { phase: i * 1.7, hz: 3.4 + (i % 3) * 0.5, amp: 0.5 });
+      b.userData.w1.visible = false; b.userData.w2.visible = false; b.add(w);
+    });
+  }).catch(() => {});
   let flies = null;
   if (night > 0.4) {
     const n = LOW ? 40 : 90, pos = new Float32Array(n * 3), seed = [];
@@ -282,7 +297,7 @@ export function buildOutdoor(T, S, opt = {}) {
     signTex.offset.x = (t * 0.045) % 1;
     logo.rotation.y = t * spinRate;
     clouds.forEach((c) => { c.position.x += dt * c.userData.v * 0.35; if (c.position.x > 150) c.position.x = -150; });
-    birds.forEach((b) => { const d = b.userData; d.a += dt * d.sp; b.position.set(cx + Math.sin(d.a) * d.r * 1.4, d.y + Math.sin(d.a * 2 + d.ph) * 1.5, cz - 36 + Math.cos(d.a) * d.r); b.rotation.y = d.a + (d.sp > 0 ? Math.PI / 2 : -Math.PI / 2); const f = Math.sin(t * 9 + d.ph) * 0.55; d.w1.rotation.z = f; d.w2.rotation.z = -f; });
+    birds.forEach((b) => { const d = b.userData; d.a += dt * d.sp; b.position.set(cx + Math.sin(d.a) * d.r * 1.4, d.y + Math.sin(d.a * 2 + d.ph) * 1.5, cz - 36 + Math.cos(d.a) * d.r); b.rotation.y = d.a + (d.sp > 0 ? Math.PI / 2 : -Math.PI / 2); if (d.fl) d.fl.uT.value = t; else { const f = Math.sin(t * 9 + d.ph) * 0.55; d.w1.rotation.z = f; d.w2.rotation.z = -f; } });
     if (flies) { const p = flies.geometry.attributes.position, sd = flies.userData.seed; for (let i = 0; i < sd.length; i++) p.setXYZ(i, sd[i][0] + Math.sin(t * 0.5 + sd[i][3]) * 1.2, sd[i][1] + Math.sin(t * 0.9 + sd[i][3] * 2) * 0.35, sd[i][2] + Math.cos(t * 0.4 + sd[i][3]) * 1.2); p.needsUpdate = true; flies.material.opacity = 0.55 + 0.4 * Math.sin(t * 2.2); }
   }
   return { group: OUT, groundY, clamp, exitness, update, info: { hour, phase, label, night, cx, cz, RS, R0, sunrise: sr, sunset: ss, lat, lon } };

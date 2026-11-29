@@ -10,6 +10,8 @@
 import { loadGLB, assetURL, assignModels, makePatient, placeMask, placeTube, shrinkTextures, FLOOR } from "./icu-actors.js?v=20261125c";
 
 import { buildBed } from "./icu-bed.js?v=20261120j";
+import { loadGLB as loadSceneGLB, fit as fitScene } from "./scene-models.js?v=20261129a";
+
 export function buildWard(T, S, R, P, H) {
   const V = T.Vector3, G = new T.Group(); G.name = "ward"; S.add(G);
   const CW = 5, CD = 3.8, FZ = 3.6, HT = 3.3, GH = 3.0, XS = [-5, 0, 5];
@@ -154,6 +156,12 @@ export function buildWard(T, S, R, P, H) {
     g.position.set(wx, 0, row * FZ); if (row > 0) g.rotation.y = Math.PI; G.add(g);
     BPs[i] = [wx, row * (FZ + CD / 2)]; BA[i] = Math.atan2(BPs[i][0], -BPs[i][1]);
     const c = { i, g, open: 0, target: 0, p };
+    /* a crash cart (Meshy model) in every bay, against the side wall between the bed and the glass: 0.65 m clear of the bed's foot end, 0.25 m off the wall,
+       and outside the 1.6 m ring the bed camera orbits on, so nothing can touch the bed, the other equipment, the door or the camera. Front-row bays take it on one side and back-row bays (turned round) on the other, so in the ward every cart sits on the same side of its bay and no two stand back to back. */
+    loadSceneGLB("cart").then((gl) => {
+      const w = fitScene(T, gl.scene.clone(true), "cart"), sd = row < 0 ? 1 : -1;
+      w.position.set(sd * 2.0, 0, -1.0); w.rotation.y = -sd * (Math.PI / 2 - 0.25); w.userData.part = "Crash cart"; g.add(w);
+    }).catch(() => {});
 
     /* floor, back wall, head wall */
     const fl = mesh(new T.PlaneGeometry(CW, CD), new T.MeshStandardMaterial({ map: cubTex, roughness: 0.3, metalness: 0.1, envMap: env, envMapIntensity: 0.7 }), 0, 0.004, -CD / 2, g); fl.rotation.x = -Math.PI / 2;

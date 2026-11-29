@@ -8,6 +8,7 @@
 import { buildMemoryHall } from "./memory-hall.js?v=20261124g";
 import { buildPathoHall, PATHO_CLIPS } from "./pathodynamics-hall.js?v=20261126r";
 import { play as clipPlay, preload as clipPreload } from "./voice-clips.js?v=20261124g";
+import { stageActors } from "./scene-models.js?v=20261129a";
 
 export function buildUpper(T, c) {
   const { G, M, E, mesh, bx, cyl, pl, ctex, dcv, makeDoor, wallMat, slats, acoustic, cyan, cyanDim, white, dark, metal, LOW, AU, cxA, ZC, MDTC, RHN } = c;
@@ -292,6 +293,8 @@ export function buildUpper(T, c) {
   const podHolo = ctex(640, 300, (g, w, h) => { panelBg(g, w, h, "rgba(4,20,40,.85)", "rgba(8,48,79,.85)"); frame(g, w, h, "#36d6ff", 5); txt(g, "VIDEO LIBRARY", w / 2, 100, 62, "#eaf6ff", "center", 800, "#36d6ff"); txt(g, "Tap to choose a video", w / 2, 180, 36, "#9fe8ff", "center", 500); txt(g, "15 procedures", w / 2, 235, 28, "#7fa6c8", "center", 500); });
   const holoPs = [];
   [-1, 1].forEach((k) => { const holoP = new T.Mesh(new T.PlaneGeometry(1.5, 1.5 * 300 / 640), basic(podHolo, { transparent: true, opacity: 0.95 })); holoP.position.set(-0.3 * k, 1.95, 0); holoP.rotation.y = k < 0 ? PI / 2 : -PI / 2; holoP.userData.vhall = "podium"; pod.add(holoP); holoPs.push(holoP); });
+  /* the stage people (Meshy models): a doctor waving with the left hand in the pocket, a nurse, and a doctor walking an arc behind the podium */
+  const stage = stageActors(T, { parent: hall, x: S.x, y: Y0, z: S.z });
   /* ceiling: concentric light rings and the caduceus */
   mesh(new T.CircleGeometry(HR, 72), M(0x0a1017, { roughness: 0.9, side: T.DoubleSide }), HC.x, YC, HC.z, hall).rotation.x = PI / 2;
   [2.9, 4.6, 6.6, 8.6].forEach((r, i) => { const t = mesh(new T.TorusGeometry(r, i ? 0.05 : 0.09, 8, 96), E(i === 0 ? 0x36d6ff : i === 1 ? 0xeaf6ff : 0x2a7fb8, 2), S.x, YC - 0.06, S.z, hall); t.rotation.x = PI / 2; });
@@ -416,7 +419,7 @@ export function buildUpper(T, c) {
         opts.push([px, S.z + s * (AISLE - 0.18)]); opts.push([S.x - r * Math.cos(PHI1 + 0.03), S.z + s * r * Math.sin(PHI1 + 0.03)]);
         let bo = null, bd = 1e9; opts.forEach((o) => { const d = (o[0] - px) ** 2 + (o[1] - pz) ** 2; if (d < bd) { bd = d; bo = o; } }); px = bo[0]; pz = bo[1]; } }
     { const b2 = towerBlock; if (px > b2.x0 && px < b2.x1 && pz > b2.z0 && pz < b2.z1 && !(doorRectAt(1) && inR(b2.except, px, pz))) { const dl = px - b2.x0, dr = b2.x1 - px, dt = pz - b2.z0, db = b2.z1 - pz, m = Math.min(dl, dr, db); if (m === dl) px = b2.x0; else if (m === dr) px = b2.x1; else pz = b2.z1; } }
-    [{ x: cxA, z: -12.6, r: 1.45 }, { x: S.x, z: S.z, r: 0.95 }].forEach((o) => { const dx = px - o.x, dz = pz - o.z, l = Math.hypot(dx, dz); if (l < o.r) { const k = o.r / (l || 1e-6); px = o.x + (l ? dx * k : o.r); pz = o.z + (l ? dz * k : 0); } });
+    [{ x: cxA, z: -12.6, r: 1.45 }, { x: S.x, z: S.z, r: 0.95 }].concat(stage.circles).forEach((o) => { const dx = px - o.x, dz = pz - o.z, l = Math.hypot(dx, dz); if (l < o.r) { const k = o.r / (l || 1e-6); px = o.x + (l ? dx * k : o.r); pz = o.z + (l ? dz * k : 0); } });
     { const q = mem.solid(px, pz); px = q[0]; pz = q[1]; } { const q = ph.solid(px, pz); px = q[0]; pz = q[1]; }
     return [px, pz];
   }
@@ -444,6 +447,7 @@ export function buildUpper(T, c) {
       } else if (!vid.paused && !theatre) { menu(); }
     } else if (!vid.paused && !theatre) { menu(); }
     mem.update(t, dt, cam, up.level === 1 && top.visible); ph.update(t, dt, cam, up.level === 1 && top.visible);
+    stage.update(t, sdt, cam, !!cam && up.level === 1 && top.visible && inHall(cam));
     wasLvl = lift.level;
   }
   function tap(kind, hit) {
