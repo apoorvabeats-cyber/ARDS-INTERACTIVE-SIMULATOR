@@ -11,7 +11,7 @@
        the real pages take over, from the same pose, a few steps inside.
    buildSuite(T, scene, P, H, env, {gateSet}) -> { doors, update(t,dt), clamp(x,z), hits, rooms }          */
 
-import { buildOutdoor } from "./outdoor3d.js?v=20261129a";
+import { buildOutdoor } from "./outdoor3d.js?v=20261129d";
 import { loadGLB, fit } from "./scene-models.js?v=20261129a";
 import { loadVisitorCopy, createVisitor } from "./visitor-avatar.js?v=20261124g";
 import { liveUpdates } from "./live-updates.js?v=20261128a";

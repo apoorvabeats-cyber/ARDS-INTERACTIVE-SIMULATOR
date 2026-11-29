@@ -464,6 +464,7 @@ export function buildRooms(T, env) {
     B(0.1, 1.0, 0.1, steel, -1.2, 2.8, -0.6, g); B(0.07, 0.07, 1.1, steel, -1.2, 2.3, -0.1, g); B(0.9, 0.56, 0.05, dark, -1.2, 1.9, 0.5, g);
     const m2 = holo(0.84, 0.5, (c, w, h, t) => { viewer(c, w, h, col, "ECHO · A4C", "LV EF 58 %"); c.save(); c.translate(w * 0.16, 36); echoFrame(c, w * 0.68, h - 40, t); c.restore(); }, 6); m2.position.set(-1.2, 1.9, 0.47); m2.rotation.y = Math.PI; g.add(m2);
     backScreen(g0, 3.0, 1.6, (c, w, h, t) => { viewer(c, w, h, col, "ULTRASOUND", "REAL-TIME · NO RADIATION"); c.save(); c.translate(w * 0.04, 48); echoFrame(c, w * 0.56, h - 64, t); c.restore(); c.fillStyle = "#6fa2d8"; c.font = "600 22px Figtree, system-ui, sans-serif"; [["LVEF", "58 %"], ["TAPSE", "22 mm"], ["IVC", "1.6 cm"], ["E/e'", "8.4"]].forEach(([k, v], i) => { c.fillStyle = "#6fa2d8"; c.fillText(k, w * 0.66, 100 + i * 56); c.fillStyle = "#eaf6ff"; c.font = "700 28px Figtree, system-ui, sans-serif"; c.fillText(v, w * 0.8, 100 + i * 56); c.font = "600 22px Figtree, system-ui, sans-serif"; }); }, 1.75);
+    g0.userData.machine = cart;
     return g0;
   }
 
@@ -516,7 +517,7 @@ export function buildRooms(T, env) {
   const faceTo = (fx, fz, tx, tz) => Math.atan2(tx - fx, tz - fz);
   const stool = (parent, x, z, h) => { const g = new T.Group(); g.position.set(x, 0, z); parent.add(g); C(0.2, 0.2, 0.05, graphite, 0, h, 0, g, 24); C(0.025, 0.025, h, steel, 0, h / 2, 0, g, 8); C(0.22, 0.22, 0.03, steel, 0, 0.02, 0, g, 6); return g; };
   const dressers = {
-    rad: () => Promise.all(["xray", "radixact", "mri", "doc_xray", "patient", "nurse"].map(getGLB)).then(([xr, ct, mr, dx, pt, nu]) => {
+    rad: () => Promise.all(["xray", "radixact", "mri", "doc_xray", "patient", "nurse", "us"].map(getGLB)).then(([xr, ct, mr, dx, pt, nu, us]) => {
       const rooms = out.rad.userData.rooms, swap = (k) => { const m = rooms[k].children[0].userData.machine; if (m) m.visible = false; };
       /* X-ray room: the table runs front to back, left of the control booth; the film readers stand left of it, facing the big viewer on the back wall */
       swap("rx"); putModel(rooms.rx, xr, { scale: 1.3, x: -0.25, z: 3.25, ry: Math.PI / 2 });
@@ -527,6 +528,8 @@ export function buildRooms(T, env) {
       /* MRI room: the same plan, with the technologist beside the couch */
       swap("rmri"); putModel(rooms.rmri, mr, { scale: 1.35, x: -0.3, z: 4.55, ry: Math.PI });
       putModel(rooms.rmri, nu, { scale: 0.874, x: -1.9, z: 3.4, ry: faceTo(-1.9, 3.4, -0.3, 4.55) });
+      /* Ultrasound room: the Samsung cart stands right of the couch with its screen turned to the stool where the sonographer sits */
+      swap("rus"); putModel(rooms.rus, us, { scale: 0.82, x: 1.25, z: ROOMD * 0.55 + 0.5, ry: faceTo(1.25, ROOMD * 0.55 + 0.5, -1.0, ROOMD * 0.55 + 0.9) });
     }),
     micro: () => Promise.all(["mic1", "seat_hc"].map(getGLB)).then(([mc, hc]) => {
       /* the island bench: the second (procedural) microscope gives way to the Meshy one, its eyepieces toward the back of the bench where a scientist sits on a stool, facing the visitor */

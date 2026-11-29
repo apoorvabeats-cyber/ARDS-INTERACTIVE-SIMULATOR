@@ -162,6 +162,11 @@ export function buildWard(T, S, R, P, H) {
       const w = fitScene(T, gl.scene.clone(true), "cart"), sd = row < 0 ? 1 : -1;
       w.position.set(sd * 2.0, 0, -1.0); w.rotation.y = -sd * (Math.PI / 2 - 0.25); w.userData.part = "Crash cart"; g.add(w);
     }).catch(() => {});
+    /* a bedside ultrasound (Meshy Samsung cart) in the two middle bays, on the side opposite the crash cart, by the glass (the ventilator and the IV pole stand at the head wall), its screen turned toward the bed */
+    if (col === 1) loadSceneGLB("us").then((gl) => {
+      const w = fitScene(T, gl.scene.clone(true), "us", { scale: 0.82 }), sd = row < 0 ? -1 : 1;
+      w.position.set(sd * 1.95, 0, -1.05); w.rotation.y = Math.atan2(BED.x - sd * 1.95, BED.z + 1.05); w.userData.part = "Ultrasound"; g.add(w);
+    }).catch(() => {});
 
     /* floor, back wall, head wall */
     const fl = mesh(new T.PlaneGeometry(CW, CD), new T.MeshStandardMaterial({ map: cubTex, roughness: 0.3, metalness: 0.1, envMap: env, envMapIntensity: 0.7 }), 0, 0.004, -CD / 2, g); fl.rotation.x = -Math.PI / 2;

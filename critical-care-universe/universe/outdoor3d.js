@@ -205,22 +205,55 @@ export function buildOutdoor(T, S, opt = {}) {
   const spinRate = (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) ? 0 : 0.9;   /* radians a second: about seven seconds a turn */
 
   /* ---------- trees, hedges, lamps ---------- */
-  const trees = [];
   const inWalk = (x, z) => Math.abs(x - cx) < 12.5 && z < cz + 1 && z > cz - RS - 22;
-  for (let tries = 0; trees.length < (LOW ? 55 : 95) && tries < 800; tries++) {
-    const x = cx + (rnd() - 0.5) * 150, z = cz - 3 - rnd() * 95;
-    if (inWalk(x, z) || Math.hypot(x - (cx - 24), z - (cz - 34)) < 12 || Math.abs(x - cx) < 4.5) continue;
-    trees.push([x, z, 0.8 + rnd() * 0.9, rnd()]);
+  const pondAt = [cx - 24, cz - 34];
+  /* The trees are Meshy models (Emerald Canopy trees scattered over the lawn, Potted Topiary Twins flanking the plaza, Island Grove clumps far out), drawn as instanced meshes:
+     one copy of each model's geometry however many trees stand, so the extra cost is small. Every tree keeps 12.5 m clear of the path, the pond is left alone, and trees are
+     spaced so that no two touch (trunks at least 9 m apart, groves 26 m): an open lawn, not a crowd. If the models cannot load, the old hand-made trees are built instead. */
+  const spots = [];                                                       /* [x, z, clear radius] of everything already standing */
+  const free = (x, z, r) => !spots.some(([px, pz, pr]) => Math.hypot(x - px, z - pz) < r + pr);
+  const place = (x, z, r) => { spots.push([x, z, r]); return [x, z]; };
+  const instance = (gl, spotsList, glow) => {
+    const scn = gl.scene; scn.updateMatrixWorld(true);
+    let mesh = null; scn.traverse((m) => { if (m.isMesh && !mesh) mesh = m; });
+    const bb = new T.Box3().setFromObject(scn), ct = bb.getCenter(new T.Vector3());
+    const base = new T.Matrix4().makeTranslation(-ct.x, -bb.min.y, -ct.z).multiply(mesh.matrixWorld);
+    const mt = new T.MeshBasicMaterial({ map: mesh.material.map || null, color: mix(0xffffff, glow || 1.15), side: T.DoubleSide });
+    const im = new T.InstancedMesh(mesh.geometry, mt, spotsList.length), q = new T.Quaternion(), e = new T.Euler(), sc = new T.Vector3(), pp = new T.Vector3(), m4 = new T.Matrix4();
+    spotsList.forEach(([x, z, k, yaw], i) => { q.setFromEuler(e.set(0, yaw, 0)); pp.set(x, GY, z); sc.set(k, k, k); m4.compose(pp, q, sc).multiply(base); im.setMatrixAt(i, m4); });
+    im.instanceMatrix.needsUpdate = true; im.frustumCulled = false; OUT.add(im); return im;
+  };
+  const proceduralTrees = () => {
+    const trees = [];
+    for (let tries = 0; trees.length < (LOW ? 55 : 95) && tries < 800; tries++) {
+      const x = cx + (rnd() - 0.5) * 150, z = cz - 3 - rnd() * 95;
+      if (inWalk(x, z) || Math.hypot(x - (cx - 24), z - (cz - 34)) < 12 || Math.abs(x - cx) < 4.5) continue;
+      trees.push([x, z, 0.8 + rnd() * 0.9, rnd()]);
+    }
+    const tn = trees.length, trunkI = new T.InstancedMesh(new T.CylinderGeometry(0.16, 0.26, 2.4, 6), BM({ color: mix(0x6b4a33, 1) }), tn);
+    const leafI = new T.InstancedMesh(new T.IcosahedronGeometry(1.6, 1), BM({ color: 0xffffff }), tn * 3);
+    const m4 = new T.Matrix4(), q4 = new T.Quaternion(), s3 = new T.Vector3(), p3 = new T.Vector3(), col = new T.Color();
+    trees.forEach(([x, z, s, v], i) => {
+      p3.set(x, GY + 1.2 * s, z); s3.set(s, s, s); m4.compose(p3, q4, s3); trunkI.setMatrixAt(i, m4);
+      for (let k = 0; k < 3; k++) { const ls = s * (1.25 - k * 0.22); p3.set(x + (k === 1 ? 0.2 : 0), GY + (2.6 + k * 1.15) * s, z + (k === 2 ? 0.15 : 0)); s3.set(ls, ls * 0.95, ls); m4.compose(p3, q4, s3); leafI.setMatrixAt(i * 3 + k, m4);
+        col.setHSL(0.27 + v * 0.07, 0.42 + v * 0.1, 0.27 + k * 0.045 + v * 0.05).multiply(tint); leafI.setColorAt(i * 3 + k, col); }
+    });
+    trunkI.instanceMatrix.needsUpdate = leafI.instanceMatrix.needsUpdate = true; if (leafI.instanceColor) leafI.instanceColor.needsUpdate = true; OUT.add(trunkI, leafI);
+  };
+  {
+    /* topiary pairs outside the lamps and inside the hedges, each pair turned along the path; groves far out on the open lawn */
+    const topi = [], groves = [], oaks = [];
+    [-1, 1].forEach((sd) => (LOW ? [5.5] : [5.5, 17]).forEach((dz) => { const x = cx + sd * 7.2, z = cz - RS - dz; place(x, z, 2.6); topi.push([x, z, 2.0, Math.PI / 2]); }));
+    [[40, -48], [-56, -60], [62, -16]].slice(0, LOW ? 1 : 3).forEach(([dx, dz]) => { const x = cx + dx, z = cz + dz; if (Math.hypot(x - pondAt[0], z - pondAt[1]) > 24) { place(x, z, 13); groves.push([x, z, 11.5, rnd() * 6.28]); } });
+    for (let tries = 0; oaks.length < (LOW ? 7 : 16) && tries < 900; tries++) {
+      const x = cx + (rnd() - 0.5) * 150, z = cz - 3 - rnd() * 95, k = 3.7 + rnd() * 1.3;
+      if (inWalk(x, z) || Math.abs(x - cx) < 4.5 || Math.hypot(x - pondAt[0], z - pondAt[1]) < 14 || !free(x, z, 4.5)) continue;
+      place(x, z, 4.5); oaks.push([x, z, k, rnd() * 6.28]);
+    }
+    Promise.all([loadGLB("tree"), loadGLB("topiary"), loadGLB("grove")]).then(([t1, t2, t3]) => {
+      instance(t1, oaks, 1.2); instance(t2, topi, 1.1); if (groves.length) instance(t3, groves, 1.2);
+    }).catch(() => proceduralTrees());
   }
-  const tn = trees.length, trunkI = new T.InstancedMesh(new T.CylinderGeometry(0.16, 0.26, 2.4, 6), BM({ color: mix(0x6b4a33, 1) }), tn);
-  const leafI = new T.InstancedMesh(new T.IcosahedronGeometry(1.6, 1), BM({ color: 0xffffff }), tn * 3);
-  const m4 = new T.Matrix4(), q4 = new T.Quaternion(), s3 = new T.Vector3(), p3 = new T.Vector3(), col = new T.Color();
-  trees.forEach(([x, z, s, v], i) => {
-    p3.set(x, GY + 1.2 * s, z); s3.set(s, s, s); m4.compose(p3, q4, s3); trunkI.setMatrixAt(i, m4);
-    for (let k = 0; k < 3; k++) { const ls = s * (1.25 - k * 0.22); p3.set(x + (k === 1 ? 0.2 : 0), GY + (2.6 + k * 1.15) * s, z + (k === 2 ? 0.15 : 0)); s3.set(ls, ls * 0.95, ls); m4.compose(p3, q4, s3); leafI.setMatrixAt(i * 3 + k, m4);
-      col.setHSL(0.27 + v * 0.07, 0.42 + v * 0.1, 0.27 + k * 0.045 + v * 0.05).multiply(tint); leafI.setColorAt(i * 3 + k, col); }
-  });
-  trunkI.instanceMatrix.needsUpdate = leafI.instanceMatrix.needsUpdate = true; if (leafI.instanceColor) leafI.instanceColor.needsUpdate = true; OUT.add(trunkI, leafI);
   /* hedges and low planters framing the plaza */
   const hedgeM = BM({ color: mix(0x2f6a3a, 1) });
   [-1, 1].forEach((s) => { add(new T.BoxGeometry(0.9, 0.95, plazaD - RS + 6), hedgeM, cx + s * 9.9, GY + 0.47, cz - RS - (plazaD - RS) / 2 - 1, OUT); add(new T.BoxGeometry(0.2, 0.3, plazaD - RS + 6), BM({ color: C(0x36d6ff).multiplyScalar(1.3), toneMapped: false }), cx + s * 9.35, GY + 0.16, cz - RS - (plazaD - RS) / 2 - 1, OUT); });
