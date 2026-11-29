@@ -146,13 +146,24 @@
   const runLogo = () => {
     let fell = false;
     const fallBack = () => { if (fell) return; fell = true; try { video.pause(); } catch (err) {} startup.classList.add("is-svg-logo"); runSvgLogo(); };
-    if (!video || video.error || video.readyState < 3) { fallBack(); return; }
+    if (!video || video.error) { fallBack(); return; }
+    const begin = () => {
+      video.addEventListener("error", fallBack, { once: true });
+      video.addEventListener("ended", () => { if (!fell && !loading) openHint.hidden = false; if (!fell) loadApp(); }, { once: true });
+      try { video.currentTime = 0; } catch (err) {}
+      const playing = video.play();
+      if (playing && playing.catch) playing.catch(fallBack);
+      window.setTimeout(() => { if (!fell && !loading) { openHint.hidden = false; loadApp(); } }, 15000);   /* never stuck on the logo */
+    };
+    if (video.readyState >= 3) { begin(); return; }
+    /* Not buffered yet (slow link, or the phone holds back video until it is needed): give it up to six seconds to load before
+       the drawn logo is used, so the video is the normal case and the drawn logo only the safety net. */
+    let started = false;
+    const start = () => { if (started || fell) return; started = true; begin(); };
+    video.addEventListener("canplay", start, { once: true });
     video.addEventListener("error", fallBack, { once: true });
-    video.addEventListener("ended", () => { if (!fell && !loading) openHint.hidden = false; if (!fell) loadApp(); }, { once: true });
-    try { video.currentTime = 0; } catch (err) {}
-    const playing = video.play();
-    if (playing && playing.catch) playing.catch(fallBack);
-    window.setTimeout(() => { if (!fell && !loading) { openHint.hidden = false; loadApp(); } }, 15000);   /* never stuck on the logo */
+    try { if (video.readyState === 0 && video.networkState !== 2) video.load(); } catch (err) {}
+    window.setTimeout(() => { if (!started) fallBack(); }, 6000);
   };
 
   const startMusic = async () => {
