@@ -1,0 +1,116 @@
+/* Hub (Phase 3). The supplied video is the scene; this file only places and animates what is laid over it. Every rule is scoped under .ccu-shell. */
+
+.ccu-shell .hub { position: absolute; inset: 0; overflow: hidden; background: #030a18; isolation: isolate; color: var(--text); user-select: none; -webkit-user-select: none; }
+.ccu-shell .hub-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.ccu-shell .hub img { -webkit-user-drag: none; max-width: none; }
+
+/* the stage holds everything; held upright it is turned a quarter turn (hub-env.js) so the scene is always the landscape one */
+.ccu-shell .hub-stage { position: absolute; overflow: hidden; }
+.ccu-shell .hub-safe { position: absolute; inset: 0; visibility: hidden; pointer-events: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+/* ambient light around the picture where the screen is larger than the picture */
+.ccu-shell .hub-back { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; object-fit: cover; filter: blur(30px) brightness(.45) saturate(1.15); transform: scale(1.2); opacity: 0; }
+.ccu-shell .hub.is-on .hub-back { animation: hub-fade 2.4s ease-out forwards; }
+
+.ccu-shell .hub-vid { position: absolute; z-index: 1; --fx: 0; --fy: 0; }
+.ccu-shell .hub-vid-in {
+  position: absolute; inset: 0; overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 calc(var(--fx) * 7%), #000 calc(100% - var(--fx) * 7%), transparent 100%), linear-gradient(180deg, transparent 0, #000 calc(var(--fy) * 9%), #000 calc(100% - var(--fy) * 9%), transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(90deg, transparent 0, #000 calc(var(--fx) * 7%), #000 calc(100% - var(--fx) * 7%), transparent 100%), linear-gradient(180deg, transparent 0, #000 calc(var(--fy) * 9%), #000 calc(100% - var(--fy) * 9%), transparent 100%);
+  mask-composite: intersect;
+}
+.ccu-shell .hub-v, .ccu-shell .hub-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 58% 50%; display: block; background: #030a18; }
+.ccu-shell .hub-still { opacity: 0; }
+.ccu-shell .hub.is-still .hub-still { opacity: 1; }
+.ccu-shell .hub.is-still .hub-v { opacity: 0; }
+.ccu-shell .hub.is-looping .hub-v-intro { opacity: 0; }
+@keyframes hub-fade { from { opacity: 0; } to { opacity: 1; } }
+
+.ccu-shell .hub-shade { position: absolute; inset: 0; z-index: 2; pointer-events: none; background: radial-gradient(130% 110% at 50% 45%, transparent 62%, rgba(2, 7, 18, .55) 100%); }
+
+/* ---- the pill navigation, drawn over the video's own position for it */
+.ccu-shell .hub-nav {
+  position: absolute; z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 0; padding: 0 .55em;
+  border-radius: 999px; border: 1px solid rgba(70, 150, 255, .3);
+  background: linear-gradient(180deg, rgba(8, 20, 46, .78), rgba(3, 9, 24, .86));
+  box-shadow: 0 0 26px rgba(30, 110, 255, .22), inset 0 0 22px rgba(20, 70, 160, .2);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  opacity: 0;
+}
+.ccu-shell .hub.is-on .hub-nav { animation: hub-fade 1.4s .5s ease-out forwards; }
+.ccu-shell .hub.is-resumed.is-on .hub-nav { animation-duration: .4s; animation-delay: 0s; }
+.ccu-shell .hub-tab {
+  position: relative; flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: .55em; height: calc(100% - 8px); min-width: 0; padding: 0 .9em;
+  background: none; border: 0; border-radius: 999px; color: rgba(214, 228, 255, .88); white-space: nowrap; font-size: 1em; font-weight: 500; letter-spacing: .02em; line-height: 1;
+  transition: background-color .2s, color .2s, box-shadow .2s;
+}
+.ccu-shell .hub-tab svg { width: 1.12em; height: 1.12em; flex: none; stroke-width: 1.6; }
+.ccu-shell .hub-tab + .hub-tab::before { content: ""; position: absolute; left: 0; top: 28%; bottom: 28%; width: 1px; background: rgba(120, 170, 255, .22); }
+.ccu-shell .hub-tab.is-active::before, .ccu-shell .hub-tab.is-active + .hub-tab::before { display: none; }
+.ccu-shell .hub-tab.is-active { color: #fff; background: linear-gradient(180deg, #3b95ff, #1a6df2); box-shadow: 0 0 24px rgba(40, 130, 255, .6), inset 0 1px 0 rgba(255, 255, 255, .25); }
+@media (hover: hover) { .ccu-shell .hub-tab:not(.is-active):hover { color: #fff; background: rgba(70, 140, 255, .18); } }
+.ccu-shell .hub-tab:active:not(.is-active) { background: rgba(70, 140, 255, .28); }
+.ccu-shell .hub-tab:focus-visible { outline: 2px solid #8fd0ff; outline-offset: 1px; }
+.ccu-shell .hub-nav.is-compact { padding: 0 .35em; }
+.ccu-shell .hub-nav.is-compact .hub-tab { flex: 1 1 0; padding: 0 .3em; }
+.ccu-shell .hub-nav.is-compact .hub-tab:not(.is-active) span { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); }
+.ccu-shell .hub-nav.is-compact .hub-tab.is-active { flex: 2.2 1 0; }
+.ccu-shell .hub-nav.is-compact .hub-tab svg { width: 1.45em; height: 1.45em; }
+.ccu-shell .hub-nav.is-compact .hub-tab.is-active svg { width: 1.2em; height: 1.2em; }
+
+/* ---- the four tiles: they rise out of the lower picture one after another, then breathe */
+.ccu-shell .hub-tiles { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.ccu-shell[data-mode] .hub-tiles { transition: none; }
+.ccu-shell .hub-tile {
+  position: absolute; padding: 0; margin: 0; background: none; border: 0; border-radius: var(--rad, 40px); color: inherit; cursor: pointer;
+  opacity: 0; transform: translateY(var(--rise, 60px)) scale(.95); pointer-events: none; -webkit-tap-highlight-color: transparent;
+  transition: opacity 1.2s cubic-bezier(.16, .8, .24, 1), transform 1.2s cubic-bezier(.16, .8, .24, 1);
+}
+.ccu-shell .hub-tile.is-in { opacity: 1; transform: none; pointer-events: auto; }
+.ccu-shell .hub.is-resumed .hub-tile { transition-duration: .5s; transition-delay: calc(var(--i) * 70ms); }
+.ccu-shell .ht-body { position: absolute; inset: 0; display: block; border-radius: var(--rad, 40px); transition: transform .22s cubic-bezier(.2, .7, .2, 1); will-change: transform; }
+.ccu-shell .ht-art { position: absolute; display: block; pointer-events: none; }
+.ccu-shell .ht-live { position: absolute; display: block; pointer-events: none; opacity: 0; overflow: hidden; transition: opacity .4s; }
+.ccu-shell .hub.has-live .ht-live { opacity: 1; }
+.ccu-shell .hub-atlas { position: absolute; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
+.ccu-shell .ht-glow { position: absolute; inset: 0; border-radius: var(--rad, 40px); pointer-events: none; opacity: 0; box-shadow: 0 0 calc(var(--rad) * .9) calc(var(--rad) * .12) rgba(var(--gc), .55), 0 0 calc(var(--rad) * 2.2) rgba(var(--gc), .3); transition: opacity .25s; }
+.ccu-shell .hub-tile.is-in .ht-glow { opacity: .38; animation: ht-pulse 5.2s ease-in-out infinite alternate; animation-delay: calc(var(--i) * -1.3s); }
+@keyframes ht-pulse { from { opacity: .22; } to { opacity: .62; } }
+@media (hover: hover) {
+  .ccu-shell .hub-tile.is-in:hover .ht-body { transform: translateY(calc(var(--rad) * -.14)) scale(1.035); }
+  .ccu-shell .hub-tile.is-in:hover .ht-glow { animation: none; opacity: 1; }
+}
+.ccu-shell .hub-tile.is-in:active .ht-body { transform: scale(.975); }
+.ccu-shell .hub-tile:focus-visible { outline: 2px solid #bfe4ff; outline-offset: 4px; }
+.ccu-shell .hub-tile:focus-visible .ht-body { transform: translateY(calc(var(--rad) * -.1)) scale(1.025); }
+.ccu-shell .hub-tile:focus-visible .ht-glow { animation: none; opacity: 1; }
+/* choosing: the tile swells and lights up, the rest recede, then the destination opens */
+.ccu-shell .hub.is-chosen .hub-tile:not(.is-chosen) { opacity: .3; transition: opacity .26s; transition-delay: 0s; }
+.ccu-shell .hub-tile.is-chosen .ht-body { transform: scale(1.07); transition-duration: .26s; }
+.ccu-shell .hub-tile.is-chosen .ht-glow { animation: none; opacity: 1; }
+.ccu-shell .hub.is-chosen .hub-nav { opacity: .5; transition: opacity .26s; animation: none; }
+
+/* ---- radiology chooser: the radiology tile stands for three existing destinations */
+.ccu-shell .hub-pop {
+  position: absolute; z-index: 6; padding: 6px; border-radius: 20px; border: 1px solid rgba(160, 110, 255, .45);
+  background: linear-gradient(180deg, rgba(20, 16, 54, .94), rgba(6, 10, 30, .96)); box-shadow: 0 14px 40px rgba(0, 0, 0, .6), 0 0 30px rgba(130, 80, 255, .3);
+  -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); animation: hub-pop .2s ease-out;
+}
+@keyframes hub-pop { from { opacity: 0; transform: translateY(8px) scale(.97); } to { opacity: 1; transform: none; } }
+.ccu-shell .hub-pop button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: 52px; padding: 8px 14px; text-align: left; background: none; border: 0; border-radius: 14px; color: #fff; }
+.ccu-shell .hub-pop b { font-size: 15px; font-weight: 600; }
+.ccu-shell .hub-pop small { font-size: 12px; line-height: 1.3; color: #a9b8d8; }
+@media (hover: hover) { .ccu-shell .hub-pop button:hover { background: rgba(140, 100, 255, .22); } }
+.ccu-shell .hub-pop button:active { background: rgba(140, 100, 255, .34); }
+.ccu-shell .hub-pop button:focus-visible { outline: 2px solid #bfe4ff; outline-offset: -2px; }
+
+/* ---- shell integration: the Hub is the whole screen, so the tab bar and account button give way to it (the tabs are in the pill) */
+.ccu-shell[data-hub] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "stage"; }
+.ccu-shell[data-hub] .tabbar { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ccu-shell .hub-tile, .ccu-shell .ht-body { transition: none; }
+  .ccu-shell .hub-tile.is-in .ht-glow { animation: none; opacity: .4; }
+  .ccu-shell .hub-nav, .ccu-shell .hub-back { animation: none !important; opacity: 1; }
+  .ccu-shell .hub-pop { animation: none; }
+}

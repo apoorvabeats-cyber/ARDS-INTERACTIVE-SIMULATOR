@@ -1,0 +1,93 @@
+/* Learning (Phase 6). The supplied video is the scene; this file only places and animates what is laid over it. Every rule is scoped under .ccu-shell. */
+
+.ccu-shell .learn { position: absolute; inset: 0; overflow: hidden; background: #030a18; isolation: isolate; color: var(--text); user-select: none; -webkit-user-select: none; }
+.ccu-shell .learn-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.ccu-shell .learn img { -webkit-user-drag: none; max-width: none; }
+
+/* the stage holds everything; held upright it is turned a quarter turn (learn-env.js) so the scene is always the landscape one */
+.ccu-shell .learn-stage { position: absolute; overflow: hidden; }
+.ccu-shell .learn-safe { position: absolute; inset: 0; visibility: hidden; pointer-events: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+/* ambient light around the picture where the screen is larger than the picture */
+.ccu-shell .learn-back { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; object-fit: cover; filter: blur(30px) brightness(.45) saturate(1.15); transform: scale(1.2); opacity: 0; }
+.ccu-shell .learn.is-on .learn-back { animation: learn-fade 2.4s ease-out forwards; }
+
+.ccu-shell .learn-vid { position: absolute; z-index: 1; --fx: 0; --fy: 0; }
+.ccu-shell .learn-vid-in {
+  position: absolute; inset: 0; overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 calc(var(--fx) * 7%), #000 calc(100% - var(--fx) * 7%), transparent 100%), linear-gradient(180deg, transparent 0, #000 calc(var(--fy) * 9%), #000 calc(100% - var(--fy) * 9%), transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(90deg, transparent 0, #000 calc(var(--fx) * 7%), #000 calc(100% - var(--fx) * 7%), transparent 100%), linear-gradient(180deg, transparent 0, #000 calc(var(--fy) * 9%), #000 calc(100% - var(--fy) * 9%), transparent 100%);
+  mask-composite: intersect;
+}
+.ccu-shell .learn-v, .ccu-shell .learn-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 50%; display: block; background: #030a18; }
+.ccu-shell .learn-still { opacity: 0; }
+.ccu-shell .learn.is-still .learn-still { opacity: 1; }
+.ccu-shell .learn.is-still .learn-v { opacity: 0; }
+.ccu-shell .learn.is-looping .learn-v-intro { opacity: 0; }
+@keyframes learn-fade { from { opacity: 0; } to { opacity: 1; } }
+
+.ccu-shell .learn-shade { position: absolute; inset: 0; z-index: 2; pointer-events: none; background: radial-gradient(130% 110% at 50% 45%, transparent 62%, rgba(2, 7, 18, .55) 100%); }
+
+/* ---- the pill navigation, drawn over the video's own position for it */
+.ccu-shell .learn-nav {
+  position: absolute; z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 0; padding: 0 .55em;
+  border-radius: 999px; border: 1px solid rgba(70, 150, 255, .3);
+  background: linear-gradient(180deg, rgba(8, 20, 46, .78), rgba(3, 9, 24, .86));
+  box-shadow: 0 0 26px rgba(30, 110, 255, .22), inset 0 0 22px rgba(20, 70, 160, .2);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  opacity: 0;
+}
+.ccu-shell .learn.is-on .learn-nav { animation: learn-fade 1.4s .5s ease-out forwards; }
+.ccu-shell .learn.is-resumed.is-on .learn-nav { animation-duration: .4s; animation-delay: 0s; }
+.ccu-shell .learn-tab {
+  position: relative; flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: .55em; height: calc(100% - 8px); min-width: 0; padding: 0 .9em;
+  background: none; border: 0; border-radius: 999px; color: rgba(214, 228, 255, .88); white-space: nowrap; font-size: 1em; font-weight: 500; letter-spacing: .02em; line-height: 1;
+  transition: background-color .2s, color .2s, box-shadow .2s;
+}
+.ccu-shell .learn-tab svg { width: 1.12em; height: 1.12em; flex: none; stroke-width: 1.6; }
+.ccu-shell .learn-tab + .learn-tab::before { content: ""; position: absolute; left: 0; top: 28%; bottom: 28%; width: 1px; background: rgba(120, 170, 255, .22); }
+.ccu-shell .learn-tab.is-active::before, .ccu-shell .learn-tab.is-active + .learn-tab::before { display: none; }
+.ccu-shell .learn-tab.is-active { color: #fff; background: linear-gradient(180deg, #3b95ff, #1a6df2); box-shadow: 0 0 24px rgba(40, 130, 255, .6), inset 0 1px 0 rgba(255, 255, 255, .25); }
+@media (hover: hover) { .ccu-shell .learn-tab:not(.is-active):hover { color: #fff; background: rgba(70, 140, 255, .18); } }
+.ccu-shell .learn-tab:active:not(.is-active) { background: rgba(70, 140, 255, .28); }
+.ccu-shell .learn-tab:focus-visible { outline: 2px solid #8fd0ff; outline-offset: 1px; }
+.ccu-shell .learn-nav.is-compact { padding: 0 .35em; }
+.ccu-shell .learn-nav.is-compact .learn-tab { flex: 1 1 0; padding: 0 .3em; }
+.ccu-shell .learn-nav.is-compact .learn-tab:not(.is-active) span { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); }
+.ccu-shell .learn-nav.is-compact .learn-tab.is-active { flex: 2.2 1 0; }
+.ccu-shell .learn-nav.is-compact .learn-tab svg { width: 1.45em; height: 1.45em; }
+.ccu-shell .learn-nav.is-compact .learn-tab.is-active svg { width: 1.2em; height: 1.2em; }
+
+
+/* ---- the three glowing tiles belong to the video; each control lies exactly over its tile and adds the touch response */
+.ccu-shell .learn-hot { position: absolute; z-index: 4; padding: 0; margin: 0; background: transparent; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.ccu-shell .th-glow, .ccu-shell .th-ring { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity .22s, transform .22s; }
+.ccu-shell .th-glow { background: radial-gradient(60% 120% at 50% 50%, rgba(120, 210, 255, .28), rgba(60, 140, 255, .08) 70%, transparent 100%); mix-blend-mode: screen; box-shadow: 0 0 34px 4px rgba(70, 190, 255, .55); }
+.ccu-shell .th-ring { border: 2px solid rgba(190, 236, 255, .9); box-shadow: 0 0 22px rgba(90, 200, 255, .75), inset 0 0 18px rgba(120, 210, 255, .35); }
+@media (hover: hover) { .ccu-shell .learn-hot:hover .th-glow, .ccu-shell .learn-hot:hover .th-ring { opacity: 1; } .ccu-shell .learn-hot:hover .th-ring { transform: scale(1.012); } }
+.ccu-shell .learn-hot:active .th-glow, .ccu-shell .learn-hot:active .th-ring { opacity: 1; transform: scale(.985); }
+.ccu-shell .learn-hot:focus-visible { outline: none; }
+.ccu-shell .learn-hot:focus-visible .th-ring, .ccu-shell .learn-hot:focus-visible .th-glow { opacity: 1; }
+.ccu-shell .learn-hot.is-chosen .th-glow, .ccu-shell .learn-hot.is-chosen .th-ring { opacity: 1; transform: scale(1.03); transition-duration: .28s; }
+.ccu-shell .learn.is-chosen .learn-nav { opacity: .45; transition: opacity .28s; animation: none; }
+.ccu-shell .learn-hot { opacity: 0; }
+.ccu-shell .learn.is-on .learn-hot { animation: learn-fade 1.2s .6s ease-out forwards; }
+.ccu-shell .learn.is-resumed.is-on .learn-hot { animation-duration: .4s; animation-delay: 0s; }
+
+/* ---- shell integration: the Learning scene is the whole screen, so the tab bar gives way to it (the tabs are in the pill) */
+.ccu-shell[data-learn] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "stage"; }
+.ccu-shell[data-learn] .tabbar { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+    .ccu-shell .learn-nav, .ccu-shell .learn-back, .ccu-shell .learn-hot { animation: none !important; opacity: 1; }
+  
+}
+
+.ccu-shell .learn-gl { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
+.ccu-shell .learn.is-chosen .learn-gl { opacity: .85; transition: opacity .28s; }
+
+/* The Memory Lab label: drawn over the tile after the video has painted the old words out. It appears as the tiles settle in the intro (about 4.7 s),
+   and at once when the intro is skipped or the video is not playing. */
+.ccu-shell .learn-label { position: absolute; z-index: 3; transform: translate(-50%, -50%); white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .6s ease;
+  font-weight: 600; letter-spacing: -.01em; line-height: 1; color: #eaf2f3; text-shadow: 0 1px 8px rgba(0, 40, 50, .55); }
+.ccu-shell .learn.is-labelled .learn-label, .ccu-shell .learn.is-looping .learn-label, .ccu-shell .learn.is-still .learn-label, .ccu-shell .learn.is-resumed .learn-label { opacity: 1; }
