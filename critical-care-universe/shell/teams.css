@@ -1,0 +1,88 @@
+/* Teams (Phase 4). The supplied video is the scene; this file only places and animates what is laid over it. Every rule is scoped under .ccu-shell. */
+
+.ccu-shell .teams { position: absolute; inset: 0; overflow: hidden; background: #030a18; isolation: isolate; color: var(--text); user-select: none; -webkit-user-select: none; }
+.ccu-shell .teams-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.ccu-shell .teams img { -webkit-user-drag: none; max-width: none; }
+
+/* the stage holds everything; held upright it is turned a quarter turn (teams-env.js) so the scene is always the landscape one */
+.ccu-shell .teams-stage { position: absolute; overflow: hidden; }
+.ccu-shell .teams-safe { position: absolute; inset: 0; visibility: hidden; pointer-events: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+/* ambient light around the picture where the screen is larger than the picture */
+.ccu-shell .teams-back { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; object-fit: cover; filter: blur(30px) brightness(.45) saturate(1.15); transform: scale(1.2); opacity: 0; }
+.ccu-shell .teams.is-on .teams-back { animation: teams-fade 2.4s ease-out forwards; }
+
+.ccu-shell .teams-vid { position: absolute; z-index: 1; --fx: 0; --fy: 0; }
+.ccu-shell .teams-vid-in {
+  position: absolute; inset: 0; overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 calc(var(--fx) * 7%), #000 calc(100% - var(--fx) * 7%), transparent 100%), linear-gradient(180deg, transparent 0, #000 calc(var(--fy) * 9%), #000 calc(100% - var(--fy) * 9%), transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(90deg, transparent 0, #000 calc(var(--fx) * 7%), #000 calc(100% - var(--fx) * 7%), transparent 100%), linear-gradient(180deg, transparent 0, #000 calc(var(--fy) * 9%), #000 calc(100% - var(--fy) * 9%), transparent 100%);
+  mask-composite: intersect;
+}
+.ccu-shell .teams-v, .ccu-shell .teams-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 58% 50%; display: block; background: #030a18; }
+.ccu-shell .teams-still { opacity: 0; }
+.ccu-shell .teams.is-still .teams-still { opacity: 1; }
+.ccu-shell .teams.is-still .teams-v { opacity: 0; }
+.ccu-shell .teams.is-looping .teams-v-intro { opacity: 0; }
+@keyframes teams-fade { from { opacity: 0; } to { opacity: 1; } }
+
+.ccu-shell .teams-shade { position: absolute; inset: 0; z-index: 2; pointer-events: none; background: radial-gradient(130% 110% at 50% 45%, transparent 62%, rgba(2, 7, 18, .55) 100%); }
+
+/* ---- the pill navigation, drawn over the video's own position for it */
+.ccu-shell .teams-nav {
+  position: absolute; z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 0; padding: 0 .55em;
+  border-radius: 999px; border: 1px solid rgba(70, 150, 255, .3);
+  background: linear-gradient(180deg, rgba(8, 20, 46, .78), rgba(3, 9, 24, .86));
+  box-shadow: 0 0 26px rgba(30, 110, 255, .22), inset 0 0 22px rgba(20, 70, 160, .2);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  opacity: 0;
+}
+.ccu-shell .teams.is-on .teams-nav { animation: teams-fade 1.4s .5s ease-out forwards; }
+.ccu-shell .teams.is-resumed.is-on .teams-nav { animation-duration: .4s; animation-delay: 0s; }
+.ccu-shell .teams-tab {
+  position: relative; flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: .55em; height: calc(100% - 8px); min-width: 0; padding: 0 .9em;
+  background: none; border: 0; border-radius: 999px; color: rgba(214, 228, 255, .88); white-space: nowrap; font-size: 1em; font-weight: 500; letter-spacing: .02em; line-height: 1;
+  transition: background-color .2s, color .2s, box-shadow .2s;
+}
+.ccu-shell .teams-tab svg { width: 1.12em; height: 1.12em; flex: none; stroke-width: 1.6; }
+.ccu-shell .teams-tab + .teams-tab::before { content: ""; position: absolute; left: 0; top: 28%; bottom: 28%; width: 1px; background: rgba(120, 170, 255, .22); }
+.ccu-shell .teams-tab.is-active::before, .ccu-shell .teams-tab.is-active + .teams-tab::before { display: none; }
+.ccu-shell .teams-tab.is-active { color: #fff; background: linear-gradient(180deg, #3b95ff, #1a6df2); box-shadow: 0 0 24px rgba(40, 130, 255, .6), inset 0 1px 0 rgba(255, 255, 255, .25); }
+@media (hover: hover) { .ccu-shell .teams-tab:not(.is-active):hover { color: #fff; background: rgba(70, 140, 255, .18); } }
+.ccu-shell .teams-tab:active:not(.is-active) { background: rgba(70, 140, 255, .28); }
+.ccu-shell .teams-tab:focus-visible { outline: 2px solid #8fd0ff; outline-offset: 1px; }
+.ccu-shell .teams-nav.is-compact { padding: 0 .35em; }
+.ccu-shell .teams-nav.is-compact .teams-tab { flex: 1 1 0; padding: 0 .3em; }
+.ccu-shell .teams-nav.is-compact .teams-tab:not(.is-active) span { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); }
+.ccu-shell .teams-nav.is-compact .teams-tab.is-active { flex: 2.2 1 0; }
+.ccu-shell .teams-nav.is-compact .teams-tab svg { width: 1.45em; height: 1.45em; }
+.ccu-shell .teams-nav.is-compact .teams-tab.is-active svg { width: 1.2em; height: 1.2em; }
+
+
+/* ---- the glowing Single ICU button belongs to the video; this control lies exactly over it and adds the touch response */
+.ccu-shell .teams-hot { position: absolute; z-index: 4; padding: 0; margin: 0; background: transparent; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.ccu-shell .th-glow, .ccu-shell .th-ring { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity .22s, transform .22s; }
+.ccu-shell .th-glow { background: radial-gradient(60% 120% at 50% 50%, rgba(120, 210, 255, .28), rgba(60, 140, 255, .08) 70%, transparent 100%); mix-blend-mode: screen; box-shadow: 0 0 34px 4px rgba(70, 190, 255, .55); }
+.ccu-shell .th-ring { border: 2px solid rgba(190, 236, 255, .9); box-shadow: 0 0 22px rgba(90, 200, 255, .75), inset 0 0 18px rgba(120, 210, 255, .35); }
+@media (hover: hover) { .ccu-shell .teams-hot:hover .th-glow, .ccu-shell .teams-hot:hover .th-ring { opacity: 1; } .ccu-shell .teams-hot:hover .th-ring { transform: scale(1.012); } }
+.ccu-shell .teams-hot:active .th-glow, .ccu-shell .teams-hot:active .th-ring { opacity: 1; transform: scale(.985); }
+.ccu-shell .teams-hot:focus-visible { outline: none; }
+.ccu-shell .teams-hot:focus-visible .th-ring, .ccu-shell .teams-hot:focus-visible .th-glow { opacity: 1; }
+.ccu-shell .teams-hot.is-chosen .th-glow, .ccu-shell .teams-hot.is-chosen .th-ring { opacity: 1; transform: scale(1.03); transition-duration: .28s; }
+.ccu-shell .teams.is-chosen .teams-nav { opacity: .45; transition: opacity .28s; animation: none; }
+.ccu-shell .teams-hot { opacity: 0; }
+.ccu-shell .teams.is-on .teams-hot { animation: teams-fade 1.2s .6s ease-out forwards; }
+.ccu-shell .teams.is-resumed.is-on .teams-hot { animation-duration: .4s; animation-delay: 0s; }
+
+/* ---- shell integration: the Teams is the whole screen, so the tab bar gives way to it (the tabs are in the pill) */
+.ccu-shell[data-teams] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "stage"; }
+.ccu-shell[data-teams] .tabbar { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+    .ccu-shell .teams-nav, .ccu-shell .teams-back, .ccu-shell .teams-hot { animation: none !important; opacity: 1; }
+  
+}
+
+/* the live doctors: a transparent canvas laid exactly over the video, under the controls */
+.ccu-shell .teams-gl { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
+.ccu-shell .teams.is-chosen .teams-gl { opacity: .85; transition: opacity .28s; }

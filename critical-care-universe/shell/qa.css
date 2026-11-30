@@ -1,0 +1,63 @@
+/* Quick Actions (Phase 7). The supplied image is the scene; this file only places and animates what is laid over it. Every rule is scoped under .ccu-shell. */
+
+.ccu-shell .qa { position: absolute; inset: 0; overflow: hidden; background: #030a18; isolation: isolate; color: var(--text); user-select: none; -webkit-user-select: none; }
+.ccu-shell .qa-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.ccu-shell .qa img { -webkit-user-drag: none; max-width: none; }
+
+.ccu-shell .qa-stage { position: absolute; overflow: hidden; }
+.ccu-shell .qa-safe { position: absolute; inset: 0; visibility: hidden; pointer-events: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+/* ambient light around the picture where the screen is larger than the picture */
+.ccu-shell .qa-back { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; object-fit: cover; filter: blur(30px) brightness(.5) saturate(1.15); transform: scale(1.2); opacity: 0; }
+.ccu-shell .qa.is-on .qa-back { animation: qa-fade 1.6s ease-out forwards; }
+.ccu-shell .qa-pic { position: absolute; z-index: 1; }
+.ccu-shell .qa-plate { position: absolute; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; }
+.ccu-shell .qa.is-on .qa-plate { animation: qa-fade .9s ease-out forwards; }
+.ccu-shell .qa.is-resumed.is-on .qa-plate, .ccu-shell .qa.is-resumed.is-on .qa-back { animation-duration: .3s; }
+@keyframes qa-fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* ---- the four tiles: each control lies over its tile's outline; the cut-out layer inside flies in from the right */
+.ccu-shell .qa-tile { position: absolute; z-index: 3; padding: 0; margin: 0; background: transparent; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.ccu-shell .qa-tile .qa-fly, .ccu-shell .qa-tile .qa-float { position: absolute; inset: 0; display: block; pointer-events: none; }
+.ccu-shell .qa-tile img { position: absolute; display: block; pointer-events: none; }
+.ccu-shell .qa-fly { transform: translate3d(var(--dx, 0), 0, 0); opacity: 0; will-change: transform, opacity; }
+.ccu-shell .qa.is-in .qa-fly {
+  transform: translate3d(0, 0, 0); opacity: 1;
+  transition: transform var(--dur, 1.45s) cubic-bezier(.12, .78, .2, 1) var(--delay, 0s), opacity .55s ease-out var(--delay, 0s);
+}
+.ccu-shell .qa.is-resumed.is-in .qa-fly { transition: none; }
+.ccu-shell .qa-tile { pointer-events: none; }
+.ccu-shell .qa.is-landed .qa-tile { pointer-events: auto; }
+/* once landed, the tiles hang in the air: the slightest rise and fall, out of step with each other */
+.ccu-shell .qa.is-landed .qa-float { animation: qa-float 7s ease-in-out infinite; }
+.ccu-shell .qa-tile[data-i="1"] .qa-float { animation-delay: -1.7s !important; }
+.ccu-shell .qa-tile[data-i="2"] .qa-float { animation-delay: -3.4s !important; }
+.ccu-shell .qa-tile[data-i="3"] .qa-float { animation-delay: -5.1s !important; }
+@keyframes qa-float { 0%, 100% { transform: translate3d(0, 0, 0); } 50% { transform: translate3d(0, -.45%, 0); } }
+
+.ccu-shell .qa-ring { position: absolute; inset: -1.5%; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity .22s, transform .22s; border: 2px solid rgba(190, 236, 255, .85); box-shadow: 0 0 26px rgba(90, 200, 255, .7), inset 0 0 20px rgba(120, 210, 255, .3); }
+@media (hover: hover) { .ccu-shell .qa.is-landed .qa-tile:hover .qa-ring { opacity: 1; } .ccu-shell .qa.is-landed .qa-tile:hover .qa-fly { transform: scale(1.018); transition: transform .25s ease-out; } }
+.ccu-shell .qa-tile:active .qa-ring { opacity: 1; transform: scale(.985); }
+.ccu-shell .qa-tile:focus-visible { outline: none; }
+.ccu-shell .qa-tile:focus-visible .qa-ring { opacity: 1; }
+.ccu-shell .qa-tile.is-chosen .qa-ring { opacity: 1; transform: scale(1.03); transition-duration: .28s; }
+.ccu-shell .qa-tile.is-chosen .qa-fly { transform: scale(1.04); transition: transform .28s ease-out; }
+.ccu-shell .qa.is-chosen .qa-tile:not(.is-chosen) .qa-fly { opacity: .55; transition: opacity .28s; }
+
+/* ---- the picture's own navigation bar: a real control over each tab (the active pill, Quick Actions, has none) */
+.ccu-shell .qa-nav { position: absolute; z-index: 4; pointer-events: none; }
+.ccu-shell .qa-tab { position: absolute; padding: 0; margin: 0; background: transparent; border: 0; cursor: pointer; pointer-events: auto; -webkit-tap-highlight-color: transparent; transition: background-color .2s, box-shadow .2s; }
+.ccu-shell .qa-cur { position: absolute; pointer-events: none; overflow: hidden; clip-path: inset(50%); }
+@media (hover: hover) { .ccu-shell .qa-tab:hover { background: rgba(80, 160, 255, .16); box-shadow: 0 0 18px rgba(70, 150, 255, .4); } }
+.ccu-shell .qa-tab:active { background: rgba(80, 160, 255, .28); }
+.ccu-shell .qa-tab:focus-visible { outline: 2px solid #8fd0ff; outline-offset: -2px; }
+.ccu-shell .qa.is-chosen .qa-nav { opacity: .55; transition: opacity .28s; }
+
+/* ---- shell integration: the Quick Actions scene is the whole screen, so the tab bar gives way to it (the tabs are in the picture) */
+.ccu-shell[data-qa] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "stage"; }
+.ccu-shell[data-qa] .tabbar { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ccu-shell .qa-back, .ccu-shell .qa-plate { animation: none !important; opacity: 1; }
+  .ccu-shell .qa-fly { opacity: 1; transform: none; transition: none !important; }
+  .ccu-shell .qa-float { animation: none !important; }
+}
