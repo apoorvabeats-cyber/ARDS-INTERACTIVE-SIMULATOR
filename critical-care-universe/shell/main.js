@@ -15,11 +15,11 @@ if (!flag.on) {
 }
 
 async function boot() {
-  const [{ createRouter, showsAvatar }, { createTabbar }, { createLanding }, { createFrame }, { createBridge }, { createAvatar }, { DEST_BY_ID, matchDestination }] =
+  const [{ createRouter, showsAvatar }, { createTabbar }, { createLanding }, { createFrame }, { createBridge }, { createAvatar }, { DEST_BY_ID, matchDestination }, { createCurtain }] =
     await Promise.all([
       import("./router.js?v=20261130c3"), import("./tabbar.js?v=20261129q1"), import("./landing.js?v=20261130b8"),
-      import("./frame.js?v=20261130c2"), import("./bridge.js?v=20261130c1"), import("./avatar.js?v=20261129p1"),
-      import("./routes.js?v=20261130c3"),
+      import("./frame.js?v=20261201c1"), import("./bridge.js?v=20261130c1"), import("./avatar.js?v=20261129p1"),
+      import("./routes.js?v=20261130c3"), import("./curtain.js?v=20261201c1"),
     ]);
 
   const $ = (id) => document.getElementById(id);
@@ -159,10 +159,14 @@ async function boot() {
     onGroup: (id) => router.dispatch({ type: "group", id }),
     onUp: () => router.up(),
   });
+  /* Phase 9: the curtain. Every change of screen is covered at once by the still of the scene and fades away when the new screen is ready, so a module page that is
+     still loading never shows as a black or empty frame. */
+  const curtain = createCurtain({ root: $("curtain"), nameOf: (id) => DEST_BY_ID[id] || null });
   const frame = createFrame({
     frame: frameEl, progress: $("progress"), fail: $("fail"),
     onLoaded: (href) => router.follow(matchDestination(href, router.state.tab)),
     onBack: () => router.up(),
+    onReady: () => curtain.ready(), onFail: () => curtain.release(),
   });
   const avatar = createAvatar({ root: $("avatar") });
   import("./ui-tone.js?v=20261130u1").then((m) => m.createTabTone()).catch(() => {});   /* the 0.27 s tab-press tone (follows the saved mute and volume) */
@@ -171,6 +175,7 @@ async function boot() {
   function apply(state, opts) {
     if (fromHomeQa && state.view === "landing" && state.tab === "quick") { fromHomeQa = false; Promise.resolve().then(() => router.dispatch({ type: "tab", id: "home" })); return; }
     if (state.tab !== "quick") fromHomeQa = false;
+    const from = prevState;                                      /* the screen being left, for the curtain */
     tabbar.setActive(state.tab);
     const isHome = state.view === "landing" && state.tab === "home";
     const isHub = state.view === "landing" && state.tab === "hub" && !state.group;
@@ -197,6 +202,7 @@ async function boot() {
       landingEl.hidden = true; lastPage = { tab: state.tab, group: state.group };
       if (opts.load) frame.open(new URL(DEST_BY_ID[state.item].href, import.meta.url).href);
     }
+    curtain.run(from, state, opts);                              /* same task as the change above: no frame is drawn without the curtain */
   }
 
   router = createRouter({ onChange: apply });

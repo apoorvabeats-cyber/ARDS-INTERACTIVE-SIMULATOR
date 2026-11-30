@@ -88,6 +88,20 @@
 .ccu-shell .fail div { display: flex; gap: 10px; }
 .ccu-shell .fail button { min-height: 44px; min-width: 96px; padding: 0 18px; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; }
 
+/* ---------------------------------------------------------------- curtain (transitions): covers the stage at once, fades away when the new screen is ready */
+.ccu-shell .curtain { position: absolute; inset: 0; z-index: 2; overflow: hidden; background: #06142b; opacity: 1; }
+.ccu-shell .curtain[data-phase="reveal"] { opacity: 0; pointer-events: none; transition: opacity var(--cu-ms, 240ms) cubic-bezier(.22, .7, .2, 1); }
+.ccu-shell .cu-stage { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; }
+.ccu-shell .cu-pic { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.ccu-shell .cu-pic:not([src]) { display: none; }
+.ccu-shell .cu-scrim { position: absolute; inset: 0; background: radial-gradient(120% 100% at 50% 50%, rgba(3, 10, 24, .2), rgba(3, 10, 24, .74)); }
+.ccu-shell .cu-card { position: absolute; left: 0; right: 0; bottom: 14%; padding: 0 24px; text-align: center; animation: ccu-cu-in .2s ease-out both; }
+.ccu-shell .cu-kicker { margin: 0 0 4px; font-size: 11px; letter-spacing: .22em; text-transform: uppercase; color: var(--accent); }
+.ccu-shell .cu-title { margin: 0; font-size: 22px; font-weight: 650; line-height: 1.2; }
+.ccu-shell .cu-sub { margin: 6px 0 0; font-size: 13px; line-height: 1.35; color: var(--mute); }
+@keyframes ccu-cu-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.ccu-shell[data-cu] .frame { transition: none; }   /* under the curtain the page appears at once; the curtain does the fading */
+
 /* ---------------------------------------------------------------- wider screens */
 @media (min-width: 600px) {
   .ccu-shell .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -113,6 +127,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .ccu-shell .frame { transition: none; }
+  .ccu-shell .cu-card { animation: none; }
   .ccu-shell .progress::after { animation: none; width: 100%; opacity: .6; }
   .ccu-shell .card:active { transform: none; }
 }
