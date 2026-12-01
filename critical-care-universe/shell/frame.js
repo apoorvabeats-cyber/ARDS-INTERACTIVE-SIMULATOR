@@ -3,15 +3,32 @@
 
    - a thin progress line appears if the page takes longer than 400 ms
    - after 15 s a plain failure card offers Retry and Back
-   - onReady / onFail tell the curtain (curtain.js) that the page has loaded or has failed to
+   - onReady / onFail tell the curtain (curtain.js) that the page has loaded and painted a frame, or has failed to
    - closing the frame blanks it, so a heavy 3D page does not stay in memory behind a landing */
 
-const SLOW_MS = 400, TIMEOUT_MS = 15000;
+const SLOW_MS = 400, TIMEOUT_MS = 15000, POLL_MS = 60;
+
+/* Has the page that was asked for drawn, so that the curtain may lift onto it before its load event?
+   True when its window holds a new document (not the one that was in the frame when the navigation began) that has finished parsing, that has had a moment
+   to render (`since` ms after it was first seen parsed; a browser's first contentful paint also counts as soon as it is reported), and that is not still
+   behind a cover of its own: the building draws an opaque `#gcover` plate at its Gate while its 3D scene starts, and is ready when that plate is gone.
+   This is earlier than the load event for a page that keeps fetching models or media after it is on screen, and never a bare navigation commit.
+   Anything unreadable (cross-origin, mid-navigation) is "not yet", and the load event stays the fallback. */
+export const SETTLE_MS = 250;
+export function pageDrawn(w, startDoc, since = 0) {
+  try {
+    const d = w.document;
+    if (!d || d === startDoc || d.readyState === "loading" || !d.URL || d.URL === "about:blank") return false;
+    if (d.getElementById && d.getElementById("gcover")) return false;
+    const paints = w.performance && w.performance.getEntriesByName ? w.performance.getEntriesByName("first-contentful-paint") : [];
+    return paints.length > 0 || since >= SETTLE_MS;
+  } catch (err) { return false; }
+}
 
 export function createFrame({ frame, progress, fail, onLoaded, onBack, onReady = () => {}, onFail = () => {} }) {
-  let current = "", slowTimer = 0, failTimer = 0, token = 0;
+  let current = "", slowTimer = 0, failTimer = 0, token = 0, pollTimer = 0, signalled = false, startDoc = null;
 
-  const clearTimers = () => { clearTimeout(slowTimer); clearTimeout(failTimer); progress.hidden = true; };
+  const clearTimers = () => { clearTimeout(slowTimer); clearTimeout(failTimer); clearInterval(pollTimer); progress.hidden = true; };
 
   /* location.replace, not src: setting src adds an entry to the browser's history for every page opened, which would make
      Back undo the frame before the shell. A page's own links still add entries, as they do today. */
@@ -29,9 +46,35 @@ export function createFrame({ frame, progress, fail, onLoaded, onBack, onReady =
     const warm = !frame.hidden && frame.classList.contains("is-ready");
     frame.hidden = false;
     if (!warm) frame.classList.remove("is-ready");
+    signalled = false;
+    startDoc = null; try { startDoc = frame.contentDocument; } catch (err) { /* ignore */ }
     slowTimer = setTimeout(() => { if (mine === token) progress.hidden = false; }, SLOW_MS);
     failTimer = setTimeout(() => { if (mine === token) { progress.hidden = true; fail.hidden = false; onFail(); } }, TIMEOUT_MS);
     navigate(url);
+    /* the page may be on screen well before its load event: lift the curtain at its first paint */
+    let parsedAt = 0;
+    pollTimer = setInterval(() => {
+      if (mine !== token || signalled) { clearInterval(pollTimer); return; }
+      let parsed = false; try { const d = frame.contentDocument; parsed = !!d && d !== startDoc && d.readyState !== "loading" && d.URL !== "about:blank"; } catch (err) { /* ignore */ }
+      if (parsed && !parsedAt) parsedAt = Date.now();
+      if (pageDrawn(frame.contentWindow, startDoc, parsedAt ? Date.now() - parsedAt : 0)) { clearInterval(pollTimer); shown(mine); }
+    }, POLL_MS);
+  }
+
+  /* the page is showing: let it appear, then tell the curtain once, after a frame has been presented */
+  function shown(mine) {
+    if (mine !== token || signalled || !current) return;
+    signalled = true;
+    clearTimeout(slowTimer); clearTimeout(failTimer); progress.hidden = true; fail.hidden = true;     /* it is up: no "slow" line, and the 15 s failure card no longer applies */
+    frame.classList.add("is-ready");
+    afterPaint(() => { if (mine === token && current) onReady(); });
+  }
+
+  /* two animation frames of the page's own window (same origin), with a timer behind them so a throttled or hidden tab can never leave the curtain waiting */
+  function afterPaint(fn) {
+    let done = false; const go = () => { if (!done) { done = true; fn(); } };
+    try { const w = frame.contentWindow; w.requestAnimationFrame(() => w.requestAnimationFrame(go)); } catch (err) { /* cross-origin: the timer covers it */ }
+    setTimeout(go, 250);
   }
 
   function close() {
@@ -46,10 +89,11 @@ export function createFrame({ frame, progress, fail, onLoaded, onBack, onReady =
 
   frame.addEventListener("load", () => {
     if (!current) return;                                       // the blank page after close()
-    clearTimers();
-    fail.hidden = true;
-    frame.classList.add("is-ready");
-    onReady();                                                  /* the curtain (if one is up) may fade away */
+    clearTimeout(slowTimer); clearTimeout(failTimer); progress.hidden = true; fail.hidden = true;
+    /* At load the page is certainly up, unless it is still behind a cover of its own (the building's Gate): then the poll lifts the curtain when that cover goes.
+       A page that cannot be read (another origin) is shown at load, as before. */
+    let readable = true; try { void frame.contentWindow.document; } catch (err) { readable = false; }
+    if (!readable || pageDrawn(frame.contentWindow, startDoc, SETTLE_MS)) { clearInterval(pollTimer); shown(token); }
     let href = "";
     try { href = frame.contentWindow.location.href; } catch (err) { href = ""; }   // cross-origin page: cannot read, ignore
     if (href && href !== "about:blank") onLoaded(href);

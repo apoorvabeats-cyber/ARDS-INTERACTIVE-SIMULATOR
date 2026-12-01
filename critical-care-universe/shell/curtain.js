@@ -3,7 +3,7 @@
    The still shown is a scene's own poster (already on the device, because the scene uses it), turned the same quarter turn as the scene on a portrait screen,
    so the cover looks like the scene frozen for a moment. A module page that is loading gets a small title card over it. */
 
-import { createTransition, planTransition } from "./transition.js?v=20261201c1";
+import { createTransition, planTransition } from "./transition.js?v=20261201d2";
 
 const POSTER = { hub: "hub-poster.webp", command: "cmd-poster.webp", teams: "teams-poster.webp", learning: "learn-poster.webp", quick: "qa-plate.webp" };
 const TURNED = new Set(["hub", "command", "teams", "learning", "quick"]);   /* scenes shown a quarter turn on a portrait screen (see their *-env.js) */
@@ -56,14 +56,18 @@ export function createCurtain({ root, nameOf = () => null, assetBase = new URL("
   pic.addEventListener("error", stillArrived);
 
   return {
-    /* from: the router state being left, to: the one being shown. Call once the new screen is in place, in the same task, so no frame is drawn without the curtain. */
+    /* from: the router state being left, to: the one being shown. Call once the new screen is in place, in the same task, so no frame is drawn without the curtain.
+       opts.scene: a promise that settles when the scene being entered has drawn its first frame. */
     run(from, to, opts = {}) {
       const plan = planTransition(from, to, opts);
       if (!plan) return;
       const src = srcFor(plan.poster);
       const unseen = !!src && !plan.waitReady && !seen.has(src) && !(pic.getAttribute("src") === src && pic.complete && pic.naturalWidth);
       clearTimeout(imgTimer);
-      t.cover({ poster: plan.poster, item: plan.item, waitPage: plan.waitReady, waitStill: unseen });
+      /* the scene being entered signals that it has drawn (opts.scene is a promise from the shell; none, or a plan without one, means nothing to wait for) */
+      const sc = plan.waitScene && opts.scene && typeof opts.scene.then === "function" ? opts.scene : null;
+      const mine = t.cover({ poster: plan.poster, item: plan.item, waitPage: plan.waitReady, waitStill: unseen, waitScene: !!sc });
+      if (sc) { const done = () => t.sceneReady(mine); sc.then(done, done); }       /* a failed scene must not hold the curtain either: the failsafe and the shell's own fallback handle it */
       if (unseen) imgTimer = setTimeout(stillArrived, IMG_WAIT_MS);          /* never wait on a slow still */
     },
     ready() { t.pageReady(); },    /* the module page has loaded */
