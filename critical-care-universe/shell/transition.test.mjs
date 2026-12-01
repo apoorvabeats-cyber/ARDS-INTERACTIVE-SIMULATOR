@@ -193,6 +193,6 @@ function rig(opts = {}) {
 }
 
 /* the visible transition is within the agreed 400 ms (hold + fade) once the target is ready */
-assert.ok(HOLD_MS + FADE_MS <= 400, "hold + fade within 400 ms");
+assert.ok(HOLD_MS + FADE_MS <= 300, "hold + fade within 300 ms (was 350)");
 
 console.log("transition tests passed");

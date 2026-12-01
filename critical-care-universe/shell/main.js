@@ -19,7 +19,7 @@ async function boot() {
     await Promise.all([
       import("./router.js?v=20261201n1"), import("./tabbar.js?v=20261129q1"), import("./landing.js?v=20261130b8"),
       import("./frame.js?v=20261201m1"), import("./bridge.js?v=20261130c1"), import("./avatar.js?v=20261129p1"),
-      import("./routes.js?v=20261201m1"), import("./curtain.js?v=20261201m1"), import("./launch.js?v=20261201n1"), import("./audio-policy.js?v=20261201d1"),
+      import("./routes.js?v=20261201m1"), import("./curtain.js?v=20261201q1"), import("./launch.js?v=20261201n1"), import("./audio-policy.js?v=20261201d1"),
     ]);
 
   const $ = (id) => document.getElementById(id);
