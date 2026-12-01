@@ -77,7 +77,7 @@ const ECG_COLOR = "#27f5d4";
 /* the four Quick Actions, shown here under Live Updates and on the Quick Actions tab: the same destinations, the same pages */
 export const QA_IDS = ["quick.abg", "quick.drugs", "quick.formulas", "quick.mcq"];
 
-export function createHomeEnv({ root, audio, onEnter, onOpen = null, storage = null }) {
+export function createHomeEnv({ root, audio, onEnter, onEnterTap = null, onOpen = null, storage = null }) {
   const link = document.createElement("link"); link.rel = "stylesheet"; link.href = CSS_URL; document.head.appendChild(link);
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
   let reduced = motion.matches;
@@ -419,6 +419,7 @@ export function createHomeEnv({ root, audio, onEnter, onOpen = null, storage = n
   let entering = false;
   enterBtn.addEventListener("click", () => {
     if (entering) return; entering = true;
+    if (onEnterTap) { try { onEnterTap(); } catch (e) { /* ignore */ } }      /* inside the tap itself: a phone only lets the launch voice speak if it was unlocked by a touch */
     if (reduced) { entering = false; onEnter(); return; }
     root.classList.add("is-entering");
     setTimeout(() => { onEnter(); setTimeout(() => { root.classList.remove("is-entering"); entering = false; }, 300); }, 650);
