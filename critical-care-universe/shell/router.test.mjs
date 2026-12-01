@@ -44,6 +44,7 @@ assert.equal(restoredState({}), null);
 assert.equal(restoredState({ ccuShell: { tab: "nope", view: "landing" } }), null, "an unknown tab is ignored");
 assert.deepEqual(restoredState({ ccuShell: { tab: "hub", view: "landing", group: null, item: null } }), { tab: "hub", view: "landing", group: null, item: null });
 assert.deepEqual(restoredState({ ccuShell: { tab: "command", view: "page", group: null, item: "command.icu" } }), { tab: "command", view: "landing", group: null, item: null }, "a page that may have used the memory is not reopened");
+assert.deepEqual(restoredState({ ccuShell: { tab: "hub", view: "page", group: null, item: "hub.doors" } }), { tab: "hub", view: "page", group: null, item: "hub.doors" }, "the door lobby is reopened after a memory reload");
 assert.deepEqual(restoredState({ ccuShell: { tab: "home", view: "page", group: null, item: "home.universe" } }), { tab: "home", view: "landing", group: null, item: null });
 assert.equal(restoredState({ ccuShell: { tab: "hub", view: "landing", group: "no-such-group" } }).group, null, "an unknown group is dropped");
 

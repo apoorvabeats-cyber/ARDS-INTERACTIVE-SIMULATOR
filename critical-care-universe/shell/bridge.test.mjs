@@ -25,11 +25,11 @@ function harness(onOpen) {
   h.fire({ origin: OWN, source: fw, data: { type: "ccu-sim-snapshot", snapshot: {} } }); h.fire({ origin: OWN, source: fw, data: { type: "ccu-sim-snapshot-request" } });
   assert.equal(h.calls.tab.length, n); assert.equal(h.calls.close, 2);
 }
-/* the building's hub gate opens the door lobby when the shell can open destinations; the tab bar's Hub is untouched */
+/* the building's hub and teams gates open the door lobby / Team room when the shell can open destinations; the tab bar's Hub is untouched */
 {
   const h = harness(true);
   h.fire({ origin: OWN, source: fw, data: { type: "universe-hub" } }); h.fire({ origin: OWN, source: fw, data: "universe-team" }); h.fire({ origin: OWN, source: foreign, data: "universe-hub" });
-  assert.deepEqual(h.calls.open, ["hub.doors"]); assert.deepEqual(h.calls.tab, ["teams"]);
+  assert.deepEqual(h.calls.open, ["hub.doors", "teams.room"]); assert.deepEqual(h.calls.tab, []);
 }
 delete globalThis.window;
 console.log("bridge: ok");
