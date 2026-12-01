@@ -25,7 +25,17 @@ export function pageDrawn(w, startDoc, since = 0) {
   } catch (err) { return false; }
 }
 
-export function createFrame({ frame, progress, fail, onLoaded, onBack, onReady = () => {}, onFail = () => {} }) {
+/* A tap on a link to the old front door (see routes.js isFrontDoor) is caught before the frame leaves its page, so the old sign-in page never shows. */
+export function hubLinkClick(ev, isFrontDoor) {
+  if (!ev || ev.defaultPrevented || ev.button > 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey) return false;
+  const t = ev.target;
+  const a = t && t.closest ? t.closest("a[href]") : null;
+  if (!a || (a.target && a.target !== "_self")) return false;
+  let href = ""; try { href = a.href; } catch (err) { return false; }
+  return !!href && isFrontDoor(href);
+}
+
+export function createFrame({ frame, progress, fail, onLoaded, onBack, onReady = () => {}, onFail = () => {}, onHubLink = null, isFrontDoor = () => false }) {
   let current = "", slowTimer = 0, failTimer = 0, token = 0, pollTimer = 0, signalled = false, startDoc = null;
 
   const clearTimers = () => { clearTimeout(slowTimer); clearTimeout(failTimer); clearInterval(pollTimer); progress.hidden = true; };
@@ -94,6 +104,9 @@ export function createFrame({ frame, progress, fail, onLoaded, onBack, onReady =
        A page that cannot be read (another origin) is shown at load, as before. */
     let readable = true; try { void frame.contentWindow.document; } catch (err) { readable = false; }
     if (!readable || pageDrawn(frame.contentWindow, startDoc, SETTLE_MS)) { clearInterval(pollTimer); shown(token); }
+    if (onHubLink) {
+      try { frame.contentWindow.document.addEventListener("click", (ev) => { if (hubLinkClick(ev, isFrontDoor)) { ev.preventDefault(); onHubLink(); } }, true); } catch (err) { /* cross-origin: ignore */ }
+    }
     let href = "";
     try { href = frame.contentWindow.location.href; } catch (err) { href = ""; }   // cross-origin page: cannot read, ignore
     if (href && href !== "about:blank") onLoaded(href);

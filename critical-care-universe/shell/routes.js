@@ -97,3 +97,13 @@ export function matchDestination(href, prefer = null, base = import.meta.url) {
   }
   return best;
 }
+
+/* The old front door (the root index.html with no destination of the shell in its address). Pages written before the shell carry a "← Hub" link to it;
+   inside the shell that link must go to the Hub tab, never load the old sign-in / door-lobby page into the frame. */
+export function isFrontDoor(href, base = import.meta.url) {
+  let page;
+  try { page = new URL(href, base); } catch (err) { return false; }
+  const root = new URL(R + "index.html", base);
+  if (page.origin !== root.origin || pathKey(page) !== pathKey(root)) return false;
+  return matchDestination(href, null, base) === null;
+}

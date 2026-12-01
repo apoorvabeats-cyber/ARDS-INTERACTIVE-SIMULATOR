@@ -8,7 +8,7 @@
    the introduction (the tiles are simply there). Reduced motion, a blocked video and a failed video all fall back to the still frame. */
 
 import { layoutHub, TILE_AT, TILE_DUR, ART, ART_MARGIN, INTRO_END, TILE_INSET, ATLAS_TILE } from "./hub-layout.js?v=20261129p10";
-import { TABS, DEST_BY_ID } from "./routes.js?v=20261130c3";
+import { TABS, DEST_BY_ID } from "./routes.js?v=20261201m1";
 import { svg } from "./icons.js?v=20261129p1";
 
 const A = (p) => new URL(`./assets/${p}`, import.meta.url).href;

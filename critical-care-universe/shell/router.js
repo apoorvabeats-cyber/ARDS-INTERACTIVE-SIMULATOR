@@ -7,7 +7,7 @@
      group  id of a second-level landing (Learning Lab) or null
      item   destination id when view is "page" */
 
-import { TAB_BY_ID, DEST_BY_ID, findGroup } from "./routes.js?v=20261130c3";
+import { TAB_BY_ID, DEST_BY_ID, findGroup } from "./routes.js?v=20261201m1";
 
 export const initialState = () => ({ tab: "home", view: "landing", group: null, item: null });
 

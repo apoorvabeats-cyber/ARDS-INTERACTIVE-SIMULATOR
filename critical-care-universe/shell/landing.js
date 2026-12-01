@@ -1,7 +1,7 @@
 /* A landing is a screen of cards for one tab (or one second level, such as Learning Lab). It is not a navigation row.
    Cards come from the route table. Nothing loads until a card is tapped. */
 
-import { TAB_BY_ID, findGroup } from "./routes.js?v=20261130c3";
+import { TAB_BY_ID, findGroup } from "./routes.js?v=20261201m1";
 import { svg } from "./icons.js?v=20261129p1";
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));

@@ -1,7 +1,8 @@
 /* node critical-care-universe/shell/frame.test.mjs
    pageDrawn: when the curtain may lift onto a destination page before its load event */
 import assert from "node:assert/strict";
-import { pageDrawn } from "./frame.js";
+import { pageDrawn, hubLinkClick } from "./frame.js";
+import { isFrontDoor } from "./routes.js";
 
 const doc = (o = {}) => ({ readyState: "interactive", URL: "http://x/page.html", getElementById: () => null, ...o });
 const win = (d, paint = true) => ({ document: d, performance: { getEntriesByName: (n) => (n === "first-contentful-paint" && paint ? [{ name: n }] : []) } });
@@ -20,4 +21,22 @@ assert.equal(pageDrawn(win(doc({ URL: "about:blank" })), doc({ URL: "http://x/ol
 assert.equal(pageDrawn({ get document() { throw new Error("cross-origin"); } }, before), false, "cross-origin or mid-navigation: not yet (falls back to load)");
 assert.equal(pageDrawn(null, before), false);
 assert.equal(pageDrawn({ document: next }, before, 0), false, "no paint timing and no settling time: not yet");
+
+/* the old "← Hub" link inside a page */
+const B = "http://x/critical-care-universe/shell/main.js";
+assert.equal(isFrontDoor("http://x/index.html?v=20261023g", B), true, "the old front door with only a cache string");
+assert.equal(isFrontDoor("http://x/index.html", B), true);
+assert.equal(isFrontDoor("http://x/index.html?open=1", B), false, "the ICU is a destination of the shell");
+assert.equal(isFrontDoor("http://x/index.html?tab=test", B), false, "MCQs are a destination of the shell");
+assert.equal(isFrontDoor("http://x/index.html?home=1&from=auditorium&v=1", B), false, "the door lobby is a destination of the shell");
+assert.equal(isFrontDoor("http://x/ABG_Photo_Interpreter_Simulator.html", B), false, "another page");
+assert.equal(isFrontDoor("http://y/index.html", B), false, "another site");
+const anchor = (href, extra = {}) => ({ href, target: "", ...extra });
+const click = (a, o = {}) => ({ defaultPrevented: false, button: 0, target: { closest: () => a }, ...o });
+const fd = (h) => isFrontDoor(h, B);
+assert.equal(hubLinkClick(click(anchor("http://x/index.html?v=1")), fd), true, "a plain tap on the old Hub link is caught");
+assert.equal(hubLinkClick(click(anchor("http://x/index.html?v=1"), { metaKey: true }), fd), false, "a modified click is left alone");
+assert.equal(hubLinkClick(click(anchor("http://x/index.html?v=1", { target: "_blank" })), fd), false, "a link that opens elsewhere is left alone");
+assert.equal(hubLinkClick(click(anchor("http://x/other.html")), fd), false, "any other link is left alone");
+assert.equal(hubLinkClick(click(null), fd), false, "a tap that is not on a link");
 console.log("frame tests passed");

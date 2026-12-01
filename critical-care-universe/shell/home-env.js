@@ -19,7 +19,7 @@ import { AVATARS as RIG_AVATARS, createRigDoctor, loadAvatar as loadRigAvatar } 
 import { LABEL, createVitals, createSweep, ecg } from "./vitals.js?v=20261129p3";
 import { ROSTER, BY_ID, DEFAULT_ID, resolveAvatar, saveAvatar } from "./avatars.js?v=20261130h1";
 import { svg } from "./icons.js?v=20261129p1";
-import { DEST_BY_ID } from "./routes.js?v=20261130c3";
+import { DEST_BY_ID } from "./routes.js?v=20261201m1";
 
 const url = (p) => new URL(p, import.meta.url).href;
 const CSS_URL = url("./home.css?v=20261201l1");

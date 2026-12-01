@@ -9,7 +9,7 @@
    video fall back to the still frame. */
 
 import { layoutCmd, INTRO_END } from "./cmd-layout.js?v=20261129c1";
-import { TABS, DEST_BY_ID } from "./routes.js?v=20261130c3";
+import { TABS, DEST_BY_ID } from "./routes.js?v=20261201m1";
 import { svg } from "./icons.js?v=20261129p1";
 
 const A = (p) => new URL(`./assets/${p}`, import.meta.url).href;
