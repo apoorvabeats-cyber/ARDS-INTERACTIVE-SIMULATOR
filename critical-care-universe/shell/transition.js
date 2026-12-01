@@ -7,8 +7,8 @@
    It cannot get stuck: every cover ends by timers alone (never by a transitionend event, which a browser may skip), a new cover simply replaces
    the old one, and a failsafe lifts the curtain after MAX_WAIT_MS whatever happens. */
 
-export const FADE_MS = 240;        /* how long the curtain takes to fade away: the whole visible transition */
-export const HOLD_MS = 110;        /* least time the cover stays opaque, so the new screen has painted a frame under it */
+export const FADE_MS = 180;        /* how long the curtain takes to fade away: the whole visible transition */
+export const HOLD_MS = 80;         /* least time the cover stays opaque, so the new screen has painted a frame under it */
 export const MAX_WAIT_MS = 16000;  /* failsafe: a page that never reports in cannot keep the curtain up */
 
 /* A state of the router as a screen: a scene (a tab's own screen, or its list) or a module page in the content frame. */
