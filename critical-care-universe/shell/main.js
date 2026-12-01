@@ -15,11 +15,11 @@ if (!flag.on) {
 }
 
 async function boot() {
-  const [{ createRouter, showsAvatar }, { createTabbar }, { createLanding }, { createFrame }, { createBridge }, { createAvatar }, { DEST_BY_ID, matchDestination }, { createCurtain }] =
+  const [{ createRouter, showsAvatar }, { createTabbar }, { createLanding }, { createFrame }, { createBridge }, { createAvatar }, { DEST_BY_ID, matchDestination }, { createCurtain }, { audioModeFor, applyAudioMode }] =
     await Promise.all([
       import("./router.js?v=20261130c3"), import("./tabbar.js?v=20261129q1"), import("./landing.js?v=20261130b8"),
-      import("./frame.js?v=20261201c1"), import("./bridge.js?v=20261130c1"), import("./avatar.js?v=20261129p1"),
-      import("./routes.js?v=20261130c3"), import("./curtain.js?v=20261201c1"),
+      import("./frame.js?v=20261201d1"), import("./bridge.js?v=20261130c1"), import("./avatar.js?v=20261129p1"),
+      import("./routes.js?v=20261130c3"), import("./curtain.js?v=20261201d1"), import("./audio-policy.js?v=20261201d1"),
     ]);
 
   const $ = (id) => document.getElementById(id);
@@ -33,7 +33,7 @@ async function boot() {
   /* Phase 2: the cinematic Home. Loaded the first time Home is shown, never otherwise. Music belongs to the shell and plays only here. */
   async function ensureHome() {
     if (homeEnv) return homeEnv;
-    if (!homeLoading) homeLoading = Promise.all([import("./home-env.js?v=20261130h1"), import("./home-audio.js?v=20261130g1")]).then(([env, au]) => {
+    if (!homeLoading) homeLoading = Promise.all([import("./home-env.js?v=20261130h1"), import("./home-audio.js?v=20261201d1")]).then(([env, au]) => {
       const audio = au.createBrowserHomeAudio({ onState: (s) => homeEnv && homeEnv.audioState(s) });
       shellAudio = audio;
       /* Home no longer decides what happens to the music when it is left: the shell does (syncAudio), so the track can carry on quietly behind the other tabs. */
@@ -49,13 +49,7 @@ async function boot() {
   let shellAudio = null, lastPage = null;          /* lastPage: the list a module was opened from (its scroll is restored on return) */
   /* one soundtrack for the shell: full on Home, quiet behind the other tabs' scenes and lists, paused on a module page (pages bring their own sound) */
   function syncAudio(state) {
-    if (!shellAudio) return;
-    const onHome = state.view === "landing" && state.tab === "home";
-    if (onHome) return;                                        // Home's own activation brings it up (audio.enter)
-    /* The building and the hub's door lobby (reached from the building) are pages, but they are part of the walk and have no soundtrack that plays on a phone before a touch
-       inside them, so the music carries on quietly there. Every other module page brings its own sound and the music pauses. */
-    const walk = state.view === "page" && (state.item === "home.universe" || state.item === "hub.doors");
-    if (state.view === "landing" || walk) shellAudio.ambient(); else shellAudio.leave();
+    applyAudioMode(audioModeFor(state), shellAudio);     /* audio-policy.js: Home owns it; scenes and lists keep it quiet; every module page, the building included, stops it */
   }
   /* the first touch anywhere on a Home or tab screen starts the music (iPhone only allows sound from a touch) */
   ["touchend", "click"].forEach((e) => window.addEventListener(e, () => { if (shellAudio) shellAudio.gesture(); }, { passive: true }));
@@ -172,6 +166,38 @@ async function boot() {
   import("./ui-tone.js?v=20261130u1").then((m) => m.createTabTone()).catch(() => {});   /* the 0.27 s tab-press tone (follows the saved mute and volume) */
   createBridge({ getFrameWindow: () => frame.window, onTab: (id) => router.dispatch({ type: "tab", id }), onOpen: (id) => router.dispatch({ type: "open", id }), onClose: () => router.up() });
 
+  /* The curtain lifts when the scene being entered has really drawn: its code has loaded, its poster picture is decoded and two frames have been presented.
+     Only the poster is waited for, never the video or the tile art. Never longer than SCENE_WAIT_MS, so a slow scene cannot hold the curtain. */
+  const SCENE_WAIT_MS = 6000;
+  function sceneDrawn(state) {
+    if (state.view !== "landing" || state.group) return null;
+    const pair = { home: [ensureHome, homeEl], hub: [ensureHub, hubEl], command: [ensureCmd, cmdEl], teams: [ensureTeams, teamsEl], learning: [ensureLearn, learnEl], quick: [ensureQa, qaEl] }[state.tab];
+    if (!pair) return null;
+    const [ensure, el] = pair;
+    const twoFrames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const drawn = Promise.resolve().then(ensure).then(() => {
+      const img = state.tab === "home" ? null : el.querySelector("img");
+      if (!img || (img.complete && img.naturalWidth)) return null;
+      return img.decode ? img.decode() : new Promise((r) => { img.onload = img.onerror = r; });
+    }).catch(() => {}).then(twoFrames);
+    return Promise.race([drawn, new Promise((r) => setTimeout(r, SCENE_WAIT_MS))]);
+  }
+
+  /* Prewarm (prewarm.js): while the visitor rests on Home or the Hub, the building's first-view files are fetched quietly into the cache, so entering it is served from there. */
+  let prewarm = null, prewarmTimer = 0;
+  function schedulePrewarm() {
+    if (prewarm || prewarmTimer) return;
+    const idle = window.requestIdleCallback ? (f) => window.requestIdleCallback(f, { timeout: 4000 }) : (f) => setTimeout(f, 1);
+    prewarmTimer = setTimeout(() => idle(() => {
+      import("./prewarm.js?v=20261201d1").then(({ createPrewarm }) => {
+        prewarm = createPrewarm({ base: import.meta.url, connection: navigator.connection || null, hidden: () => document.hidden });
+        const s = router.state;
+        if (s.view === "landing" && (s.tab === "home" || s.tab === "hub") && !s.group) prewarm.start();
+        else prewarmTimer = 0;
+      }).catch(() => { prewarmTimer = 0; });
+    }), 2500);
+  }
+
   function apply(state, opts) {
     if (fromHomeQa && state.view === "landing" && state.tab === "quick") { fromHomeQa = false; Promise.resolve().then(() => router.dispatch({ type: "tab", id: "home" })); return; }
     if (state.tab !== "quick") fromHomeQa = false;
@@ -202,7 +228,9 @@ async function boot() {
       landingEl.hidden = true; lastPage = { tab: state.tab, group: state.group };
       if (opts.load) frame.open(new URL(DEST_BY_ID[state.item].href, import.meta.url).href);
     }
-    curtain.run(from, state, opts);                              /* same task as the change above: no frame is drawn without the curtain */
+    if (isHome || isHub || (state.view === "page" && state.item === "home.universe")) { schedulePrewarm(); if (prewarm) prewarm.resume(); }
+    else if (prewarm) prewarm.pause();                          /* another tab or page needs the network for itself */
+    curtain.run(from, state, { ...opts, scene: sceneDrawn(state) });   /* same task as the change above: no frame is drawn without the curtain */
   }
 
   router = createRouter({ onChange: apply });

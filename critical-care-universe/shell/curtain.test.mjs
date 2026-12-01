@@ -19,6 +19,7 @@ globalThis.window = { matchMedia: () => ({ matches: false }) };
 
 const { createCurtain } = await import("./curtain.js");
 const scene = (tab) => ({ tab, view: "landing", group: null, item: null });
+const scene_ = scene;
 const page = (tab, item) => ({ tab, view: "page", group: null, item });
 const mk = () => createCurtain({ root, nameOf: () => ({ name: "Microbiology", sub: "" }), assetBase: "http://x/assets/" });
 const up = () => root.dataset.phase === "cover" && !root.hidden;
@@ -50,5 +51,29 @@ const up = () => root.dataset.phase === "cover" && !root.hidden;
   advance(120); assert.ok(up(), "unseen still pending");
   pic.fire("load"); assert.equal(root.dataset.phase, "reveal", "still arrived after the hold: reveals at once");
   advance(400);
+}
+
+/* the scene being entered: the curtain waits for the shell's scene promise (first visit to a tab), not just for the hold */
+{
+  let ok; const scene = new Promise((r) => { ok = r; });
+  const c = mk(); c.run(scene_("hub"), scene_("teams"), { scene }); pic.fire("load");
+  advance(1500); assert.ok(up(), "scene not drawn yet: the curtain is still up after the hold");
+  ok(); await Promise.resolve(); await Promise.resolve();
+  assert.equal(root.dataset.phase, "reveal", "the scene has drawn: the curtain lifts");
+  advance(400);
+}
+{
+  let ok1, ok2; const s1 = new Promise((r) => { ok1 = r; }), s2 = new Promise((r) => { ok2 = r; });
+  const c = mk(); c.run(scene_("hub"), scene_("teams"), { scene: s1 }); pic.fire("load");
+  c.run(scene_("teams"), scene_("learning"), { scene: s2 }); pic.fire("load");     /* rapid second tap */
+  advance(500); ok1(); await Promise.resolve(); await Promise.resolve();
+  assert.ok(up(), "the first scene arriving late does not lift the curtain waiting for the second");
+  ok2(); await Promise.resolve(); await Promise.resolve();
+  assert.equal(root.dataset.phase, "reveal"); advance(400);
+}
+{
+  const c = mk(); c.run(scene_("hub"), scene_("teams"), { scene: Promise.reject(new Error("scene failed")) }); pic.fire("load");
+  await Promise.resolve(); await Promise.resolve(); advance(300);
+  assert.notEqual(root.dataset.phase, "cover", "a failed scene does not hold the curtain"); advance(400);
 }
 console.log("curtain tests passed");

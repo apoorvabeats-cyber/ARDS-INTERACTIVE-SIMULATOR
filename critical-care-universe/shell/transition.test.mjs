@@ -13,11 +13,11 @@ assert.deepEqual(screenOf(page("hub", "hub.micro")), { kind: "page", tab: "hub",
 assert.equal(planTransition(null, scene("home")), null, "first paint: no curtain");
 assert.equal(planTransition(scene("hub"), scene("hub")), null, "same scene again: no curtain");
 assert.equal(planTransition(page("hub", "hub.micro"), page("hub", "hub.rad")), null, "page to page: the warm page stays up");
-assert.deepEqual(planTransition(scene("hub"), scene("teams")), { poster: "hub", item: null, waitReady: false }, "tab to tab: the still of the scene left");
-assert.deepEqual(planTransition(scene("hub"), page("hub", "hub.micro")), { poster: "hub", item: "hub.micro", waitReady: true }, "scene to page: still, title card, wait for the page");
-assert.deepEqual(planTransition(scene("hub"), page("hub", "hub.micro"), { load: false }), { poster: "hub", item: "hub.micro", waitReady: false }, "no load started: nothing to wait for");
-assert.deepEqual(planTransition(page("quick", "quick.abg"), scene("quick")), { poster: "quick", item: null, waitReady: false }, "page back to scene: the still of the scene arrived at");
-assert.deepEqual(planTransition(page("home", "home.universe"), scene("learning")), { poster: "learning", item: null, waitReady: false }, "page to another tab's scene: that scene's still");
+assert.deepEqual(planTransition(scene("hub"), scene("teams")), { poster: "hub", item: null, waitReady: false, waitScene: true }, "tab to tab: the still of the scene left");
+assert.deepEqual(planTransition(scene("hub"), page("hub", "hub.micro")), { poster: "hub", item: "hub.micro", waitReady: true, waitScene: false }, "scene to page: still, title card, wait for the page");
+assert.deepEqual(planTransition(scene("hub"), page("hub", "hub.micro"), { load: false }), { poster: "hub", item: "hub.micro", waitReady: false, waitScene: false }, "no load started: nothing to wait for");
+assert.deepEqual(planTransition(page("quick", "quick.abg"), scene("quick")), { poster: "quick", item: null, waitReady: false, waitScene: true }, "page back to scene: the still of the scene arrived at");
+assert.deepEqual(planTransition(page("home", "home.universe"), scene("learning")), { poster: "learning", item: null, waitReady: false, waitScene: true }, "page to another tab's scene: that scene's still");
 assert.notEqual(planTransition(scene("learning", null), scene("learning", "lab")), null, "a second-level list is a different screen");
 
 /* ---- a fake clock: time only moves when the test says so */
@@ -160,6 +160,32 @@ function rig(opts = {}) {
   r.advance(HOLD_MS + 50); r.t.pageReady();
   assert.equal(r.t.phase, "cover", "a page signal cannot stand in for a still");
   r.t.stillReady(); assert.equal(r.t.phase, "reveal");
+}
+
+
+/* ---- regression: a cover waiting for the scene being entered stays up until that scene has drawn; a late signal from a replaced cover cannot lift the new one */
+{
+  const r = rig();
+  const a = r.t.cover({ poster: "hub", waitScene: true });
+  r.advance(HOLD_MS + 500); assert.equal(r.t.phase, "cover", "held past the minimum: the scene has not drawn yet, so the curtain stays");
+  r.t.pageReady(); r.t.stillReady(); assert.equal(r.t.phase, "cover", "a page or still signal cannot stand in for the scene");
+  r.t.sceneReady(a); assert.equal(r.t.phase, "reveal", "the scene's own signal lifts it");
+}
+{
+  const r = rig();
+  const a = r.t.cover({ poster: "hub", waitScene: true });
+  const b = r.t.cover({ poster: "command", waitScene: true });       /* a second tap on another tab replaces the first */
+  r.advance(HOLD_MS + 50);
+  r.t.sceneReady(a); assert.equal(r.t.phase, "cover", "the first scene finishing late does not lift the cover that waits for the second");
+  r.t.sceneReady(b); assert.equal(r.t.phase, "reveal");
+}
+{
+  const r = rig();
+  const a = r.t.cover({ poster: "hub", waitScene: true });
+  r.t.sceneReady(a); assert.equal(r.t.phase, "cover", "scene ready before the hold: not yet");
+  r.advance(HOLD_MS); assert.equal(r.t.phase, "reveal", "reveals as soon as the hold is over");
+  const q = rig(); q.t.cover({ poster: "hub", waitScene: true }); q.advance(MAX_WAIT_MS + 10);
+  assert.ok(q.t.phase === "reveal" || q.t.phase === "idle", "a scene that never reports in cannot hold the curtain past the failsafe");
 }
 
 /* the visible transition is within the agreed 400 ms (hold + fade) once the target is ready */

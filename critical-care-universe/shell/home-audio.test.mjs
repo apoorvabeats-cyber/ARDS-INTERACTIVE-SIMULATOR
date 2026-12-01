@@ -189,4 +189,19 @@ console.log("home-audio.test.mjs: ok");
   const m = make({ storage: (() => { const s = store(); s.setItem(AUDIO_KEY, '{"muted":true,"volume":0.5}'); return s; })() });
   m.ctl.ambient(); await tick(); assert.equal(m.audio.playCalls, 0); assert.equal(m.ctl.state, "muted");
 }
+
+// ---- regression (auditorium): a start that is still pending when the shell leaves must not switch the music on behind the page that stopped it
+{
+  let finish; const audio = fakeAudio(); audio.unlocked = true;
+  audio.play = () => new Promise((res) => { finish = () => { audio.paused = false; audio.playCalls++; res(); }; });   /* the browser takes its time to start */
+  const ctl = createHomeAudio({ audio, storage: store(), ramp: instant, autoplay: false });
+  ctl.enter(); ctl.gesture();                       /* the first tap on Home starts the track ... */
+  ctl.leave();                                      /* ... and the same tap goes on into the building, which stops the music */
+  finish(); await tick(); await tick();
+  assert.equal(audio.paused, true, "the late start is switched straight off again");
+  assert.notEqual(ctl.state, "playing", "and the controller does not claim to be playing");
+  ctl.ambient(); finish(); await tick(); await tick();   /* a later return to a tab may bring it back quietly, as designed */
+  assert.equal(ctl.state, "playing", "returning to a tab still resumes it");
+}
+console.log("home-audio late-start guard ok");
 console.log("home-audio phase 8 ok");
