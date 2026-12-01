@@ -56,6 +56,11 @@ export function createLearnEnv({ root, onOpen, onGroup, onTab }) {
   let stg = null, stgLoading = null;
   vIntro.muted = vLoop.muted = true;
   vIntro.src = A("learn-intro.mp4"); vLoop.src = A("learn-loop.mp4");
+  /* Memory: while a module page (the building, a lab) is open, the scene is hidden but its videos stay loaded, each holding a decoder and decoded frames. On an iPhone the page then ran out of memory and iOS reloaded it (back to Home).
+     release() drops the videos of a hidden scene; setActive(true) puts them back (from the cache) before it plays. */
+  const MEDIA = [[vIntro, A("learn-intro.mp4")], [vLoop, A("learn-loop.mp4")]];
+  const attachMedia = () => { for (const [v, u] of MEDIA) if (!v.getAttribute("src")) v.src = u; };
+  const releaseMedia = () => { stopVideo(); for (const [v] of MEDIA) { try { v.removeAttribute("src"); v.load(); } catch (e) { /* ignore */ } } videoOn = false; loopOn = false; };
 
   /* ------------------------------------------------------------ the two doctors (loaded after the scene is up) */
   function ensureStage() {
@@ -145,6 +150,7 @@ export function createLearnEnv({ root, onOpen, onGroup, onTab }) {
   return {
     setActive(on, opts = {}) {
       if (!on) { active = false; try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) { /* ignore */ } stopVideo(); if (stg) stg.stop(); return; }
+      attachMedia();
       active = true; chosen = false;
       root.classList.remove("is-chosen"); Object.values(hots).forEach((h) => h.classList.remove("is-chosen"));
       place();
@@ -157,6 +163,7 @@ export function createLearnEnv({ root, onOpen, onGroup, onTab }) {
       startStage(resume);
       ready = true;
     },
+    release() { if (!active) releaseMedia(); },
     get ready() { return ready; },
     layout: () => lay,
     stage: () => stg,

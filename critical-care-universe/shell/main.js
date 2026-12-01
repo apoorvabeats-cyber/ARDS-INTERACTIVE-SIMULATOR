@@ -15,11 +15,11 @@ if (!flag.on) {
 }
 
 async function boot() {
-  const [{ createRouter, showsAvatar }, { createTabbar }, { createLanding }, { createFrame }, { createBridge }, { createAvatar }, { DEST_BY_ID, matchDestination, isFrontDoor }, { createCurtain }, { createLaunchFlow, createLaunchView, createVoice, wantsLaunch, keepsLaunch }, { audioModeFor, applyAudioMode }] =
+  const [{ createRouter, showsAvatar }, { createTabbar }, { createLanding }, { createFrame }, { createBridge }, { createAvatar }, { DEST_BY_ID, matchDestination, isFrontDoor }, { createCurtain }, { createLaunchFlow, createLaunchView, wantsLaunch, keepsLaunch }, { audioModeFor, applyAudioMode }] =
     await Promise.all([
-      import("./router.js?v=20261130c3"), import("./tabbar.js?v=20261129q1"), import("./landing.js?v=20261130b8"),
+      import("./router.js?v=20261201n1"), import("./tabbar.js?v=20261129q1"), import("./landing.js?v=20261130b8"),
       import("./frame.js?v=20261201m1"), import("./bridge.js?v=20261130c1"), import("./avatar.js?v=20261129p1"),
-      import("./routes.js?v=20261201m1"), import("./curtain.js?v=20261201m1"), import("./launch.js?v=20261201m1"), import("./audio-policy.js?v=20261201d1"),
+      import("./routes.js?v=20261201m1"), import("./curtain.js?v=20261201m1"), import("./launch.js?v=20261201n1"), import("./audio-policy.js?v=20261201d1"),
     ]);
 
   const $ = (id) => document.getElementById(id);
@@ -38,7 +38,7 @@ async function boot() {
       shellAudio = audio;
       /* Home no longer decides what happens to the music when it is left: the shell does (syncAudio), so the track can carry on quietly behind the other tabs. */
       const homeAudio = Object.create(audio); homeAudio.leave = () => {};
-      homeEnv = env.createHomeEnv({ root: homeEl, audio: homeAudio, storage: safeStorage(), onEnterTap: () => voice.prime(), onEnter: () => { const s = router.state; if (s.view === "landing" && s.tab === "home") router.dispatch({ type: "open", id: "home.universe" }); },
+      homeEnv = env.createHomeEnv({ root: homeEl, audio: homeAudio, storage: safeStorage(), onEnter: () => { const s = router.state; if (s.view === "landing" && s.tab === "home") router.dispatch({ type: "open", id: "home.universe" }); },
         onOpen: (id) => { const s = router.state; if (s.view === "landing" && s.tab === "home") { fromHomeQa = true; router.dispatch({ type: "open", id }); } } });
       return homeEnv;
     });
@@ -65,7 +65,7 @@ async function boot() {
   /* Phase 3: the cinematic Hub. Loaded the first time Hub is shown. Its own pill navigation replaces the tab bar while it is on screen. */
   function ensureHub() {
     if (hubEnv) return Promise.resolve(hubEnv);
-    if (!hubLoading) hubLoading = import("./hub-env.js?v=20261130h8").then((env) => {
+    if (!hubLoading) hubLoading = import("./hub-env.js?v=20261201n1").then((env) => {
       hubEnv = env.createHubEnv({ root: hubEl, onOpen: openFrom("hub"), onTab: (id) => router.dispatch({ type: "tab", id }) });
       return hubEnv;
     });
@@ -82,7 +82,7 @@ async function boot() {
   /* Phase 4: the cinematic Command Center. Loaded the first time it is shown. Its own pill navigation replaces the tab bar while it is on screen. */
   function ensureCmd() {
     if (cmdEnv) return Promise.resolve(cmdEnv);
-    if (!cmdLoading) cmdLoading = import("./cmd-env.js?v=20261130c9").then((env) => {
+    if (!cmdLoading) cmdLoading = import("./cmd-env.js?v=20261201n1").then((env) => {
       cmdEnv = env.createCmdEnv({ root: cmdEl, onOpen: openFrom("command"), onTab: (id) => router.dispatch({ type: "tab", id }) });
       return cmdEnv;
     });
@@ -99,7 +99,7 @@ async function boot() {
   /* Phase 5: the cinematic Teams scene. Loaded the first time it is shown. Like the Command Center it brings its own pill navigation. */
   function ensureTeams() {
     if (teamsEnv) return Promise.resolve(teamsEnv);
-    if (!teamsLoading) teamsLoading = import("./teams-env.js?v=20261130f1").then((env) => {
+    if (!teamsLoading) teamsLoading = import("./teams-env.js?v=20261201n1").then((env) => {
       teamsEnv = env.createTeamsEnv({ root: teamsEl, onOpen: openFrom("teams"), onTab: (id) => router.dispatch({ type: "tab", id }) });
       return teamsEnv;
     });
@@ -115,7 +115,7 @@ async function boot() {
   /* Phase 6: the Learning scene, the supplied video as it is with three tiles to tap. Loaded the first time it is shown; it brings its own pill navigation. */
   function ensureLearn() {
     if (learnEnv) return Promise.resolve(learnEnv);
-    if (!learnLoading) learnLoading = import("./learn-env.js?v=20261130c2").then((env) => {
+    if (!learnLoading) learnLoading = import("./learn-env.js?v=20261201n1").then((env) => {
       learnEnv = env.createLearnEnv({ root: learnEl, onOpen: openFrom("learning"), onGroup: (id) => router.dispatch({ type: "group", id }), onTab: (id) => router.dispatch({ type: "tab", id }) });
       return learnEnv;
     });
@@ -156,10 +156,9 @@ async function boot() {
   /* Phase 9: the curtain. Every change of screen is covered at once by the still of the scene and fades away when the new screen is ready, so a module page that is
      still loading never shows as a black or empty frame. */
   const curtain = createCurtain({ root: $("curtain"), nameOf: (id) => DEST_BY_ID[id] || null });
-  /* The launch countdown (launch.js): Home's Enter button shows a 10 second spoken countdown while the building loads behind it. */
-  const voice = createVoice({ trackUrl: new URL("./assets/countdown.m4a", import.meta.url).href, muted: () => !!(shellAudio && shellAudio.prefs && shellAudio.prefs.muted) });
+  /* The launch screen (launch.js): Home's Enter button shows a loading bar while the building loads behind it; at 100% the building opens. */
   let launch = null;
-  launch = createLaunchFlow({ render: createLaunchView({ onSkip: () => launch.skip(), onCancel: () => { if (!router.up()) router.previous(); } }), voice });
+  launch = createLaunchFlow({ render: createLaunchView({ onCancel: () => { if (!router.up()) router.previous(); } }) });
   const frame = createFrame({
     frame: frameEl, progress: $("progress"), fail: $("fail"),
     onLoaded: (href) => { if (isFrontDoor(href)) router.dispatch({ type: "tab", id: "hub" }); else router.follow(matchDestination(href, router.state.tab)); },
@@ -239,10 +238,11 @@ async function boot() {
       lastPage = null;
     } else {
       landingEl.hidden = true; lastPage = { tab: state.tab, group: state.group };
+      /* a module page (the building, a lab) is about to take the phone's memory: the hidden scenes let go of their videos (they come back, from the cache, when a scene is shown again) */
+      for (const e of [hubEnv, cmdEnv, teamsEnv, learnEnv]) if (e && e.release) e.release();
       if (opts.load) {
         const href = new URL(DEST_BY_ID[state.item].href, import.meta.url).href;
-        /* The launch countdown's animations run on the browser's compositor, but they can only START once the page has drawn a frame. The building's start-up then keeps the
-           page busy for seconds, so it is only started after two frames of the countdown have been drawn: otherwise a busy page delays the count's start and the numbers lag the voice. */
+        /* The building's start-up keeps the page busy for seconds, so it is only started after two frames of the loading screen have been drawn: otherwise the bar would not appear until the busy spell was over. */
         if (launching) { const st = state; const go = () => { if (router.state === st) frame.open(href); }; requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(go, 60))); }
         else frame.open(href);
       }

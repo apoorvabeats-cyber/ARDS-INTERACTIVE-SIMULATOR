@@ -12,13 +12,13 @@
 /* The five tab scenes: their code and the one poster picture each shows first (never their videos, which are the large part and not needed for the first view).
    A first visit to a tab then finds them in the cache instead of fetching them behind the scene's own videos. Same addresses the shell imports (checked by the tests). */
 export const SCENE_FILES = [
-  "./hub-env.js?v=20261130h8",
+  "./hub-env.js?v=20261201n1",
   "./hub-layout.js?v=20261129p10",
-  "./cmd-env.js?v=20261130c9",
+  "./cmd-env.js?v=20261201n1",
   "./cmd-layout.js?v=20261129c1",
-  "./teams-env.js?v=20261130f1",
+  "./teams-env.js?v=20261201n1",
   "./teams-layout.js?v=20261129t1",
-  "./learn-env.js?v=20261130c2",
+  "./learn-env.js?v=20261201n1",
   "./learn-layout.js?v=20261129l1",
   "./qa-env.js?v=20261130q3",
   "./qa-layout.js?v=20261129q1",
