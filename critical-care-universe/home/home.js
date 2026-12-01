@@ -68,7 +68,7 @@ function sfx(kind) {
   } catch (e) { /* ignore */ }
 }
 /* the opening: the rail and the live strip come first, then one section lands on every beat of the music (see seqStart) */
-const SEQ = { t0: 0, run: false, audio: false, tiles: [7.74, 8.44, 9.16, 9.85], b0: 7.05, bp: 0.705, last: -1 };
+const SEQ = { t0: 0, run: false, audio: false, tiles: [7.68, 8.41, 9.14, 9.87], b0: 6.95, bp: 0.73, last: -1 };
 const seqTime = () => (clock - SEQ.t0) / 1000;
 const music = $("#music");
 /* the score and the little sound effects share one audio session on a phone; "playback" stops the effects from cutting the score off */
@@ -80,7 +80,7 @@ const wantMusic = () => !NONAV && S.music > 0 && !S.mute;
    until a tap), it is started level with the picture ONCE, while still paused, so nothing is chopped. After that it simply plays. */
 function playMusic() {
   if (!wantMusic() || !SEQ.run || !music.paused) return;
-  const d = music.duration || 144, t = seqTime() % d;
+  const d = music.duration || 120, t = seqTime() % d;
   SEQ.fresh = !(t > 0.4);
   if (t > 0.4) { try { music.currentTime = t; } catch (e) { /* ignore */ } }
   const p = music.play();
@@ -583,7 +583,7 @@ function seqStart() {
 }
 const glowEl = document.createElement("div"); glowEl.id = "beatGlow"; $("#stage").insertBefore(glowEl, $("#stage").firstChild);
 function seqFrame() {
-  if (!SEQ.run) return; const d = music.duration || 144, t = SEQ.audio && !music.paused ? music.currentTime : seqTime() % d;   // the glow follows the music itself, so it stays on the beat
+  if (!SEQ.run) return; const d = music.duration || 120, t = SEQ.audio && !music.paused ? music.currentTime : seqTime() % d;   // the glow follows the music itself, so it stays on the beat
   const g = t >= SEQ.b0 - 0.02 ? Math.exp(-(((t - SEQ.b0) % SEQ.bp) / SEQ.bp) * 5.5) : 0;
   glowEl.style.opacity = (g * 0.85).toFixed(3);
 }
