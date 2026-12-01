@@ -71,6 +71,14 @@ export function createCurtain({ root, nameOf = () => null, assetBase = new URL("
       if (sc) { const done = () => t.sceneReady(mine); sc.then(done, done); }       /* a failed scene must not hold the curtain either: the failsafe and the shell's own fallback handle it */
       if (unseen) imgTimer = setTimeout(stillArrived, IMG_WAIT_MS);          /* never wait on a slow still */
     },
+    /* Decode the five tab stills while the device is idle (they are already in the cache: prewarm.js), so a first visit to a tab finds its still ready to paint at once.
+       Without this the first cover can open with only the dark background for a second or two while the still decodes behind a busy page (seen on a phone, building to Command Center). */
+    warm() {
+      for (const key of Object.keys(POSTER)) {
+        const src = srcFor(key); if (!src || seen.has(src)) continue;
+        try { const im = new Image(); im.decoding = "async"; im.src = src; (im.decode ? im.decode() : Promise.resolve()).then(() => { if (im.currentSrc) seen.add(im.currentSrc); }, () => {}); } catch (err) { /* ignore */ }
+      }
+    },
     ready() { t.pageReady(); },    /* the module page has loaded */
     release() { t.release(); },     /* a load failed: lift the curtain so the failure card shows */
   };

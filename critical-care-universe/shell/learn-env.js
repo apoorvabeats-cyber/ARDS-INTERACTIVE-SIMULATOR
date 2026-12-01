@@ -12,7 +12,7 @@
    or a failed video fall back to the still frame. */
 
 import { layoutLearn, INTRO_END } from "./learn-layout.js?v=20261129l1";
-import { TABS, DEST_BY_ID } from "./routes.js?v=20261130c3";
+import { TABS, DEST_BY_ID } from "./routes.js?v=20261201m1";
 import { svg } from "./icons.js?v=20261129p1";
 
 const A = (p) => new URL(`./assets/${p}?v=20261130c2`, import.meta.url).href;

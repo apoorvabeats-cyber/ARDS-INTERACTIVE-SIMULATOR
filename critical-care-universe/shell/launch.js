@@ -106,12 +106,14 @@ export function createLaunchView({ host = document.body, onSkip = () => {}, onCa
   let el = null, status, skip;
   function build() {
     el = document.createElement("div"); el.className = "launch"; el.id = "launch"; el.hidden = true; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Launch sequence");
-    /* The numbers, the ring and the bar are CSS animations on opacity and transform: the browser runs those without the page's main thread, so they keep time
-       while the building loads and the page stalls. Only the status text and Skip need the page. */
-    let nums = ""; for (let n = SECONDS; n >= 1; n--) nums += `<span class="la-n" style="--d:${SECONDS - n}s">${n}</span>`;
+    /* The numbers, the ring and the bar are CSS transform animations: the browser runs those without the page's main thread, so they keep time
+       while the building loads and the page stalls. Only the status text and Skip need the page.
+       The numbers are ONE strip of digits moved by ONE stepped transform (like the ring and the bar), not ten separate fades: on an iPhone the separate
+       delayed fades sometimes never painted (digits 9 to 6 stayed blank while the ring and bar ran). */
+    let nums = ""; for (let n = SECONDS; n >= 1; n--) nums += `<span>${n}</span>`;
     el.innerHTML = `<div class="la-glow" aria-hidden="true"></div><p class="la-kicker">Launch sequence</p><h2 class="la-title">Critical Care Universe</h2>` +
       `<div class="la-dial" aria-hidden="true"><svg class="la-track" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46"/></svg><svg class="la-spin" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" stroke-dasharray="70 219"/></svg>` +
-      `<div class="la-nums">${nums}<span class="la-go" style="--d:${SECONDS}s">…</span></div></div>` +
+      `<div class="la-nums"><div class="la-strip">${nums}<span>…</span></div></div></div>` +
       `<div class="la-bar" aria-hidden="true"><i></i></div>` +
       `<p class="la-status" role="status"></p><button type="button" class="la-skip" hidden>Skip</button><button type="button" class="la-back">Back</button>`;
     host.appendChild(el);

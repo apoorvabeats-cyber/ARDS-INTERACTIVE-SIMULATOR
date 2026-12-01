@@ -1,7 +1,7 @@
 /* The six global tabs: a bottom bar on phones, a left rail from 900 px (layout is CSS). Icon and short label only:
    no logo, no title, no tagline, no second row. */
 
-import { TABS } from "./routes.js?v=20261130c3";
+import { TABS } from "./routes.js?v=20261201m1";
 import { svg } from "./icons.js?v=20261129p1";
 
 export function createTabbar({ nav, onSelect }) {

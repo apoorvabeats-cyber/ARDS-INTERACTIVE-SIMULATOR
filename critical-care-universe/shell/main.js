@@ -15,11 +15,11 @@ if (!flag.on) {
 }
 
 async function boot() {
-  const [{ createRouter, showsAvatar }, { createTabbar }, { createLanding }, { createFrame }, { createBridge }, { createAvatar }, { DEST_BY_ID, matchDestination }, { createCurtain }, { createLaunchFlow, createLaunchView, createVoice, wantsLaunch, keepsLaunch }, { audioModeFor, applyAudioMode }] =
+  const [{ createRouter, showsAvatar }, { createTabbar }, { createLanding }, { createFrame }, { createBridge }, { createAvatar }, { DEST_BY_ID, matchDestination, isFrontDoor }, { createCurtain }, { createLaunchFlow, createLaunchView, createVoice, wantsLaunch, keepsLaunch }, { audioModeFor, applyAudioMode }] =
     await Promise.all([
       import("./router.js?v=20261130c3"), import("./tabbar.js?v=20261129q1"), import("./landing.js?v=20261130b8"),
-      import("./frame.js?v=20261201d1"), import("./bridge.js?v=20261130c1"), import("./avatar.js?v=20261129p1"),
-      import("./routes.js?v=20261130c3"), import("./curtain.js?v=20261201f1"), import("./launch.js?v=20261201f3"), import("./audio-policy.js?v=20261201d1"),
+      import("./frame.js?v=20261201m1"), import("./bridge.js?v=20261130c1"), import("./avatar.js?v=20261129p1"),
+      import("./routes.js?v=20261201m1"), import("./curtain.js?v=20261201m1"), import("./launch.js?v=20261201m1"), import("./audio-policy.js?v=20261201d1"),
     ]);
 
   const $ = (id) => document.getElementById(id);
@@ -162,7 +162,9 @@ async function boot() {
   launch = createLaunchFlow({ render: createLaunchView({ onSkip: () => launch.skip(), onCancel: () => { if (!router.up()) router.previous(); } }), voice });
   const frame = createFrame({
     frame: frameEl, progress: $("progress"), fail: $("fail"),
-    onLoaded: (href) => router.follow(matchDestination(href, router.state.tab)),
+    onLoaded: (href) => { if (isFrontDoor(href)) router.dispatch({ type: "tab", id: "hub" }); else router.follow(matchDestination(href, router.state.tab)); },
+    /* a "← Hub" link written before the shell: go to the Hub tab instead of loading the old front door into the frame */
+    onHubLink: () => router.dispatch({ type: "tab", id: "hub" }), isFrontDoor,
     onBack: () => router.up(),
     onReady: () => { curtain.ready(); launch.pageReady(); }, onFail: () => { curtain.release(); launch.cancel(); },
   });
@@ -196,6 +198,7 @@ async function boot() {
     prewarmTimer = setTimeout(() => idle(() => {
       import("./prewarm.js?v=20261201d1").then(({ createPrewarm }) => {
         prewarm = createPrewarm({ base: import.meta.url, connection: navigator.connection || null, hidden: () => document.hidden });
+        curtain.warm();                 /* the five tab stills, decoded in advance */
         const s = router.state;
         if (s.view === "landing" && (s.tab === "home" || s.tab === "hub") && !s.group) prewarm.start();
         else prewarmTimer = 0;
@@ -227,7 +230,10 @@ async function boot() {
     if (launching) launch.start(); else if (!keepsLaunch(state)) launch.cancel();
     syncAudio(state);
     if (state.view === "landing") {
-      frame.close();
+      /* Leaving a module page for a scene: the page stays under the curtain for two frames and is closed after the curtain has painted. Closing a heavy 3D page in the same task
+         as the cover held up the cover's first frame (a black screen of a second or two on a phone). */
+      if (from && from.view === "page" && frame.current) requestAnimationFrame(() => requestAnimationFrame(() => { if (router.state.view === "landing") frame.close(); }));
+      else frame.close();
       landingEl.hidden = isHome || isHub || isCmd || isTeams || isLearn || isQa;
       if (!isHome && !isHub && !isCmd && !isTeams && !isLearn && !isQa) landing.render(state, !!lastPage && lastPage.tab === state.tab && lastPage.group === state.group);
       lastPage = null;
