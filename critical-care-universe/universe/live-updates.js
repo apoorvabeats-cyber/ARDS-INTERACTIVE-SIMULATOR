@@ -44,7 +44,7 @@ async function lane(L) {
   for (const q of L.queries) {
     try {
       const got = (await search(q)).map((e) => parse(e, L.lane, L.topic)).filter((x) => x && !out.some((o) => o.href === x.href || o.title === x.title));
-      got.sort((a, b) => rank(b.title) - rank(a.title)); if (got[0]) out.push(got[0]);
+      /* the newest paper first; a guideline-style title only breaks a tie on the same day */ got.sort((a, b) => (b.ms || 0) - (a.ms || 0) || rank(b.title) - rank(a.title)); if (got[0]) out.push(got[0]);
     } catch (e) {}
   }
   return out.slice(0, L.queries.length > 1 ? 2 : 1);

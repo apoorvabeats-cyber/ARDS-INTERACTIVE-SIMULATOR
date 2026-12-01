@@ -11,8 +11,8 @@
 
 import * as THREE from "../universe/three.module.js";
 import { GLTFLoader } from "../universe/vendor/GLTFLoader.js";
-import { liveUpdates } from "../universe/live-updates.js?v=20261128a";
-import { createLiveStrip } from "./home-live.js?v=20261130b1";
+import { liveUpdates } from "../universe/live-updates.js?v=20261201l1";
+import { createLiveStrip } from "./home-live.js?v=20261201l1";
 import { createHero as createWaveHero } from "../home/hero-wave.js?v=3";
 import { createHero as createDefaultHero } from "../home/hero-doctor.js?v=3";
 import { AVATARS as RIG_AVATARS, createRigDoctor, loadAvatar as loadRigAvatar } from "../universe/doctor-rig.js?v=20261126m";
@@ -22,7 +22,7 @@ import { svg } from "./icons.js?v=20261129p1";
 import { DEST_BY_ID } from "./routes.js?v=20261130c3";
 
 const url = (p) => new URL(p, import.meta.url).href;
-const CSS_URL = url("./home.css?v=20261130h1");
+const CSS_URL = url("./home.css?v=20261201l1");
 
 export const GREETING_END = 8.8;
 export const ENTER_LABEL = "Enter the Critical Care Universe";
