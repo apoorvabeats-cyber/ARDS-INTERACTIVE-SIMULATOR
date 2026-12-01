@@ -33,7 +33,7 @@ export function planTransition(prev, next, opts = {}) {
 /* render(view) draws it: { phase: "idle" } | { phase: "cover", poster, item } | { phase: "reveal", ms } */
 export function createTransition({ render, setTimer = setTimeout, clearTimer = clearTimeout, reduced = () => false,
   fadeMs = FADE_MS, holdMs = HOLD_MS, maxWaitMs = MAX_WAIT_MS }) {
-  let phase = "idle", token = 0, isReady = true, isHeld = false, timers = [];
+  let phase = "idle", token = 0, pageOk = true, stillOk = true, isHeld = false, timers = [];   /* two separate things a cover can wait for: the module page, and its own still */
 
   const clear = () => { timers.forEach(clearTimer); timers = []; };
   const later = (fn, ms) => { timers.push(setTimer(fn, ms)); };
@@ -48,7 +48,7 @@ export function createTransition({ render, setTimer = setTimeout, clearTimer = c
     render({ phase: "reveal", ms });
     later(() => { if (mine === token) toIdle(); }, ms + 30);                    /* by timer, not transitionend */
   }
-  const maybeReveal = (mine) => { if (isHeld && isReady) reveal(mine); };
+  const maybeReveal = (mine) => { if (isHeld && pageOk && stillOk) reveal(mine); };
 
   return {
     get phase() { return phase; },
@@ -56,14 +56,16 @@ export function createTransition({ render, setTimer = setTimeout, clearTimer = c
     cover(o = {}) {
       clear();
       const mine = ++token;
-      phase = "cover"; isReady = !o.waitReady; isHeld = false;
+      phase = "cover"; pageOk = !o.waitPage; stillOk = !o.waitStill; isHeld = false;
       render({ phase: "cover", poster: o.poster || null, item: o.item || null });
       later(() => { if (mine !== token) return; isHeld = true; maybeReveal(mine); }, holdMs);
-      later(() => { if (mine !== token) return; isReady = true; isHeld = true; maybeReveal(mine); }, maxWaitMs);   /* failsafe */
+      later(() => { if (mine !== token) return; pageOk = true; stillOk = true; isHeld = true; maybeReveal(mine); }, maxWaitMs);   /* failsafe */
       return mine;
     },
-    /* The thing being waited for (a page load, a still image) is ready. Harmless when nothing is waiting. */
-    ready() { if (phase === "cover") { isReady = true; maybeReveal(token); } },
+    /* The module page has loaded. Only this releases a cover that is waiting for a page. Harmless when nothing is waiting. */
+    pageReady() { if (phase === "cover") { pageOk = true; maybeReveal(token); } },
+    /* The cover's own still has arrived (or failed, or timed out). Only this releases a cover that is waiting for its still; it can never stand in for the page. */
+    stillReady() { if (phase === "cover") { stillOk = true; maybeReveal(token); } },
     /* Lift the curtain at once (a load failed and its card must show; the shell is being torn down). */
     release() { token++; toIdle(); },
   };

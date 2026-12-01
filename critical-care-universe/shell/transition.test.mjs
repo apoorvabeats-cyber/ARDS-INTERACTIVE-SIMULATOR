@@ -52,25 +52,25 @@ function rig(opts = {}) {
 /* a page that is still loading keeps the curtain up for as long as it takes, then it fades */
 {
   const r = rig();
-  r.t.cover({ poster: "hub", item: "hub.micro", waitReady: true });
+  r.t.cover({ poster: "hub", item: "hub.micro", waitPage: true });
   assert.equal(r.last().item, "hub.micro");
   r.advance(5000); assert.equal(r.t.phase, "cover", "5 s of loading: still covered, never an empty frame");
-  r.t.ready(); assert.equal(r.t.phase, "reveal");
+  r.t.pageReady(); assert.equal(r.t.phase, "reveal");
   r.advance(FADE_MS + 40); assert.equal(r.t.phase, "idle");
 }
 
 /* a page that loads faster than the hold still waits for the hold (the scene under the curtain needs a frame) */
 {
   const r = rig();
-  r.t.cover({ poster: "hub", waitReady: true });
-  r.t.ready(); assert.equal(r.t.phase, "cover", "ready before the hold: not yet");
+  r.t.cover({ poster: "hub", waitPage: true });
+  r.t.pageReady(); assert.equal(r.t.phase, "cover", "ready before the hold: not yet");
   r.advance(HOLD_MS + 1); assert.equal(r.t.phase, "reveal");
 }
 
 /* the failsafe: a page that never reports in cannot keep the curtain up */
 {
   const r = rig();
-  r.t.cover({ poster: "hub", waitReady: true });
+  r.t.cover({ poster: "hub", waitPage: true });
   r.advance(MAX_WAIT_MS - 10); assert.equal(r.t.phase, "cover");
   r.advance(20); assert.equal(r.t.phase, "reveal");
   r.advance(FADE_MS + 40); assert.equal(r.t.phase, "idle"); assert.equal(r.pending(), 0);
@@ -96,10 +96,10 @@ function rig(opts = {}) {
 /* waiting for page A, the user moves on to a scene: A's late "ready" must not matter, and the scene's cover ends by itself */
 {
   const r = rig();
-  r.t.cover({ poster: "hub", item: "hub.micro", waitReady: true });
+  r.t.cover({ poster: "hub", item: "hub.micro", waitPage: true });
   r.advance(300);
   r.t.cover({ poster: "teams" });                        /* back out to another tab */
-  r.t.ready();                                            /* the abandoned page reports in late: harmless */
+  r.t.pageReady();                                            /* the abandoned page reports in late: harmless */
   r.advance(HOLD_MS + 5); r.advance(FADE_MS + 40);
   assert.equal(r.t.phase, "idle");
 }
@@ -107,27 +107,59 @@ function rig(opts = {}) {
 /* hammering: 200 covers in a row, in any rhythm, always ends idle with no timers left */
 {
   const r = rig();
-  for (let i = 0; i < 200; i++) { r.t.cover({ poster: ["hub", "command", "teams", "learning", "quick", "home"][i % 6], waitReady: i % 3 === 0, item: i % 3 === 0 ? "hub.micro" : null }); r.advance((i * 37) % 160); if (i % 5 === 0) r.t.ready(); }
-  r.t.ready(); r.advance(MAX_WAIT_MS + 1000);
+  for (let i = 0; i < 200; i++) { r.t.cover({ poster: ["hub", "command", "teams", "learning", "quick", "home"][i % 6], waitPage: i % 3 === 0, item: i % 3 === 0 ? "hub.micro" : null }); r.advance((i * 37) % 160); if (i % 5 === 0) r.t.pageReady(); }
+  r.t.pageReady(); r.advance(MAX_WAIT_MS + 1000);
   assert.equal(r.t.phase, "idle", "never stuck"); assert.equal(r.pending(), 0);
 }
 
 /* release: lifts at once (a failed load's card must show), and cancels everything pending */
 {
   const r = rig();
-  r.t.cover({ poster: "hub", waitReady: true });
+  r.t.cover({ poster: "hub", waitPage: true });
   r.t.release(); assert.equal(r.t.phase, "idle"); assert.equal(r.last().phase, "idle"); assert.equal(r.pending(), 0);
-  r.t.ready(); assert.equal(r.t.phase, "idle", "ready with no cover: nothing happens");
+  r.t.pageReady(); assert.equal(r.t.phase, "idle", "ready with no cover: nothing happens");
 }
 
 /* reduced motion: the fade has no duration (the cover still holds a loading page: that is not motion) */
 {
   const r = rig({ reduced: () => true });
-  r.t.cover({ poster: "hub", item: "hub.micro", waitReady: true });
+  r.t.cover({ poster: "hub", item: "hub.micro", waitPage: true });
   r.advance(3000); assert.equal(r.t.phase, "cover");
-  r.t.ready();                                            /* the hold is long past: it reveals the moment the page is ready */
+  r.t.pageReady();                                            /* the hold is long past: it reveals the moment the page is ready */
   assert.equal(r.t.phase, "reveal"); assert.equal(r.last().ms, 0, "no fade duration");
   r.advance(40); assert.equal(r.t.phase, "idle");
+}
+
+
+/* ---- regression: the still and the page are separate signals; a still arriving first must never lift a cover that waits for the page */
+{
+  const r = rig();
+  r.t.cover({ poster: "hub", item: "hub.micro", waitPage: true });
+  r.t.stillReady(); r.advance(HOLD_MS + 50);
+  assert.equal(r.t.phase, "cover", "still arrived before the page: the cover stays up");
+  r.t.stillReady(); r.advance(2000);
+  assert.equal(r.t.phase, "cover", "still timeout/error after hold: the cover still waits for the page");
+  r.t.pageReady();
+  assert.equal(r.t.phase, "reveal", "the page's own load releases it");
+}
+{
+  const r = rig();
+  r.t.cover({ poster: "hub", item: "hub.micro", waitPage: true, waitStill: true });
+  r.advance(HOLD_MS + 50); r.t.pageReady();
+  assert.equal(r.t.phase, "cover", "page first, still pending: waits for the still");
+  r.t.stillReady(); assert.equal(r.t.phase, "reveal", "both in: reveals");
+  const q = rig();
+  q.t.cover({ poster: "hub", waitPage: true, waitStill: true });
+  q.advance(HOLD_MS + 50); q.t.stillReady();
+  assert.equal(q.t.phase, "cover", "still first, page pending: waits for the page");
+  q.t.pageReady(); assert.equal(q.t.phase, "reveal", "both in: reveals");
+}
+{
+  const r = rig();
+  r.t.cover({ poster: "teams", waitStill: true });
+  r.advance(HOLD_MS + 50); r.t.pageReady();
+  assert.equal(r.t.phase, "cover", "a page signal cannot stand in for a still");
+  r.t.stillReady(); assert.equal(r.t.phase, "reveal");
 }
 
 /* the visible transition is within the agreed 400 ms (hold + fade) once the target is ready */

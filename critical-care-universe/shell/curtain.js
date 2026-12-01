@@ -14,7 +14,7 @@ export function createCurtain({ root, nameOf = () => null, assetBase = new URL("
   const card = root.querySelector(".cu-card"), title = root.querySelector(".cu-title"), sub = root.querySelector(".cu-sub");
   const mq = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
   const seen = new Set();                                                   /* stills known to be on the device */
-  let imgTimer = 0, waitingImg = false;
+  let imgTimer = 0;
 
   const portrait = () => root.clientHeight > root.clientWidth;
   function srcFor(key) {
@@ -50,8 +50,8 @@ export function createCurtain({ root, nameOf = () => null, assetBase = new URL("
 
   const t = createTransition({ render: draw, reduced: () => !!(mq && mq.matches) });
 
-  /* the still's own load only matters to a cover that is waiting for the still; it must never lift a cover that is waiting for a module page */
-  const stillArrived = () => { if (waitingImg) { waitingImg = false; t.ready(); } };
+  /* the still's load, error and timeout signal the still only (stillReady); the page's own load signals the page only (pageReady) */
+  const stillArrived = () => t.stillReady();
   pic.addEventListener("load", () => { if (pic.currentSrc) seen.add(pic.currentSrc); stillArrived(); });
   pic.addEventListener("error", stillArrived);
 
@@ -63,11 +63,10 @@ export function createCurtain({ root, nameOf = () => null, assetBase = new URL("
       const src = srcFor(plan.poster);
       const unseen = !!src && !plan.waitReady && !seen.has(src) && !(pic.getAttribute("src") === src && pic.complete && pic.naturalWidth);
       clearTimeout(imgTimer);
-      waitingImg = unseen;
-      t.cover({ poster: plan.poster, item: plan.item, waitReady: plan.waitReady || unseen });
+      t.cover({ poster: plan.poster, item: plan.item, waitPage: plan.waitReady, waitStill: unseen });
       if (unseen) imgTimer = setTimeout(stillArrived, IMG_WAIT_MS);          /* never wait on a slow still */
     },
-    ready() { t.ready(); },        /* the module page has loaded */
+    ready() { t.pageReady(); },    /* the module page has loaded */
     release() { t.release(); },     /* a load failed: lift the curtain so the failure card shows */
   };
 }
