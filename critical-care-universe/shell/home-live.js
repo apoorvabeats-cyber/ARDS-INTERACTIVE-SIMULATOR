@@ -1,5 +1,5 @@
 /* Home "Live Updates" strip: a moving ticker laid over the photograph's static footer.
-   Items come from the app's own live source (universe/live-updates.js: the society guideline pages plus the newest Europe PMC paper per society,
+   Each society is one block (source tag, title, date) and the blocks scroll past one after another. Items come from the app's own live source (universe/live-updates.js: the society guideline pages plus the newest Europe PMC paper per society,
    refreshed every half hour, the same cache the old home uses). Every item opens a small sheet with its details and an "Open source" link.
    The ticker never invents content: with no network it shows the fixed society list that module always has.
    Pure helpers are exported for tests; the DOM part is only built in a browser. */
@@ -14,6 +14,12 @@ export const safeHref = (h) => { try { const u = new URL(String(h));   /* absolu
 export function pickItems(list, max = 12) {
   return (Array.isArray(list) ? list : []).filter((x) => x && typeof x.title === "string" && x.title.trim() && safeHref(x.href)).slice(0, max)
     .map((x) => ({ lane: String(x.lane || ""), topic: String(x.topic || ""), title: x.title.trim(), detail: String(x.detail || ""), when: String(x.when || ""), href: safeHref(x.href), isNew: !!x.breaking }));
+}
+/* one block per society: the first (newest) item of each lane, in the order the source gives them, so ATS, ESICM, KDIGO... each appear once */
+export function groupByLane(list) {
+  const seen = new Set(), out = [];
+  for (const x of Array.isArray(list) ? list : []) { const k = x.lane || x.title; if (seen.has(k)) continue; seen.add(k); out.push(x); }
+  return out;
 }
 export const trackSeconds = (px, speed = SPEED_PX_S) => Math.max(20, Math.round(px / speed));
 
@@ -39,14 +45,14 @@ export function createLiveStrip({ host, sheetHost, source }) {
   win.addEventListener("click", (e) => { const b = e.target.closest(".hl-item"); if (b) open(Number(b.dataset.i)); });
 
   function render() {
-    const html = items.map((it, i) => `<button type="button" class="hl-item" data-i="${i}"><span class="hl-lanetag">${esc(it.lane)}</span>${it.isNew ? '<span class="hl-new">NEW</span>' : ""}<span class="hl-ttl">${esc(it.title)}</span></button>`).join('<span class="hl-sep" aria-hidden="true">◆</span>');
-    track.innerHTML = html + '<span class="hl-sep" aria-hidden="true">◆</span>' + html;      // the list twice, so the scroll wraps without a gap
+    const html = items.map((it, i) => `<button type="button" class="hl-item" data-i="${i}"><span class="hl-lanetag">${esc(it.lane)}</span>${it.isNew ? '<span class="hl-new">NEW</span>' : ""}<span class="hl-ttl">${esc(it.title)}</span>${it.when ? `<span class="hl-date">${esc(it.when)}</span>` : ""}</button>`).join("");
+    track.innerHTML = html + html;                                                          // the blocks twice, so the scroll wraps without a gap
     requestAnimationFrame(() => { const half = track.scrollWidth / 2; track.style.setProperty("--hl-dur", trackSeconds(half) + "s"); track.style.setProperty("--hl-shift", "-" + half + "px"); });
   }
   function sync(force) {
     let v = 0; try { v = source.version(); } catch (e) { v = 0; }
     if (!force && v === ver) return; ver = v;
-    let next = []; try { next = pickItems(source.items()); } catch (e) { next = []; }
+    let next = []; try { next = groupByLane(pickItems(source.items(), 30)); } catch (e) { next = []; }
     if (JSON.stringify(next) === JSON.stringify(items) && track.childElementCount) return;
     items = next; render();
   }
