@@ -332,7 +332,6 @@ async function openParent(id) {
   const C = stageC(), I = centre(el); el.style.zIndex = 6; el.style.pointerEvents = "none"; el._t.hov = false;
   const { x: dx, y: dy } = loc(C.x - I.x, C.y - I.y);
   await tw(1200, (p) => { el.style.transform = `translate3d(${dx * p}px,${dy * p}px,${p * 9 * C.em}px) scale(${1 + p * 0.55})`; spot(el, p); }, { ease: E.sine });
-  await wait(200);                                           // it rests there a moment, lit from below, so it can be seen
   /* 2. then it glides to the left in one long, soft motion and settles */
   const from = centre(el); el.style.transform = ""; place(el, "p"); el.classList.add("stuck"); const to = centre(el); const { x: ddx, y: ddy } = loc(from.x - to.x, from.y - to.y);
   tw(1350, (p) => { const k = 1 - p; el.style.transform = k > 0.0005 ? `translate3d(${ddx * k}px,${ddy * k}px,${k * 9 * C.em}px) scale(${1 + k * 0.55})` : ""; spot(el, k); }, { ease: E.sine });
