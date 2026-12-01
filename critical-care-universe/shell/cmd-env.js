@@ -46,6 +46,11 @@ export function createCmdEnv({ root, onOpen, onTab }) {
 
   vIntro.muted = vLoop.muted = true;
   vIntro.src = A("cmd-intro.mp4"); vLoop.src = A("cmd-loop.mp4");
+  /* Memory: while a module page (the building, a lab) is open, the scene is hidden but its videos stay loaded, each holding a decoder and decoded frames. On an iPhone the page then ran out of memory and iOS reloaded it (back to Home).
+     release() drops the videos of a hidden scene; setActive(true) puts them back (from the cache) before it plays. */
+  const MEDIA = [[vIntro, A("cmd-intro.mp4")], [vLoop, A("cmd-loop.mp4")]];
+  const attachMedia = () => { for (const [v, u] of MEDIA) if (!v.getAttribute("src")) v.src = u; };
+  const releaseMedia = () => { stopVideo(); for (const [v] of MEDIA) { try { v.removeAttribute("src"); v.load(); } catch (e) { /* ignore */ } } videoOn = false; loopOn = false; };
 
   /* ------------------------------------------------------------ layout */
   function place() {
@@ -124,6 +129,7 @@ export function createCmdEnv({ root, onOpen, onTab }) {
   return {
     setActive(on, opts = {}) {
       if (!on) { active = false; try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) { /* ignore */ } stopVideo(); return; }
+      attachMedia();
       active = true; chosen = false;
       root.classList.remove("is-chosen"); enter.classList.remove("is-chosen");
       place();
@@ -135,6 +141,7 @@ export function createCmdEnv({ root, onOpen, onTab }) {
       startVideo(resume);
       ready = true;
     },
+    release() { if (!active) releaseMedia(); },
     get ready() { return ready; },
     layout: () => lay,
     state: () => ({ videoOn, loopOn, active }),

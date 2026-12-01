@@ -59,6 +59,11 @@ export function createHubEnv({ root, onOpen, onTab }) {
 
   vIntro.muted = vLoop.muted = true;
   vIntro.src = A("hub-intro.mp4"); vLoop.src = A("hub-loop.mp4"); atlas.muted = true; atlas.src = A("hub-tiles.mp4");
+  /* Memory: while a module page (the building, a lab) is open, the scene is hidden but its videos stay loaded, each holding a decoder and decoded frames. On an iPhone the page then ran out of memory and iOS reloaded it (back to Home).
+     release() drops the videos of a hidden scene; setActive(true) puts them back (from the cache) before it plays. */
+  const MEDIA = [[vIntro, A("hub-intro.mp4")], [vLoop, A("hub-loop.mp4")], [atlas, A("hub-tiles.mp4")]];
+  const attachMedia = () => { for (const [v, u] of MEDIA) if (!v.getAttribute("src")) v.src = u; };
+  const releaseMedia = () => { stopVideo(); for (const [v] of MEDIA) { try { v.removeAttribute("src"); v.load(); } catch (e) { /* ignore */ } } videoOn = false; loopOn = false; };
 
   /* ------------------------------------------------------------ layout */
   function place() {
@@ -222,6 +227,7 @@ export function createHubEnv({ root, onOpen, onTab }) {
     /* resume = true when the visitor is coming back from a destination page: no introduction. */
     setActive(on, opts = {}) {
       if (!on) { active = false; try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) { /* ignore */ } stopVideo(); if (raf) cancelAnimationFrame(raf), raf = 0; if (paintRaf) { if (atlas.cancelVideoFrameCallback) atlas.cancelVideoFrameCallback(paintRaf); cancelAnimationFrame(paintRaf); paintRaf = 0; } closePop(); return; }
+      attachMedia();
       active = true; chosen = false;
       root.classList.remove("is-chosen"); tileEls.forEach((el) => el.classList.remove("is-chosen"));
       closePop();
@@ -242,6 +248,7 @@ export function createHubEnv({ root, onOpen, onTab }) {
       kick();
       ready = true;
     },
+    release() { if (!active) releaseMedia(); },
     get ready() { return ready; },
     layout: () => lay,
     state: () => ({ videoOn, loopOn, shown, active }),

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { initialState, reduce, sameState, showsAvatar } from "./router.js";
+import { initialState, reduce, sameState, showsAvatar, restoredState } from "./router.js";
 
 let s = initialState();
 assert.deepEqual(s, { tab: "home", view: "landing", group: null, item: null });
@@ -36,5 +36,15 @@ assert.equal(showsAvatar(reduce(a, { type: "group", id: "learning.lab" })), true
 for (const id of ["home.home", "hub.micro", "hub.icu", "command.shock", "teams.room", "learning.visual", "learning.lab", "quick.abg", "quick.mcq", "home.universe"])
   assert.equal(showsAvatar(reduce(a, { type: "open", id })), false, id);
 assert.equal(showsAvatar(reduce(reduce(a, { type: "open", id: "command.icu" }), { type: "up" })), true);   // back to the landing: shown again
+
+
+// after iOS reloads the page: back to the screen the visitor was on, never a module page, never Home by accident
+assert.equal(restoredState(null), null, "a fresh visit holds nothing");
+assert.equal(restoredState({}), null);
+assert.equal(restoredState({ ccuShell: { tab: "nope", view: "landing" } }), null, "an unknown tab is ignored");
+assert.deepEqual(restoredState({ ccuShell: { tab: "hub", view: "landing", group: null, item: null } }), { tab: "hub", view: "landing", group: null, item: null });
+assert.deepEqual(restoredState({ ccuShell: { tab: "command", view: "page", group: null, item: "command.icu" } }), { tab: "command", view: "landing", group: null, item: null }, "a page that may have used the memory is not reopened");
+assert.deepEqual(restoredState({ ccuShell: { tab: "home", view: "page", group: null, item: "home.universe" } }), { tab: "home", view: "landing", group: null, item: null });
+assert.equal(restoredState({ ccuShell: { tab: "hub", view: "landing", group: "no-such-group" } }).group, null, "an unknown group is dropped");
 
 console.log("router.test.mjs: ok");

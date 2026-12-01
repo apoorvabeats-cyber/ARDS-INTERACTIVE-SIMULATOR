@@ -11,6 +11,14 @@ import { TAB_BY_ID, DEST_BY_ID, findGroup } from "./routes.js?v=20261201m1";
 
 export const initialState = () => ({ tab: "home", view: "landing", group: null, item: null });
 
+/* After iOS reloads the page (it does that when the phone runs out of memory), the browser still holds this entry's saved state. Come back to the screen the visitor was on, not Home.
+   A module page is not reopened (it is what may have used up the memory): its tab's landing shows instead. Null when the entry holds nothing of the shell (a fresh visit). */
+export function restoredState(saved) {
+  const s = saved && saved.ccuShell;
+  if (!s || !TAB_BY_ID[s.tab]) return null;
+  return { tab: s.tab, view: "landing", group: s.group && findGroup(s.group) ? s.group : null, item: null };
+}
+
 export function reduce(state, action) {
   switch (action.type) {
     case "tab":                                                  // any tab tap (active or not) lands on that tab's landing
@@ -61,7 +69,7 @@ export function createRouter({ onChange }) {
   return {
     get state() { return state; },
     get depth() { return depth; },
-    start() { const h = hist.state; depth = h && h.ccuDepth > 0 ? h.ccuDepth : 0; hist.replaceState({ ccuShell: state, ccuDepth: depth }, ""); emit({ load: true }); },
+    start() { const h = hist.state; depth = h && h.ccuDepth > 0 ? h.ccuDepth : 0; const back = restoredState(h); if (back) { state = back; if (back.tab !== "home") envs = ["home", back.tab]; } hist.replaceState({ ccuShell: state, ccuDepth: depth }, ""); emit({ load: true }); },
     /* Esc / a module's close / the failure card's Back: one level up (a module to where it was opened from, a second level to its first). Returns false at the top of a tab.
        It adds a history entry instead of using the browser's Back: the joint history also holds the entries a module page makes for itself, so Back could land inside the page. */
     up() {
