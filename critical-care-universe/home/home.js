@@ -20,6 +20,7 @@ const E = {
   lin: (t) => t, out: (t) => 1 - Math.pow(1 - t, 3), in: (t) => t * t * t, io: (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2),
   back: (t) => { const c = 1.45; return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); },
   soft: (t) => t * t * (3 - 2 * t),
+  sinIn: (t) => 1 - Math.cos((Math.PI * t) / 2), sinOut: (t) => Math.sin((Math.PI * t) / 2),   // the tile's rise speeds up and its glide slows down, so the two join in one motion
   sine: (t) => -(Math.cos(Math.PI * t) - 1) / 2,                                  // gentle at both ends: the slow, smooth glide used for opening a tile
   quint: (t) => (t < 0.5 ? 16 * t * t * t * t * t : 1 - Math.pow(-2 * t + 2, 5) / 2),
 };
@@ -331,10 +332,10 @@ async function openParent(id) {
   /* 1. the tile comes up out of its place on the right, slowly, towards the middle of the screen */
   const C = stageC(), I = centre(el); el.style.zIndex = 6; el.style.pointerEvents = "none"; el._t.hov = false;
   const { x: dx, y: dy } = loc(C.x - I.x, C.y - I.y);
-  await tw(1200, (p) => { el.style.transform = `translate3d(${dx * p}px,${dy * p}px,${p * 9 * C.em}px) scale(${1 + p * 0.55})`; spot(el, p); }, { ease: E.sine });
+  await tw(1200, (p) => { el.style.transform = `translate3d(${dx * p}px,${dy * p}px,${p * 9 * C.em}px) scale(${1 + p * 0.55})`; spot(el, p); }, { ease: E.sinIn });
   /* 2. then it glides to the left in one long, soft motion and settles */
   const from = centre(el); el.style.transform = ""; place(el, "p"); el.classList.add("stuck"); const to = centre(el); const { x: ddx, y: ddy } = loc(from.x - to.x, from.y - to.y);
-  tw(1350, (p) => { const k = 1 - p; el.style.transform = k > 0.0005 ? `translate3d(${ddx * k}px,${ddy * k}px,${k * 9 * C.em}px) scale(${1 + k * 0.55})` : ""; spot(el, k); }, { ease: E.sine });
+  tw(1350, (p) => { const k = 1 - p; el.style.transform = k > 0.0005 ? `translate3d(${ddx * k}px,${ddy * k}px,${k * 9 * C.em}px) scale(${1 + k * 0.55})` : ""; spot(el, k); }, { ease: E.sinOut });
   await wait(1050);
   info.innerHTML = `<h3>${P.name}</h3><p>${P.desc}</p><button type="button" class="back" id="infoBack">← Back to home</button>`;
   $("#infoBack").onclick = goHome; boxIn(info, 0, 950);
