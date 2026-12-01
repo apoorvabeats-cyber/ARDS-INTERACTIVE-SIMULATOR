@@ -19,7 +19,7 @@ async function boot() {
     await Promise.all([
       import("./router.js?v=20261130c3"), import("./tabbar.js?v=20261129q1"), import("./landing.js?v=20261130b8"),
       import("./frame.js?v=20261201d1"), import("./bridge.js?v=20261130c1"), import("./avatar.js?v=20261129p1"),
-      import("./routes.js?v=20261130c3"), import("./curtain.js?v=20261201d2"), import("./launch.js?v=20261201e3"), import("./audio-policy.js?v=20261201d1"),
+      import("./routes.js?v=20261130c3"), import("./curtain.js?v=20261201f1"), import("./launch.js?v=20261201f3"), import("./audio-policy.js?v=20261201d1"),
     ]);
 
   const $ = (id) => document.getElementById(id);
@@ -157,9 +157,9 @@ async function boot() {
      still loading never shows as a black or empty frame. */
   const curtain = createCurtain({ root: $("curtain"), nameOf: (id) => DEST_BY_ID[id] || null });
   /* The launch countdown (launch.js): Home's Enter button shows a 10 second spoken countdown while the building loads behind it. */
-  const voice = createVoice({ muted: () => !!(shellAudio && shellAudio.prefs && shellAudio.prefs.muted) });
+  const voice = createVoice({ trackUrl: new URL("./assets/countdown.m4a", import.meta.url).href, muted: () => !!(shellAudio && shellAudio.prefs && shellAudio.prefs.muted) });
   let launch = null;
-  launch = createLaunchFlow({ render: createLaunchView({ onSkip: () => launch.skip() }), voice });
+  launch = createLaunchFlow({ render: createLaunchView({ onSkip: () => launch.skip(), onCancel: () => { if (!router.up()) router.previous(); } }), voice });
   const frame = createFrame({
     frame: frameEl, progress: $("progress"), fail: $("fail"),
     onLoaded: (href) => router.follow(matchDestination(href, router.state.tab)),
@@ -223,7 +223,8 @@ async function boot() {
     showLearn(isLearn, !!prevState && prevState.view === "page" && prevState.tab === "learning");
     showQa(isQa, !!prevState && prevState.view === "page" && prevState.tab === "quick");
     prevState = state;
-    if (wantsLaunch(from, state, opts)) launch.start(); else if (!keepsLaunch(state)) launch.cancel();
+    const launching = wantsLaunch(from, state, opts);
+    if (launching) launch.start(); else if (!keepsLaunch(state)) launch.cancel();
     syncAudio(state);
     if (state.view === "landing") {
       frame.close();
@@ -232,7 +233,13 @@ async function boot() {
       lastPage = null;
     } else {
       landingEl.hidden = true; lastPage = { tab: state.tab, group: state.group };
-      if (opts.load) frame.open(new URL(DEST_BY_ID[state.item].href, import.meta.url).href);
+      if (opts.load) {
+        const href = new URL(DEST_BY_ID[state.item].href, import.meta.url).href;
+        /* The launch countdown's animations run on the browser's compositor, but they can only START once the page has drawn a frame. The building's start-up then keeps the
+           page busy for seconds, so it is only started after two frames of the countdown have been drawn: otherwise a busy page delays the count's start and the numbers lag the voice. */
+        if (launching) { const st = state; const go = () => { if (router.state === st) frame.open(href); }; requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(go, 60))); }
+        else frame.open(href);
+      }
     }
     if (isHome || isHub || (state.view === "page" && state.item === "home.universe")) { schedulePrewarm(); if (prewarm) prewarm.resume(); }
     else if (prewarm) prewarm.pause();                          /* another tab or page needs the network for itself */

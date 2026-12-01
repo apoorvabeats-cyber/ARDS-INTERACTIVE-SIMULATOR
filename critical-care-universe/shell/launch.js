@@ -42,6 +42,7 @@ export function createLaunchFlow({ seconds = SECONDS, setTimer = setTimeout, cle
       const mine = ++token, t0 = now();
       phase = "count"; ready = false; n = seconds; let shown = 0;
       render({ phase: "count", n, seconds, ready });
+      if (voice.begin) voice.begin();
       voice.say(wordFor(n));
       for (let i = 1; i <= seconds; i++) {
         later(() => {
@@ -70,52 +71,68 @@ export function createLaunchFlow({ seconds = SECONDS, setTimer = setTimeout, cle
 
 /* ---------- browser parts ---------- */
 
-/* The spoken count: the phone's own voice (speechSynthesis), so nothing is downloaded. Follows the shell's mute. prime() must run inside the tap itself:
-   iPhones only allow speech after a touch, and the count starts a moment after it. */
-export function createVoice({ synth = (typeof speechSynthesis !== "undefined" ? speechSynthesis : null), Utter = (typeof SpeechSynthesisUtterance !== "undefined" ? SpeechSynthesisUtterance : null), muted = () => false }) {
+/* The spoken count. Two ways, the first preferred:
+   1. A recorded track (assets/countdown.m4a: "ten" ... "one", one word on each second, 10.7 s). The phone plays it on its audio thread, so it keeps time even while the page
+      is busy loading the building. It is unlocked by a muted play inside the Enter tap (an iPhone only starts audio after a touch) and started from the top when the count begins.
+   2. The phone's own speech engine, a word at a time, only if the track cannot play. Words that are late are skipped by the flow (STALE_MS), never queued.
+   Both follow the shell's mute. */
+export function createVoice({ synth = (typeof speechSynthesis !== "undefined" ? speechSynthesis : null), Utter = (typeof SpeechSynthesisUtterance !== "undefined" ? SpeechSynthesisUtterance : null),
+  AudioCtor = (typeof Audio !== "undefined" ? Audio : null), trackUrl = null, muted = () => false }) {
   const ok = () => !!(synth && Utter);
+  let a = null, mode = "speech";                                        /* speech | track (a track is playing or starting) */
   const pick = () => { try { const v = synth.getVoices() || []; return v.find((x) => /^en[-_](GB|IN|US)/i.test(x.lang) && /daniel|alex|oliver|rishi|google uk english male|male/i.test(x.name)) || v.find((x) => /^en/i.test(x.lang)) || null; } catch (e) { return null; } };
+  const speak = (word) => { try { const u = new Utter(word); u.lang = "en-US"; u.rate = 0.9; u.pitch = 0.85; u.volume = 1; const v = pick(); if (v) u.voice = v; synth.cancel(); synth.speak(u); } catch (e) { /* ignore */ } };
   return {
-    prime() { if (!ok()) return; try { const u = new Utter("."); u.volume = 0; synth.speak(u); } catch (e) { /* ignore */ } },
-    say(word) {
-      if (!ok() || !word || muted()) return;
-      try { const u = new Utter(word); u.lang = "en-US"; u.rate = 0.9; u.pitch = 0.85; u.volume = 1; const v = pick(); if (v) u.voice = v; synth.cancel(); synth.speak(u); } catch (e) { /* ignore */ }
+    prime() {
+      if (trackUrl && AudioCtor) { try { if (!a) { a = new AudioCtor(trackUrl); a.preload = "auto"; } a.muted = true; const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ } }
+      if (ok()) { try { const u = new Utter("."); u.volume = 0; synth.speak(u); } catch (e) { /* ignore */ } }
     },
-    stop() { if (!ok()) return; try { synth.cancel(); } catch (e) { /* ignore */ } },
+    begin() {
+      mode = "speech";
+      if (muted()) { if (a) { try { a.pause(); } catch (e) { /* ignore */ } } return; }
+      if (!a || !trackUrl) return;
+      mode = "track";
+      try { a.currentTime = 0; a.muted = false; const p = a.play(); if (p && p.catch) p.catch(() => { mode = "speech"; }); } catch (e) { mode = "speech"; }
+    },
+    say(word) { if (mode === "track" || !word || muted() || !ok()) return; speak(word); },
+    stop() {
+      if (a) { try { a.pause(); a.muted = true; } catch (e) { /* ignore */ } }
+      if (ok()) { try { synth.cancel(); } catch (e) { /* ignore */ } }
+    },
   };
 }
 
-export function createLaunchView({ host = document.body, onSkip = () => {} } = {}) {
-  let el = null, num, ring, status, skip, raf = 0, t0 = 0, total = SECONDS * 1000;
-  const C = 2 * Math.PI * 46;
+export function createLaunchView({ host = document.body, onSkip = () => {}, onCancel = () => {} } = {}) {
+  let el = null, status, skip;
   function build() {
     el = document.createElement("div"); el.className = "launch"; el.id = "launch"; el.hidden = true; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Launch sequence");
+    /* The numbers, the ring and the bar are CSS animations on opacity and transform: the browser runs those without the page's main thread, so they keep time
+       while the building loads and the page stalls. Only the status text and Skip need the page. */
+    let nums = ""; for (let n = SECONDS; n >= 1; n--) nums += `<span class="la-n" style="--d:${SECONDS - n}s">${n}</span>`;
     el.innerHTML = `<div class="la-glow" aria-hidden="true"></div><p class="la-kicker">Launch sequence</p><h2 class="la-title">Critical Care Universe</h2>` +
-      `<div class="la-dial"><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="la-track" cx="50" cy="50" r="46"/><circle class="la-ring" cx="50" cy="50" r="46" stroke-dasharray="${C.toFixed(2)}" stroke-dashoffset="0"/></svg><div class="la-num" aria-hidden="true"></div></div>` +
-      `<p class="la-status" role="status"></p><button type="button" class="la-skip" hidden>Skip</button>`;
+      `<div class="la-dial" aria-hidden="true"><svg class="la-track" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46"/></svg><svg class="la-spin" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" stroke-dasharray="70 219"/></svg>` +
+      `<div class="la-nums">${nums}<span class="la-go" style="--d:${SECONDS}s">…</span></div></div>` +
+      `<div class="la-bar" aria-hidden="true"><i></i></div>` +
+      `<p class="la-status" role="status"></p><button type="button" class="la-skip" hidden>Skip</button><button type="button" class="la-back">Back</button>`;
     host.appendChild(el);
-    num = el.querySelector(".la-num"); ring = el.querySelector(".la-ring"); status = el.querySelector(".la-status"); skip = el.querySelector(".la-skip");
+    status = el.querySelector(".la-status"); skip = el.querySelector(".la-skip");
     skip.addEventListener("click", () => onSkip());
+    el.querySelector(".la-back").addEventListener("click", () => onCancel());
   }
-  /* the ring is drawn from the clock on every frame (not by a CSS transition), so after a stall it is simply at the right place */
-  const sweep = () => { raf = 0; if (!el || el.hidden || el.classList.contains("is-wait")) return; ring.style.strokeDashoffset = (C * Math.min(1, (performance.now() - t0) / total)).toFixed(2); raf = requestAnimationFrame(sweep); };
-  const stopSweep = () => { if (raf) cancelAnimationFrame(raf); raf = 0; };
   return function render(v) {
-    if (v.phase === "idle") { stopSweep(); if (el) { el.hidden = true; el.classList.remove("is-leaving", "is-wait"); } document.body.classList.remove("is-launching"); return; }
+    if (v.phase === "idle") { if (el) { el.hidden = true; el.classList.remove("is-leaving", "is-wait", "is-run"); } document.body.classList.remove("is-launching"); return; }
     if (!el) build();
     if (v.phase === "count") {
-      const first = el.hidden;
-      if (first) { el.hidden = false; el.classList.remove("is-leaving", "is-wait"); void el.offsetWidth; document.body.classList.add("is-launching"); total = v.seconds * 1000; t0 = performance.now(); ring.style.strokeDashoffset = "0"; }
-      if (!raf) raf = requestAnimationFrame(sweep);
-      el.classList.remove("is-wait");
-      num.textContent = String(v.n); num.classList.remove("tick"); void num.offsetWidth; num.classList.add("tick");
+      if (el.hidden) {                                                  /* a new count: restart the animations from the top */
+        el.classList.remove("is-leaving", "is-wait", "is-run"); el.hidden = false; void el.offsetWidth; el.classList.add("is-run"); document.body.classList.add("is-launching");
+      }
       status.textContent = v.ready ? "Building ready" : "Loading the 3D building";
       skip.hidden = !v.ready;
       return;
     }
-    if (v.phase === "wait") { stopSweep(); ring.style.strokeDashoffset = "0"; el.classList.add("is-wait"); num.textContent = "…"; status.textContent = "Almost there"; skip.hidden = true; return; }
+    if (v.phase === "wait") { el.classList.add("is-wait"); status.textContent = "Almost there"; skip.hidden = true; return; }
     /* done: fade away over the building, which is already on show beneath */
-    stopSweep(); el.classList.add("is-leaving"); document.body.classList.remove("is-launching");
-    setTimeout(() => { if (el && el.classList.contains("is-leaving")) { el.hidden = true; el.classList.remove("is-leaving"); } }, 420);
+    el.classList.add("is-leaving"); document.body.classList.remove("is-launching");
+    setTimeout(() => { if (el && el.classList.contains("is-leaving")) { el.hidden = true; el.classList.remove("is-leaving", "is-run", "is-wait"); } }, 420);
   };
 }
