@@ -61,13 +61,19 @@ r = rig(); r.flow.start(); r.jump(5700); assert.equal(r.last().n, 5); assert.dee
 r = rig(); r.flow.start(); r.jump(12000); assert.equal(r.flow.phase, "wait", "stalled past the end: straight to the wait, no replay"); assert.deepEqual(r.said, ["ten"]);
 r.flow.pageReady(); assert.equal(r.last().phase, "done");
 
-/* the voice: follows mute, survives a missing speech engine */
+/* the voice: a recorded track when it can play, the phone's speech engine when it cannot; both follow mute; neither needs to exist */
 const spoken = []; let cancelled = 0;
 const synth = { speak: (u) => spoken.push(u), cancel: () => { cancelled++; }, getVoices: () => [{ lang: "en-GB", name: "Daniel" }, { lang: "hi-IN", name: "Lekha" }] };
 class U { constructor(t) { this.text = t; } }
-let muted = false; const v = createVoice({ synth, Utter: U, muted: () => muted });
-v.prime(); assert.equal(spoken[0].volume, 0, "the unlock utterance is silent");
-v.say("ten"); assert.equal(spoken[1].text, "ten"); assert.equal(spoken[1].voice.name, "Daniel", "an English voice is chosen"); assert.equal(spoken[1].volume, 1);
-muted = true; v.say("nine"); assert.equal(spoken.length, 2, "muted: nothing is spoken");
-createVoice({ synth: null, Utter: null }).say("ten"); createVoice({ synth: null, Utter: null }).prime();
+const plays = []; let rejectPlay = false;
+class A { constructor(u) { this.src = u; this.muted = false; this.currentTime = 5; this.paused = true; plays.push(this); } play() { if (rejectPlay) return Promise.reject(new Error("blocked")); this.paused = false; return Promise.resolve(); } pause() { this.paused = true; } }
+let muted = false; const v = createVoice({ synth, Utter: U, AudioCtor: A, trackUrl: "count.m4a", muted: () => muted });
+v.prime(); assert.equal(plays.length, 1); assert.equal(plays[0].muted, true, "the unlock play is muted"); assert.equal(plays[0].paused, false); assert.equal(spoken[0].volume, 0, "and the speech unlock is silent");
+v.begin(); assert.equal(plays[0].muted, false, "the count starts the track audibly"); assert.equal(plays[0].currentTime, 0, "from the top");
+v.say("ten"); assert.equal(spoken.length, 1, "while the track plays no word is spoken on top of it");
+v.stop(); assert.equal(plays[0].paused, true); assert.equal(plays[0].muted, true);
+muted = true; v.begin(); assert.equal(plays[0].paused, true, "muted: the track does not play"); v.say("nine"); assert.equal(spoken.length, 1, "muted: nothing is spoken");
+muted = false; rejectPlay = true; v.begin(); await Promise.resolve(); await Promise.resolve(); v.say("eight"); assert.equal(spoken[1].text, "eight", "a track that is refused falls back to speech"); assert.equal(spoken[1].voice.name, "Daniel", "an English voice is chosen");
+const sp = []; const v2 = createVoice({ synth: { speak: (u) => sp.push(u), cancel() {}, getVoices: () => [] }, Utter: U, AudioCtor: null, trackUrl: null, muted: () => false }); v2.begin(); v2.say("seven"); assert.equal(sp[0].text, "seven", "no track at all: speech");
+createVoice({ synth: null, Utter: null, AudioCtor: null }).say("ten"); createVoice({ synth: null, Utter: null, AudioCtor: null }).prime(); createVoice({ synth: null, Utter: null, AudioCtor: null }).begin();
 console.log("launch ok");

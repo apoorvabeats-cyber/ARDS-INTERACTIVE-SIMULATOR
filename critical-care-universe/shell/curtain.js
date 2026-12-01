@@ -35,6 +35,7 @@ export function createCurtain({ root, nameOf = () => null, assetBase = new URL("
       if (src && pic.getAttribute("src") !== src) pic.setAttribute("src", src);
       else if (!src) pic.removeAttribute("src");
       const dest = v.item ? nameOf(v.item) : null;
+      root.dataset.kind = v.item ? "page" : "scene";   /* a cover over a tab change lets taps through to the pill navigation beneath; one over a module that is loading blocks them */
       card.hidden = !dest;
       if (dest) { title.textContent = dest.name || ""; sub.textContent = dest.sub || ""; card.style.animation = "none"; void card.offsetWidth; card.style.animation = ""; }
       root.style.setProperty("--cu-ms", "0ms");
