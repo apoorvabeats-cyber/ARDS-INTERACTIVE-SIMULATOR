@@ -19,7 +19,7 @@ async function boot() {
     await Promise.all([
       import("./router.js?v=20261130c3"), import("./tabbar.js?v=20261129q1"), import("./landing.js?v=20261130b8"),
       import("./frame.js?v=20261201d1"), import("./bridge.js?v=20261130c1"), import("./avatar.js?v=20261129p1"),
-      import("./routes.js?v=20261130c3"), import("./curtain.js?v=20261201d1"), import("./audio-policy.js?v=20261201d1"),
+      import("./routes.js?v=20261130c3"), import("./curtain.js?v=20261201d2"), import("./audio-policy.js?v=20261201d1"),
     ]);
 
   const $ = (id) => document.getElementById(id);
@@ -169,6 +169,7 @@ async function boot() {
   /* The curtain lifts when the scene being entered has really drawn: its code has loaded, its poster picture is decoded and two frames have been presented.
      Only the poster is waited for, never the video or the tile art. Never longer than SCENE_WAIT_MS, so a slow scene cannot hold the curtain. */
   const SCENE_WAIT_MS = 6000;
+  const drawnTabs = new Set();          /* scenes that have drawn at least once: coming back to one needs no curtain */
   function sceneDrawn(state) {
     if (state.view !== "landing" || state.group) return null;
     const pair = { home: [ensureHome, homeEl], hub: [ensureHub, hubEl], command: [ensureCmd, cmdEl], teams: [ensureTeams, teamsEl], learning: [ensureLearn, learnEl], quick: [ensureQa, qaEl] }[state.tab];
@@ -179,7 +180,7 @@ async function boot() {
       const img = state.tab === "home" ? null : el.querySelector("img");
       if (!img || (img.complete && img.naturalWidth)) return null;
       return img.decode ? img.decode() : new Promise((r) => { img.onload = img.onerror = r; });
-    }).catch(() => {}).then(twoFrames);
+    }).catch(() => {}).then(twoFrames).then(() => { drawnTabs.add(state.tab); });   /* a scene that has really drawn (not one given up on at the timeout) */
     return Promise.race([drawn, new Promise((r) => setTimeout(r, SCENE_WAIT_MS))]);
   }
 
@@ -230,7 +231,8 @@ async function boot() {
     }
     if (isHome || isHub || (state.view === "page" && state.item === "home.universe")) { schedulePrewarm(); if (prewarm) prewarm.resume(); }
     else if (prewarm) prewarm.pause();                          /* another tab or page needs the network for itself */
-    curtain.run(from, state, { ...opts, scene: sceneDrawn(state) });   /* same task as the change above: no frame is drawn without the curtain */
+  const wasDrawn = state.view === "landing" && !state.group && drawnTabs.has(state.tab);
+  curtain.run(from, state, { ...opts, drawn: wasDrawn, scene: sceneDrawn(state) });   /* same task as the change above: no frame is drawn without the curtain */
   }
 
   router = createRouter({ onChange: apply });

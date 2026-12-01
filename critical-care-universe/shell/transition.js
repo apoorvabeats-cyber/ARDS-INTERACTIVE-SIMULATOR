@@ -19,6 +19,7 @@ export function screenOf(state) {
 }
 
 /* What, if anything, to put over the change from `prev` to `next`.
+   opts.drawn: the scene being entered has already drawn once, so a tab-to-tab change needs no curtain.
    Returns null (no curtain) or { poster: <tab id>, item: <destination id or null>, waitReady: <hold until the page has loaded>, waitScene: <hold until the scene being entered has drawn its first frame> }. */
 export function planTransition(prev, next, opts = {}) {
   const a = screenOf(prev), b = screenOf(next);
@@ -27,6 +28,7 @@ export function planTransition(prev, next, opts = {}) {
   if (a.kind === "scene" && b.kind === "scene" && a.tab === b.tab && a.group === b.group) return null;   /* same screen again */
   if (b.kind === "page") return { poster: a.tab, item: b.item, waitReady: opts.load !== false, waitScene: false };   /* scene -> page: the scene's still, a title card, wait for the page */
   if (a.kind === "page") return { poster: b.tab, item: null, waitReady: false, waitScene: true };         /* page -> scene: the still of the scene we arrive at, until that scene has drawn */
+  if (opts.drawn) return null;                                                                            /* scene -> scene, and the one entered has drawn before: it is simply there, nothing to hide (no still of the old scene over the new) */
   return { poster: a.tab, item: null, waitReady: false, waitScene: true };                                /* scene -> scene: the still of the one we leave, until the new one has drawn */
 }
 

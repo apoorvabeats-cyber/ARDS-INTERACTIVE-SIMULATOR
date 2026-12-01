@@ -18,6 +18,10 @@ assert.deepEqual(planTransition(scene("hub"), page("hub", "hub.micro")), { poste
 assert.deepEqual(planTransition(scene("hub"), page("hub", "hub.micro"), { load: false }), { poster: "hub", item: "hub.micro", waitReady: false, waitScene: false }, "no load started: nothing to wait for");
 assert.deepEqual(planTransition(page("quick", "quick.abg"), scene("quick")), { poster: "quick", item: null, waitReady: false, waitScene: true }, "page back to scene: the still of the scene arrived at");
 assert.deepEqual(planTransition(page("home", "home.universe"), scene("learning")), { poster: "learning", item: null, waitReady: false, waitScene: true }, "page to another tab's scene: that scene's still");
+assert.equal(planTransition(scene("hub"), scene("command"), { drawn: true }), null, "tab to a tab that has drawn before: no still over it");
+assert.notEqual(planTransition(scene("hub"), scene("command"), { drawn: false }), null, "first visit still gets the curtain");
+assert.notEqual(planTransition(page("quick", "quick.abg"), scene("quick"), { drawn: true }), null, "page back to a scene keeps its curtain (only tab to tab is skipped)");
+assert.notEqual(planTransition(scene("hub"), page("hub", "hub.micro"), { drawn: true }), null, "a module page keeps its curtain");
 assert.notEqual(planTransition(scene("learning", null), scene("learning", "lab")), null, "a second-level list is a different screen");
 
 /* ---- a fake clock: time only moves when the test says so */

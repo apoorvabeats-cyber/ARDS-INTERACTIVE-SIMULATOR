@@ -3,7 +3,7 @@
    The still shown is a scene's own poster (already on the device, because the scene uses it), turned the same quarter turn as the scene on a portrait screen,
    so the cover looks like the scene frozen for a moment. A module page that is loading gets a small title card over it. */
 
-import { createTransition, planTransition } from "./transition.js?v=20261201d1";
+import { createTransition, planTransition } from "./transition.js?v=20261201d2";
 
 const POSTER = { hub: "hub-poster.webp", command: "cmd-poster.webp", teams: "teams-poster.webp", learning: "learn-poster.webp", quick: "qa-plate.webp" };
 const TURNED = new Set(["hub", "command", "teams", "learning", "quick"]);   /* scenes shown a quarter turn on a portrait screen (see their *-env.js) */
