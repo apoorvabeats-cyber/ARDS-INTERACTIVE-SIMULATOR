@@ -103,6 +103,9 @@ export function createHomeAudio({ audio, ctx: ctxArg = null, storage = null, ram
       if (ctx && ctx.state === "suspended") { try { const r = ctx.resume(); if (r && r.catch) r.catch(() => {}); } catch (e) { /* ignore */ } }
       await p;
     } catch (err) { set("waiting"); return false; }  // the browser wants a gesture first: stay armed
+    /* The start was still pending when the shell left (or muted) the music, for example a first tap that began the track and went straight on into the building.
+       Without this check the late start would switch the music on again behind a page that has just stopped it. */
+    if (!active || prefs.muted) { try { audio.pause(); } catch (e) { /* ignore */ } started = true; fade = 0; applyGain(); return false; }
     started = true; hiddenPause = false;
     set("playing");
     fadeTo(level, first ? FADE_IN_MS : RESUME_MS);
