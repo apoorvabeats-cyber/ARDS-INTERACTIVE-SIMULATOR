@@ -319,26 +319,26 @@ const loc = (dx, dy) => (PORT() ? (FLIP() ? { x: -dy, y: dx } : { x: dy, y: -dx 
   if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
     addEventListener("pointerdown", function ask() { removeEventListener("pointerdown", ask); DeviceOrientationEvent.requestPermission().then((r) => { if (r === "granted") start(); }).catch(() => {}); }, { once: true });
   } else start(); }
-const hideHero = () => tw(1000, (p) => { const f = $("#heroFrame"); f.style.opacity = 1 - p; f.style.transform = `translate3d(-${p * 3}em,0,0) scale(${1 - p * 0.05})`; }, { ease: E.sine }).then(() => { H.shown = false; $("#heroFrame").style.visibility = "hidden"; });
-const showHero = () => { const f = $("#heroFrame"); f.style.visibility = "visible"; H.shown = true; return tw(1200, (p) => { f.style.opacity = p; f.style.transform = `translate3d(${(1 - p) * -3}em,0,0) scale(${0.95 + p * 0.05})`; }, { ease: E.sine }).then(() => (f.style.transform = "")); };
+const hideHero = () => tw(720, (p) => { const f = $("#heroFrame"); f.style.opacity = 1 - p; f.style.transform = `translate3d(-${p * 3}em,0,0) scale(${1 - p * 0.05})`; }, { ease: E.sine }).then(() => { H.shown = false; $("#heroFrame").style.visibility = "hidden"; });
+const showHero = () => { const f = $("#heroFrame"); f.style.visibility = "visible"; H.shown = true; return tw(860, (p) => { f.style.opacity = p; f.style.transform = `translate3d(${(1 - p) * -3}em,0,0) scale(${0.95 + p * 0.05})`; }, { ease: E.sine }).then(() => (f.style.transform = "")); };
 
 async function openParent(id) {
   if (busy || view !== "home") return; busy = true;
   await Promise.all([closeFly(), closeQuick()]);
   const P = PARENTS.find((x) => x.id === id), el = parentEl[id]; sfx("whoosh");
-  Object.values(parentEl).filter((t) => t !== el).forEach((t, i) => sink(t, i * 160, 1000));
+  Object.values(parentEl).filter((t) => t !== el).forEach((t, i) => sink(t, i * 115, 720));
   hideHero();
   /* 1. the tile comes up out of its place on the right, slowly, towards the middle of the screen */
   const C = stageC(), I = centre(el); el.style.zIndex = 6; el.style.pointerEvents = "none"; el._t.hov = false;
   const { x: dx, y: dy } = loc(C.x - I.x, C.y - I.y);
-  await tw(1700, (p) => { el.style.transform = `translate3d(${dx * p}px,${dy * p}px,${p * 9 * C.em}px) scale(${1 + p * 0.55})`; spot(el, p); }, { ease: E.sine });
-  await wait(750);                                           // it rests there a moment, lit from below, so it can be seen
+  await tw(1200, (p) => { el.style.transform = `translate3d(${dx * p}px,${dy * p}px,${p * 9 * C.em}px) scale(${1 + p * 0.55})`; spot(el, p); }, { ease: E.sine });
+  await wait(200);                                           // it rests there a moment, lit from below, so it can be seen
   /* 2. then it glides to the left in one long, soft motion and settles */
   const from = centre(el); el.style.transform = ""; place(el, "p"); el.classList.add("stuck"); const to = centre(el); const { x: ddx, y: ddy } = loc(from.x - to.x, from.y - to.y);
-  tw(1900, (p) => { const k = 1 - p; el.style.transform = k > 0.0005 ? `translate3d(${ddx * k}px,${ddy * k}px,${k * 9 * C.em}px) scale(${1 + k * 0.55})` : ""; spot(el, k); }, { ease: E.sine });
-  await wait(1500);
+  tw(1350, (p) => { const k = 1 - p; el.style.transform = k > 0.0005 ? `translate3d(${ddx * k}px,${ddy * k}px,${k * 9 * C.em}px) scale(${1 + k * 0.55})` : ""; spot(el, k); }, { ease: E.sine });
+  await wait(1050);
   info.innerHTML = `<h3>${P.name}</h3><p>${P.desc}</p><button type="button" class="back" id="infoBack">← Back to home</button>`;
-  $("#infoBack").onclick = goHome; boxIn(info, 0, 1300);
+  $("#infoBack").onclick = goHome; boxIn(info, 0, 950);
   view = id; $("#bHome").classList.remove("on");
   /* 3. what lies inside slides in from the right in the same elevated style */
   if (id === "team") await showTeam();
@@ -349,10 +349,10 @@ async function openParent(id) {
 function showKids(P, slots) {
   const sl = slots || (P.kids.length === 3 ? ["a", "b", "e"] : ["a", "b", "c", "d"]); kidEls = [];
   P.kids.forEach((k, i) => { const el = mkTile(k, sl[i]); el.addEventListener("click", () => openLeaf(k, el)); el.addEventListener("keydown", (e) => { if (e.key === "Enter") openLeaf(k, el); }); kidEls.push(el); if (!i) sfx("whoosh"); });
-  const ps = kidEls.map((el, i) => slideIn(el, i * 260, 1400)); return Promise.all(ps);
+  const ps = kidEls.map((el, i) => slideIn(el, i * 190, 1000)); return Promise.all(ps);
 }
 async function showCmd(P) {
-  sfx("whoosh"); const ps = [showKids(P, ["a"])]; ps.push(boxIn(live, 300, 1300)); ps.push(boxIn($("#cmdImg"), 560, 1400)); await Promise.all(ps);
+  sfx("whoosh"); const ps = [showKids(P, ["a"])]; ps.push(boxIn(live, 220, 950)); ps.push(boxIn($("#cmdImg"), 400, 1000)); await Promise.all(ps);
 }
 async function showTeam() {
   sfx("whoosh"); await buildTeam(); TV.on = true; TV.lift = 0; const f = $("#teamFrame"); f.style.display = ""; TV.t0 = clock;
@@ -363,21 +363,21 @@ async function goHome() {
   if (busy || view === "home") return; busy = true; sfx("back");
   const cur = view; const P = PARENTS.find((x) => x.id === cur), el = parentEl[cur];
   /* what lay inside leaves to the left, slowly */
-  kidEls.forEach((k, i) => slideOut(k, i * 140, 900).then(() => k.remove())); kidEls = [];
-  boxOut(info, 800); if (cur === "cmd") { boxOut(live, 800); boxOut($("#cmdImg"), 800); }
-  if (cur === "team") { const f = $("#teamFrame"); f.style.pointerEvents = "none"; await tw(800, (p) => { f.style.opacity = 1 - p; f.style.transform = `translate3d(${-p * 14}em,0,${-p * 6}em) rotateY(${p * 12}deg)`; }, { ease: E.sine }); f.style.display = "none"; f.style.transform = ""; TV.on = false; }
-  else await wait(850);
+  kidEls.forEach((k, i) => slideOut(k, i * 100, 650).then(() => k.remove())); kidEls = [];
+  boxOut(info, 580); if (cur === "cmd") { boxOut(live, 580); boxOut($("#cmdImg"), 580); }
+  if (cur === "team") { const f = $("#teamFrame"); f.style.pointerEvents = "none"; await tw(580, (p) => { f.style.opacity = 1 - p; f.style.transform = `translate3d(${-p * 14}em,0,${-p * 6}em) rotateY(${p * 12}deg)`; }, { ease: E.sine }); f.style.display = "none"; f.style.transform = ""; TV.on = false; }
+  else await wait(620);
   const from = centre(el); place(el, P.slot); el.classList.remove("stuck"); const to = centre(el), C = stageC(), gd = loc(from.x - to.x, from.y - to.y);
-  tw(1500, (p) => { const k = 1 - p; el.style.transform = k > 0.0005 ? `translate3d(${gd.x * k}px,${gd.y * k}px,0)` : ""; }, { ease: E.sine });
-  await wait(1100); el.style.zIndex = "";
-  Object.values(parentEl).filter((t) => t !== el).forEach((t, i) => rise(t, i * 200, 1300)); sfx("whoosh");
+  tw(1080, (p) => { const k = 1 - p; el.style.transform = k > 0.0005 ? `translate3d(${gd.x * k}px,${gd.y * k}px,0)` : ""; }, { ease: E.sine });
+  await wait(800); el.style.zIndex = "";
+  Object.values(parentEl).filter((t) => t !== el).forEach((t, i) => rise(t, i * 145, 940)); sfx("whoosh");
   await showHero(); Object.values(parentEl).forEach((t) => { t.style.pointerEvents = "auto"; setRise(t, 1); });
   view = "home"; $("#bHome").classList.add("on"); busy = false;
 }
 async function openLeaf(k, el) {
   if (busy) return; busy = true; sfx("tick"); el._t.hov = false; const C = stageC(), I = centre(el), od = loc(C.x - I.x, C.y - I.y); el.style.zIndex = 8;
-  kidEls.filter((x) => x !== el).forEach((x) => slideOut(x, 0, 800));
-  await tw(1500, (p) => { el.style.transform = `translate3d(${od.x * p}px,${od.y * p}px,${p * 12 * C.em}px) scale(${1 + p * 0.9})`; el.style.opacity = 1 - p * p * 0.3; spot(el, p); }, { ease: E.sine });
+  kidEls.filter((x) => x !== el).forEach((x) => slideOut(x, 0, 580));
+  await tw(1080, (p) => { el.style.transform = `translate3d(${od.x * p}px,${od.y * p}px,${p * 12 * C.em}px) scale(${1 + p * 0.9})`; el.style.opacity = 1 - p * p * 0.3; spot(el, p); }, { ease: E.sine });
   await launch(k.name, k.href); busy = false;
   if (NONAV) { el.style.transform = ""; el.style.opacity = 1; el.style.zIndex = ""; kidEls.forEach((x) => { x.style.display = ""; setRise(x, 1); }); }
 }
