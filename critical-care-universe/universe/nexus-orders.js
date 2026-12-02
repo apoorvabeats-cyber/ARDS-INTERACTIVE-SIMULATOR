@@ -13,7 +13,7 @@ const css = `
 #vc{position:fixed;z-index:7;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));width:min(760px,calc(100vw - 20px));display:grid;gap:7px;padding:10px 12px;border-radius:18px;background:linear-gradient(180deg,rgba(7,26,42,.93),rgba(3,14,24,.95));border:1px solid rgba(95,227,255,.38);box-shadow:0 0 28px rgba(95,227,255,.16),0 14px 40px rgba(0,0,0,.5);backdrop-filter:blur(10px);color:#dff6ff;font:13px/1.35 ui-sans-serif,system-ui,sans-serif}
 #vc[hidden]{display:none}
 #vc .vrow{display:flex;gap:9px;align-items:stretch}
-#vc textarea{flex:1;min-height:46px;max-height:96px;resize:none;border-radius:12px;border:1px solid rgba(95,227,255,.28);background:rgba(2,10,18,.78);color:#eaffff;padding:9px 11px;font:inherit;font-size:14px;outline:none}
+#vc textarea{flex:1;min-height:46px;max-height:96px;resize:none;border-radius:12px;border:1px solid rgba(95,227,255,.28);background:rgba(2,10,18,.78);color:#eaffff;padding:9px 11px;font:inherit;font-size:16px;outline:none}
 #vc textarea:focus{border-color:#5fe3ff;box-shadow:0 0 0 2px rgba(95,227,255,.18)}
 #vc textarea.live{border-color:#ff6b7c;box-shadow:0 0 0 2px rgba(255,107,124,.2)}
 #vc button{font:inherit;cursor:pointer;color:#dff6ff;touch-action:manipulation}
@@ -34,7 +34,7 @@ const css = `
 #vchips .ch.cl{border-color:rgba(255,194,74,.7);background:rgba(90,64,10,.4)}
 #vchips .ch small{font-weight:500;opacity:.7}
 #vchips .ch button{border:0;background:rgba(255,255,255,.14);border-radius:50%;width:20px;height:20px;line-height:19px;padding:0;font-size:13px;color:#fff}
-#vchips select{background:#06202f;color:#fff;border:1px solid rgba(255,194,74,.7);border-radius:8px;font:inherit;font-size:12px;padding:2px 4px}
+#vchips select{background:#06202f;color:#fff;border:1px solid rgba(255,194,74,.7);border-radius:8px;font:inherit;font-size:16px;padding:2px 4px}
 #vchips .ch.pick{padding:5px 6px 5px 12px;gap:8px;flex-wrap:nowrap}
 #vchips .ch.pick select{font-size:15px;padding:6px 8px;min-height:36px;max-width:46vw;min-width:0}
 #vchips .ch.pick button{width:32px;height:32px;line-height:30px;font-size:17px;background:rgba(255,84,104,.3);border:1px solid rgba(255,120,135,.75)}
@@ -70,6 +70,7 @@ const css = `
 #rsl .rc.n span{opacity:.75;margin-left:6px;font-family:ui-sans-serif,system-ui,sans-serif}
 @keyframes rcPulse{50%{box-shadow:0 0 30px rgba(255,91,110,.75),inset 0 0 26px rgba(255,91,110,.16)}}
 @media(max-width:700px){#vc{padding:8px 9px}#mic{width:52px;min-height:52px}#rsl .col{top:calc(112px + env(safe-area-inset-top));width:46vw}#rsl .rc .big{font-size:21px}}
+@media(orientation:landscape) and (max-height:520px){#rsl .col{top:calc(58px + env(safe-area-inset-top));width:min(210px,32vw);gap:5px}#rsl .rc{padding:5px 8px 5px 11px}#rsl .rc h5{font-size:10px;margin-bottom:1px}#rsl .rc .big{font-size:17px}#rsl .rc .big small{font-size:10px}#rsl .rc p{font-size:10.5px;margin-top:1px}#rsl .rc ul{font-size:11px}#rsl .rc:nth-child(n+3){display:none}#vc{padding:6px 8px;gap:4px;width:min(640px,calc(100vw - 150px));bottom:calc(6px + env(safe-area-inset-bottom))}#vc textarea{min-height:36px;max-height:52px;padding:6px 9px}#mic{width:44px;min-height:44px}}
 #vans{display:grid;gap:7px;max-height:min(42vh,340px);overflow:auto;overscroll-behavior:contain}
 #vans:empty{display:none}
 #vans .an{position:relative;padding:9px 34px 9px 14px;border-radius:12px;background:linear-gradient(180deg,rgba(2,16,22,.94),rgba(3,22,28,.92));border:1px solid rgba(95,227,255,.5);color:#d6f6ff;overflow:hidden;animation:rcIn .3s cubic-bezier(.2,.9,.3,1.2) both}
@@ -103,7 +104,7 @@ const MIC = '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx
 export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
   if (!document.getElementById("vc-style")) { const s = el("style", { id: "vc-style" }, css); document.head.appendChild(s); }
   const root = el("div", { id: "vc", hidden: "" });
-  root.innerHTML = `<div id="vans" aria-live="polite"></div><div id="vchips"></div><div id="vmeta"></div><div class="vrow"><button id="mic" type="button" aria-label="Hold to talk, or tap to start and stop">${MIC}</button><button id="vstop" type="button" aria-label="Stop listening" hidden>■</button><textarea id="vtext" rows="2" spellcheck="false" placeholder="Ask anything or give an order: why is he hypotensive? · what next? · what if I give a litre? · get an echo · start meropenem"></textarea><button id="vspk" type="button" aria-label="Speak the answers aloud" data-on="1">🔊</button><button id="vsend" type="button" aria-label="Send" disabled>➤</button></div>`;
+  root.innerHTML = `<div id="vans" aria-live="polite"></div><div id="vchips"></div><div id="vmeta"></div><div class="vrow"><button id="mic" type="button" aria-label="Hold to talk, or tap to start and stop">${MIC}</button><button id="vstop" type="button" aria-label="Stop listening" hidden>■</button><textarea id="vtext" rows="2" spellcheck="false" placeholder="Ask, or give an order: get an echo · start meropenem"></textarea><button id="vspk" type="button" aria-label="Speak the answers aloud" data-on="1">🔊</button><button id="vsend" type="button" aria-label="Send" disabled>➤</button></div>`;
   document.body.appendChild(root);
   const $ = (s) => root.querySelector(s), mic = $("#mic"), stopB = $("#vstop"), text = $("#vtext"), ans = $("#vans"), spk = $("#vspk"), chips = $("#vchips"), meta = $("#vmeta"), sendB = $("#vsend");
   const SR = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
