@@ -91,6 +91,7 @@ const ROWS = [
   ["drug:norepi", "Noradrenaline infusion", "drug", 0, ["noradrenaline", "norepinephrine", "norad", "nor adrenaline", "nor epinephrine", "levophed", "vasopressor", "pressor", "start pressors", "pressors", "vasopressors", "norepi", "nor-adrenaline", "inotrope support", "start noradrenaline", "vasopressor support", "nad"]],
   ["drug:vaso", "Vasopressin", "drug", 0, ["vasopressin", "pitressin", "add vasopressin", "second pressor", "second vasopressor"]],
   ["drug:dobut", "Dobutamine", "drug", 0, ["dobutamine", "inotrope", "dobutrex", "inotropes", "start dobutamine", "milrinone", "levosimendan"]],
+  ["drug:dopamine", "Dopamine infusion", "drug", 0, ["dopamine", "dopamin", "dopa", "start dopamine", "give dopamine", "dopamine infusion", "dopamine drip", "intropin"]],
   ["drug:adrenaline", "Adrenaline", "drug", 0, ["adrenaline", "epinephrine", "adrenaline 1 mg", "adrenaline one milligram", "push adrenaline", "give adrenaline", "epi", "adrenalin", "adrenaline infusion", "epinephrine infusion", "adrenaline im", "im adrenaline", "intramuscular adrenaline", "epinephrine im", "adrenaline injection"]],
   ["drug:steroid", "Hydrocortisone", "drug", 0, ["hydrocortisone", "steroids", "stress dose steroids", "steroid", "hydrocort", "hydrocortisone 100", "stress dose hydrocortisone", "iv steroids", "stress steroids"]],
   ["drug:dexa", "Dexamethasone", "drug", 0, ["dexamethasone", "dex", "dexa", "dexona", "dexamethasone iv", "give dexamethasone", "dexamethasone before antibiotics"]],

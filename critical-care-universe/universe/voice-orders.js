@@ -3,9 +3,10 @@
    becomes  lab:cbc, lab:kft, lab:lft, img:cxr, abx:meropenem.
    It matches the longest known phrase first, repairs the usual speech-recognition slips (letters said one by one,
    brand names, near-misses), drops the filler, and says what it could not place. */
-import { CATALOGUE, BY_ID } from "./order-catalogue.js?v=20261125a";
+import { CATALOGUE, BY_ID } from "./order-catalogue.js?v=20261202b";
+import { spokenDecimals, normaliseUnits, checkDose } from "./voice-safety.js?v=20261202b";
 
-const UNITS = "mg|mgs|mcg|mcgs|microgram|micrograms|g|gm|gms|gram|grams|ml|mls|cc|l|ltr|ltrs|lit|litre|litres|liter|liters|units?|iu|mmol|meq|mmhg|joules?|hours?|hrs?|minutes?|mins?";
+const UNITS = "mg|mgs|mcg|mcgs|gamma|gammas|microgram|micrograms|g|gm|gms|gram|grams|ml|mls|cc|l|ltr|ltrs|lit|litre|litres|liter|liters|units?|iu|mmol|meq|mmhg|joules?|hours?|hrs?|minutes?|mins?";
 
 /* ---------------------------------------------------------------- quantities: "2 litres", "4.5 g", "30 ml per kg", "two fifty ml"
    The words a doctor says for a number are turned into digits first, then every quantity is lifted out of the sentence and
@@ -34,7 +35,7 @@ function numbersFromWords(s) {
   return s.replace(re, (m, g) => { const ws = g.trim().split(/\s+/); while (ws.length && (ws[0] === "and" || (ws[0] === "a" && ws.length > 1 && NW[ws[1]] == null && ws[1] !== "half" && ws[1] !== "hundred"))) ws.shift(); const n = wordsToNumber(ws); return n == null ? m : ` ${n} `; });
 }
 const KG = "(?:\\s*(?:per|a|each|every)?\\s*(kg|kilo|kilos|kilogram|kilograms)\\b)?";
-const RATE = "(?:\\s*(?:per|an|a|every)\\s*(hour|hr|h|minute|min)\\b)?";
+const RATE = "(?:\\s*(?:per|an|a|every)\\s*(hours?|hrs?|h|minutes?|mins?|day)\\b)?";
 export const fmtMl = (ml) => (ml >= 1000 && ml % 100 === 0 ? (ml / 1000) + " L" : Math.round(ml) + " mL");
 function readQuantity(num, unit, mega, perKg, rate) {
   let v = parseFloat(num), u = unit, kind, ml, mg, text;
@@ -43,22 +44,30 @@ function readQuantity(num, unit, mega, perKg, rate) {
   else if (/^(l|ltr|ltrs|lit|litre|litres|liter|liters)$/.test(u)) { kind = "vol"; ml = v * 1000; }
   else if (/^(mg|mgs)$/.test(u)) { kind = "mass"; mg = v; }
   else if (/^(mcg|mcgs|microgram|micrograms)$/.test(u)) { kind = "mass"; mg = v / 1000; }
+  else if (/^(gamma|gammas)$/.test(u)) { kind = "mass"; }
   else if (/^(g|gm|gms|gram|grams)$/.test(u)) { kind = "mass"; mg = v * 1000; }
   else if (/^(units?|iu)$/.test(u)) { kind = "units"; }
   else if (/^(hours?|hrs?|minutes?|mins?)$/.test(u)) { kind = "time"; }
   else kind = "other";
   const q = { kind, value: v, unit: u, perKg: !!perKg, rate: !!rate };
-  if (kind === "vol") { q.ml = ml; q.text = perKg ? v + " " + (ml === v ? "mL" : "L") + "/kg" : fmtMl(ml); }
-  else if (kind === "mass") { q.mg = mg; q.text = mg >= 1000 && mg % 100 === 0 ? mg / 1000 + " g" : (mg % 1 ? Math.round(mg * 1000) + " mcg" : mg + " mg"); if (perKg) q.text += "/kg"; }
-  else if (kind === "units") q.text = v + " unit" + (v === 1 ? "" : "s");
+  const per = rate ? (/^h/.test(rate) ? "hr" : /^d/.test(rate) ? "day" : "min") : null, perText = per === "hr" ? "h" : per;
+  const num0 = String(num).replace(/^0+(?=\d)/, "");
+  if (kind === "vol") { q.ml = ml; q.text = perKg ? v + " " + (ml === v ? "mL" : "L") + "/kg" : fmtMl(ml); if (rate) q.text += " per " + (/^h/.test(rate) ? "hour" : "minute"); }
+  else if (kind === "mass") {
+    // a weight on its own is a weight; a weight per kg or per minute is a rate. The value and the unit are kept as said, never rounded.
+    const cu = /^(mcg|mcgs|microgram|micrograms)$/.test(u) ? "mcg" : /^(gamma|gammas)$/.test(u) ? "gamma" : /^(g|gm|gms|gram|grams)$/.test(u) ? "g" : "mg";
+    q.dose = { value: v, unit: cu, perKg: !!perKg, per };
+    if (perKg || rate || cu === "gamma") q.text = num0 + " " + cu + (perKg ? "/kg" : "") + (per ? "/" + perText : "");
+    else { q.mg = mg; q.text = cu === "mcg" ? num0 + " mcg" : mg >= 1000 && mg % 100 === 0 ? mg / 1000 + " g" : mg % 1 ? Math.round(mg * 1000) + " mcg" : mg + " mg"; }
+  }
+  else if (kind === "units") { q.dose = { value: v, unit: "units", perKg: !!perKg, per }; q.text = num0 + " unit" + (v === 1 && !rate ? "" : "s") + (perKg ? "/kg" : "") + (per ? "/" + perText : ""); if (rate || perKg) q.text = num0 + " units" + (perKg ? "/kg" : "") + (per ? "/" + perText : ""); }
   else if (kind === "time") q.text = v + " " + (/^h/.test(u) ? "hour" : "minute") + (v === 1 ? "" : "s");
   else q.text = v + " " + u;
-  if (rate) q.text += " per " + (/^h/.test(rate) ? "hour" : "minute");
   return q;
 }
 const FIRST = new Set(["ct", "abg", "cbc", "kft", "lft", "ecg", "cxr", "mri", "cpr", "icd", "niv", "usg", "ekg", "rft", "abx", "crp", "ck", "bnp", "ctpa", "hfnc", "ecmo", "pcc", "txa", "ppi", "nac", "ffp", "tpa", "ivc", "evd", "rbs", "ddimer", "lp", "ua", "mp", "cvc", "ibp", "rrt", "crrt", "ptt", "inr"]);
 export function tokenize(text, qs) {
-  let s = String(text || "").toLowerCase().replace(/[‘’`´]/g, "'").replace(/(\d)\s*%/g, "$1 percent").replace(/%/g, " percent ");
+  let s = normaliseUnits(spokenDecimals(String(text || ""))).toLowerCase().replace(/[‘’`´]/g, "'").replace(/(\d)\s*%/g, "$1 percent").replace(/%/g, " percent ");
   s = s.replace(/'s\b/g, "s").replace(/n't\b/g, "nt").replace(/[,;:!?]/g, " | ").replace(/[^a-z0-9.|\s]/g, " ").replace(/(\d)\.(\d)/g, "$1_$2").replace(/\./g, " | ").replace(/_/g, ".");
   s = numbersFromWords(s);
   const found = qs || [];
@@ -149,7 +158,7 @@ const FLUIDLIKE = /^drug:(fluids|blood|albumin|ffp|platelets|cryo|mtp|saline3|pl
 export function parseOrders(text) {
   const qs = [], tokens = tokenize(text, qs), orders = [], unknown = [], negated = [], clarify = [], seen = new Set();
   let cur = [0, 0];
-  const push = (id, heard, extra) => { if (seen.has(id + (extra && extra.specialty || ""))) return; seen.add(id + (extra && extra.specialty || "")); orders.push({ id, label: id === "call" ? "Call " + (extra && extra.label) : BY_ID[id].label, heard, at: cur.slice(), ...(extra || {}) }); };
+  const push = (id, heard, extra) => { if (seen.has(id + (extra && extra.specialty || ""))) { const ex = orders.find((o) => o.id === id && (!extra || o.specialty === extra.specialty)); if (ex) ex.at = cur.slice(); return; } seen.add(id + (extra && extra.specialty || "")); orders.push({ id, label: id === "call" ? "Call " + (extra && extra.label) : BY_ID[id].label, heard, at: cur.slice(), ...(extra || {}) }); };
   let i = 0, negPending = false;
   const eat = (id) => { if (negPending) { negPending = false; negated.push(BY_ID[id].label); return true; } return false; };
   while (i < tokens.length) {
@@ -196,7 +205,24 @@ export function parseOrders(text) {
   }
   if (orders.some((o) => o.id.startsWith("abx:") && o.id !== "abx:any" && !o.named)) for (let k = orders.length - 1; k >= 0; k -= 1) if (orders[k].id === "abx:any" && !orders[k].named) orders.splice(k, 1);
   giveQuantities(orders, qs);
+  askAboutDoses(orders, tokens);
   return { text: String(text || "").trim(), orders, unknown: groupUnknown(unknown), negated, clarify };
+}
+/* A dose is never guessed. A number beside a drug with no unit, an infusion with no rate, a second dose, a dose far outside the usual range:
+   the order is kept, marked incomplete with the question to ask, and the room will not send it until the doctor answers. */
+const NOT_A_DOSE_AFTER = new Set(["percent", "kg", "years", "year", "yr", "yrs", "old", "days", "day", "beds", "bed", "times", "x", "weeks", "week", "months", "month"]);
+const NOT_A_DOSE_BEFORE = new Set(["bed", "room", "bay", "number", "bench", "age", "aged", "weight", "weighs"]);
+function askAboutDoses(orders, tokens) {
+  orders.forEach((o, k) => {
+    if (!/^(?:drug:|abx:)/.test(o.id) || !o.at) return;
+    if (o.qty && o.qty.ml != null) return;
+    let bare = null; const [s0, e0] = o.at, prevEnd = k > 0 && orders[k - 1].at ? orders[k - 1].at[1] : 0, nextStart = k + 1 < orders.length && orders[k + 1].at ? orders[k + 1].at[0] : tokens.length;
+    for (let i = e0; i < Math.min(e0 + 4, nextStart, tokens.length) && bare == null; i += 1) { if (tokens[i] === "|") break; if (/^\d+(\.\d+)?$/.test(tokens[i]) && !NOT_A_DOSE_AFTER.has(tokens[i + 1]) && !NOT_A_DOSE_BEFORE.has(tokens[i - 1])) bare = tokens[i]; }
+    for (let i = s0 - 1; i >= Math.max(s0 - 2, prevEnd) && bare == null; i -= 1) { if (tokens[i] === "|") break; if (/^\d+(\.\d+)?$/.test(tokens[i]) && !NOT_A_DOSE_AFTER.has(tokens[i + 1]) && !NOT_A_DOSE_BEFORE.has(tokens[i - 1])) bare = tokens[i]; }
+    if (o.dupDose) { o.incomplete = { code: "two", prompt: `Two doses were heard for ${o.label}. Which one do you want?` }; return; }
+    const chk = checkDose(o.id, o.dose || null, o.dose ? null : bare);
+    if (chk) o.incomplete = chk;
+  });
 }
 /* each quantity goes to the order it was said beside: "2 litres of saline", "meropenem 1 g", "piptaz 4.5 g over 30 minutes".
    A volume belongs to a fluid, a weight to a drug, and one order never takes two weights. */
@@ -226,8 +252,10 @@ function giveQuantities(orders, qs) {
 function attach(o, q) {
   const t = o.qty || (o.qty = {});
   if (q.kind === "vol") { if (q.rate) { t.rateMl = q.perKg ? q.ml * KG_ASSUMED : q.ml; t.rateText = q.text; } else if (q.perKg) { t.perKg = q.ml; t.ml = Math.round(q.ml * KG_ASSUMED); t.kgAssumed = KG_ASSUMED; } else t.ml = q.ml; }
-  else if (q.kind === "mass") { t.mg = q.mg; t.dose = q.text; }
-  else if (q.kind === "units") { t.units = q.value; t.dose = q.text; }
+  else if (q.kind === "mass" || q.kind === "units") {
+    if (o.dose) { o.dupDose = true; return; }                       // a second dose for the same drug is a question, not an overwrite
+    o.dose = q.dose; t.dose = q.text; if (q.kind === "mass" && q.mg != null) t.mg = q.mg; if (q.kind === "units" && !q.perKg && !q.rate) t.units = q.value;
+  }
   else if (q.kind === "time") t.over = q.text;
 }
 export function qtyText(t) {

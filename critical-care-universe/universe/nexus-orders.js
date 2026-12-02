@@ -3,11 +3,12 @@
                      and an arrow that sends them to the room.
      createHud():    the LCD that wakes up when something changes: vitals that go wrong on the left, abnormal results on the right,
                      normal results along the top, each with its own alarm. */
-import { parseOrders, toKind } from "./voice-orders.js?v=20261125a";
-import { understand, teamCards, questionIntent, whoShouldSpeak } from "./voice-brain.js?v=20261125a";
-import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261125a";
-import { isHigh, hinglish } from "./voice-intent.js?v=20261125a";
-import { BY_ID } from "./order-catalogue.js?v=20261125a";
+import { parseOrders, toKind } from "./voice-orders.js?v=20261202b";
+import { understand, teamCards, questionIntent, whoShouldSpeak } from "./voice-brain.js?v=20261202b";
+import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261202b";
+import { isTreatment, confirmPrompt, pickTranscript } from "./voice-safety.js?v=20261202b";
+import { isHigh, hinglish } from "./voice-intent.js?v=20261202b";
+import { BY_ID } from "./order-catalogue.js?v=20261202b";
 
 const css = `
 #vc{position:fixed;z-index:7;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));width:min(760px,calc(100vw - 20px));display:grid;gap:7px;padding:10px 12px;border-radius:18px;background:linear-gradient(180deg,rgba(7,26,42,.93),rgba(3,14,24,.95));border:1px solid rgba(95,227,255,.38);box-shadow:0 0 28px rgba(95,227,255,.16),0 14px 40px rgba(0,0,0,.5);backdrop-filter:blur(10px);color:#dff6ff;font:13px/1.35 ui-sans-serif,system-ui,sans-serif}
@@ -117,12 +118,15 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
     let chHtml = orders.map((o, i) => {
       if (o.choose) { const sel = choice[o.id] || ""; return `<span class="ch fz pick" data-i="${i}">${esc(o.chooseWhy || "Choose")} <select data-i="${i}"><option value=""${sel ? "" : " selected"}>Choose…</option>${o.choose.map((c) => `<option value="${esc(c.id)}"${c.id === sel ? " selected" : ""}>${esc(c.label)}</option>`).join("")}</select><button type="button" data-rm="${esc(o.id)}" aria-label="Close this choice" title="Close">✕</button></span>`; }
       if (needsVolume(o)) return `<span class="ch fz pick" data-i="${i}">How much ${esc(o.label)}? <select data-vol="${esc(o.id)}"><option value=""${volume[o.id] ? "" : " selected"}>Choose…</option>${VOLS.map((v) => `<option value="${v}"${+volume[o.id] === v ? " selected" : ""}>${v >= 1000 ? v / 1000 + " L" : v + " mL"}</option>`).join("")}</select><button type="button" data-rm="${esc(o.id)}" aria-label="Close this choice" title="Close">✕</button></span>`;
+      if (o.incomplete) return `<span class="ch fz pick" data-i="${i}" title="heard: ${esc(o.heard || "")}">${esc(o.label)}: ${esc(o.incomplete.prompt)}<button type="button" data-rm="${esc(o.id)}" aria-label="Remove ${esc(o.label)}">×</button></span>`;
       return `<span class="ch${o.fuzzy ? " fz" : ""}${isHigh(o.id) ? " hi" : ""}" title="heard: ${esc(o.heard || "")}${isHigh(o.id) ? " · high risk: asks to be confirmed" : ""}">${isHigh(o.id) ? "⚠ " : ""}${esc(o.label)}${o.qtyText || (volume[o.id] ? vtext(volume[o.id]) : "") ? " <b>" + esc(o.qtyText || vtext(volume[o.id])) + "</b>" : ""}${o.fuzzy ? " <small>?</small>" : ""}<button type="button" data-rm="${esc(o.id)}" aria-label="Remove ${esc(o.label)}">×</button></span>`;
     }).join("") + parsed.answers.filter((a) => a.id !== "noted").map((a) => `<span class="ch q" title="I will answer this when you press send">Asking: ${esc(a.title)}</span>`).join("") + parsed.clarify.map((c) => `<span class="ch cl">${esc(c.prompt)} ${c.options.map((o) => `<button type="button" class="opt" data-add="${esc(o.id)}">${esc(o.label.replace(/^CT /, ""))}</button>`).join("")}</span>`).join("");
     const bits = [];
     if (parsed.suggest.length && !orders.length && !parsed.answers.length) chHtml += `<span class="lead">Did you mean</span>` + parsed.suggest.map((x, i) => `<span class="ch sg" data-sg="${i}">${esc(x.label)}</span>`).join("");
     if (parsed.unknown.length && (orders.length || parsed.answers.length)) bits.push(`Also heard: <b>${esc(parsed.unknown.join(" ").slice(0, 80))}</b>`);
     if (parsed.held && parsed.held.length) bits.push(`Not an order: ${esc([...new Set(parsed.held.map((h) => ({ question: "a question", consider: "a thought", recommend: "a recommendation", hypo: "a what-if", prepare: "preparation", negative: "a negative opinion", prohibit: "a prohibition", reverse: "a reversal", reason: "reasoning" })[h.mode] || h.mode))].join(", "))}`);
+    if (parsed.corrections && parsed.corrections.length) bits.push(`Heard a correction: ${esc(parsed.corrections.map((c) => c.from + " → " + c.to).join(", "))}. Your words are unchanged.`);
+    if (parsed.unresolved && parsed.unresolved.length) bits.push(esc(parsed.unresolved.join(" ")));
     if (parsed.negated.length) bits.push(`Left out as you said no: ${esc(parsed.negated.join(", "))}`);
     if (!SR) bits.push("This browser has no speech recognition. Type the order and press ➤.");
     if (busyMsg) bits.push(esc(busyMsg));
@@ -150,11 +154,9 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
 
   /* ---- listening */
   const setUi = (on) => { listening = on; mic.dataset.on = on ? "1" : "0"; stopB.hidden = !on; text.classList.toggle("live", on); };
-  function pick(res) {                       // among the alternatives the engine offers, keep the one that makes the most sense as orders
-    let best = res[0].transcript, bn = -1;
-    for (let k = 0; k < res.length; k += 1) { const u = understand(res[k].transcript, getCtx()), n = u.orders.length + u.answers.length; if (n > bn) { bn = n; best = res[k].transcript; } }
-    return best;
-  }
+  /* the engine's own best reading is kept as it was heard. The other readings are kept aside and never swapped in, whatever they would parse into. */
+  let altHeard = [];
+  function pick(res) { const r = pickTranscript(res); altHeard = r.alternatives; return r.text; }
   function start() {
     sfx && sfx.unlock && sfx.unlock();
     if (listening) return;
@@ -190,9 +192,9 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
       n.querySelector(".x").onclick = () => dismiss(n);
       n.addEventListener("click", (e) => {
         const b = e.target.closest("button"); if (!b) return;
-        if (b.dataset.act != null) { const x = a.actions[+b.dataset.act]; if (x && x.confirm && !b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Tap again to confirm"; b.classList.add("sure"); setTimeout(() => { if (b.isConnected && !b.disabled) { delete b.dataset.sure; b.textContent = x.label; b.classList.remove("sure"); } }, 5000); return; } if (x && x.order) { post("hall-orders", { orders: [toKind({ id: x.order, specialty: x.specialty, qty: x.ml ? { ml: x.ml } : null, heard: x.heard })] }); sfx && sfx.beep && sfx.beep({ f: 988, vol: 0.14 }); b.disabled = true; b.textContent = "Sent ✓"; } }
+        if (b.dataset.act != null) { const x = a.actions[+b.dataset.act]; if (x && (x.confirm || (x.order && isTreatment(x.order))) && !b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Tap again to confirm"; b.classList.add("sure"); setTimeout(() => { if (b.isConnected && !b.disabled) { delete b.dataset.sure; b.textContent = x.label; b.classList.remove("sure"); } }, 5000); return; } if (x && x.order) { post("hall-orders", { orders: [toKind({ id: x.order, specialty: x.specialty, qty: x.ml ? { ml: x.ml } : null, heard: x.heard })] }); sfx && sfx.beep && sfx.beep({ f: 988, vol: 0.14 }); b.disabled = true; b.textContent = "Sent ✓"; } }
         else if (b.dataset.open) { open && open(a.section); }
-        else if (b.dataset.sg != null) { const x = sug[+b.dataset.sg]; if (x) { if (x.kind === "order" && x.id && BY_ID[x.id]) { post("hall-orders", { orders: [toKind({ id: x.id })] }); b.disabled = true; b.textContent = "Sent ✓"; } else { dismiss(n); text.value = x.label; send(); } } }
+        else if (b.dataset.sg != null) { const x = sug[+b.dataset.sg]; if (x) { if (x.kind === "order" && x.id && BY_ID[x.id]) { if (isTreatment(x.id) && !b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Tap again to confirm"; b.classList.add("sure"); setTimeout(() => { if (b.isConnected && !b.disabled) { delete b.dataset.sure; b.textContent = x.label; b.classList.remove("sure"); } }, 5000); return; } post("hall-orders", { orders: [toKind({ id: x.id })] }); b.disabled = true; b.textContent = "Sent ✓"; } else { dismiss(n); text.value = x.label; send(); } } }
       });
       ans.prepend(n); while (ans.children.length > 8) ans.lastChild.remove();
       setTimeout(() => dismiss(n), a.ttl || (a.tone === "crit" ? 45000 : 28000));
@@ -232,10 +234,13 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
     const busy = root.dataset.busy === "1";
     if (listening) stop();
     if (orders.length && busy) { busyMsg = "The room is busy. Press ➤ again in a moment to send the orders."; refresh(); return; }
+    const bad = orders.filter((o) => o.incomplete);
+    if (bad.length) { busyMsg = bad.map((o) => o.label + ": " + o.incomplete.prompt).join(" ") + " Nothing was sent."; refresh(); return; }
     const open = orders.filter((o) => (o.choose && !choice[o.id]) || needsVolume(o));
     if (open.length) { busyMsg = open.map((o) => (o.choose ? (o.chooseWhy || "Which one?") : "How much " + o.label + "?")).join(" ") + " Pick it above, or say it, then press ➤ again."; refresh(); return; }
-    const hi = orders.filter((o) => isHigh(o.choose && choice[o.id] ? choice[o.id] : o.id)), sig = orders.map((o) => o.id).join(",");
-    if (hi.length && confirmSig !== sig) { confirmSig = sig; busyMsg = "High risk: " + hi.map((o) => o.label).join(", ") + ". Press ➤ again to confirm."; refresh(); return; }
+    /* every treatment is a proposal until it is confirmed, not only the high-risk ones; a lab, a scan or a call is sent at once */
+    const rid = (o) => (o.choose && choice[o.id] ? choice[o.id] : o.id), treat = orders.filter((o) => isTreatment(rid(o))), hi = orders.filter((o) => isHigh(rid(o))), sig = orders.map((o) => o.id + (o.qtyText || "")).join(",");
+    if (treat.length && confirmSig !== sig) { confirmSig = sig; busyMsg = (hi.length ? "High risk. " : "") + confirmPrompt(treat.map((o) => ({ id: rid(o), label: o.choose && choice[o.id] ? BY_ID[choice[o.id]].label : o.label, qtyText: o.qtyText || (volume[o.id] ? vtext(volume[o.id]) : "") }))); refresh(); return; }
     confirmSig = "";
     if (orders.length) {
       const list = orders.map((o) => { const id = o.choose && choice[o.id] ? choice[o.id] : o.id; const q = o.qty || {}; return toKind({ id, specialty: o.specialty, heard: o.choose ? BY_ID[id].label : o.heard, qty: volume[o.id] ? { ...q, ml: volume[o.id] } : q }); });

@@ -260,6 +260,7 @@ export function Np(sc, actions, ms) {
       case "proc:pacing": case "proc:cardioversion": case "proc:balloon": case "proc:tips": case "proc:ngt": log.push({ t: T(t), text: `${who_} did ${lab}.` }); break;
       case "drug:norepi": st.norepi = true; log.push({ t: T(t), text: `${who_} started noradrenaline.` }); break;
       case "drug:vaso": st.vaso = true; log.push({ t: T(t), text: `${who_} added vasopressin.` }); break;
+      case "drug:dopamine": log.push({ t: T(t), text: `${who_} started dopamine${pl.dose ? " " + pl.dose : ""}. The room records it; the simulated patient does not model its effect yet.` }); break;
       case "drug:dobut": st.dobut = true; log.push({ t: T(t), text: `${who_} started dobutamine.` }); break;
       case "drug:adrenaline": st.norepi = true; log.push({ t: T(t), text: `${who_} started an adrenaline infusion.` }); break;
       case "drug:fluids": { const tot = fluidTotal(), what = fluidName(pl.say), amt = pl.ml ? volText(pl.ml) + " of " : "", more = pl.ml && tot > pl.ml ? ` ${volText(tot)} in total so far.` : "";

@@ -11,8 +11,9 @@
    Only an order reaches the order parser. Everything else is held, said back in plain words, and offered as a button.
    It also runs the meeting: "ask the intensivist", "call all specialists", "summarise the discussion", "assign tasks".
    No network, no model. The opinions of the specialists are worked out from the patient's numbers and are teaching aids, not advice. */
-import { parseOrders } from "./voice-orders.js?v=20261125a";
-import { BY_ID } from "./order-catalogue.js?v=20261125a";
+import { parseOrders } from "./voice-orders.js?v=20261202b";
+import { BY_ID } from "./order-catalogue.js?v=20261202b";
+import { isInformationQuestion, isTreatment } from "./voice-safety.js?v=20261202b";
 
 /* ---------------------------------------------------------------- risk */
 export const HIGH_RISK = new Set(["proc:intubate", "proc:ecmo", "proc:pericard", "proc:evd", "proc:chestdrain", "proc:cardioversion", "proc:pacing", "proc:source", "proc:cath", "proc:trach", "proc:tips", "proc:balloon", "drug:alteplase", "drug:kcl", "drug:anaesthetic", "drug:mtp", "drug:adrenaline", "drug:amiodarone", "shock"]);
@@ -98,13 +99,14 @@ export function sentences(t) {
   return out;
 }
 
+const CORRECTING = new Set("no nope wait sorry actually start give send get do order call add use put run make change set go stop hold increase reduce try switch check show ask let i we not repeat insert begin".split(" "));
 const RE = {
   reverse: /\b(?:go back|going back|revert|roll ?back|undo|take that back|scratch that|ignore that|never ?mind|cancel that|reverse that|previous setting|previous settings|previous dose|previous rate|as before|like before|back to previous)\b/,
   hypo: /\b(?:what if|what happens if|what would happen|what will happen|suppose|supposing|in case we|if we were to|would it help if|would it be useful if|how would (?:he|she|the patient) respond)\b|^if /,
   prohibit: /^(?:please |kindly |and |also |now )*(?:do not|never|avoid|refrain from|hold off|no more|no further)\b|^(?:i said|i told you|i told|as i said)\b.*\b(?:do not|never|avoid)\b/,
   negrec: /\b(?:i do not think|do not think we|should not|must not|no need (?:to|for)|not needed|not required|not indicated|no indication|(?:is|are) contraindicated|not a good idea|would not|better not|i do not (?:want|recommend|advise))\b/,
   question: /^(?:should|shall|can we|could we|would we|may we|might we|do we (?:need|want|have to|give|start|put|do|go|continue|stop|escalate)|does (?:he|she|the|this|it) (?:need|require|want)|is there (?:an? )?(?:indication|need|role|benefit|point|reason|any)|is it (?:time|worth|safe|appropriate|reasonable|necessary|indicated|better|too late)|are we|will (?:it|this)|would (?:it|this)|what about|how about|why not|whether|do you think|do you want|any (?:role|need|indication)|is (?:the patient|he|she) (?:suitable|ready|fit|a candidate|stable enough)|which (?:antibiotic|drug|investigation|test|ventilator mode)|what (?:antibiotic|drug|dose|should we|else should)|who (?:should|will))\b/,
-  polite: /^(?:please |kindly )?(?:can|could|would|will) you\b/,
+  polite: /^(?:please |kindly )?(?:can|could|will) you\b/,
   consider: /\b(?:may|might|could|possibly|perhaps|maybe|probably|likely)\s+(?:need|require|want|have to|be needing|be requiring)\b|\b(?:considering|contemplating|thinking (?:of|about)|wondering (?:if|about|whether)|not sure (?:if|whether)|undecided)\b|^(?:consider|think about|maybe|perhaps|possibly|probably|we could|i could|might)\b/,
   recommend: /^(?:i think|i feel|i believe|i suggest|i recommend|i would|i d|in my opinion|my suggestion|my recommendation|my plan|we should|we ought|we had better|we must|we need to|it would be (?:good|better|wise|reasonable|prudent|sensible|advisable)|it might be (?:better|wise)|would be (?:good|better|wise)|let us (?:consider|think))\b|\bwe should\b|\bi think we\b/,
   prepare: /^(?:please |kindly |and |also )*(?:prepare|prep|get ready|be ready|make ready|keep ready|ready the)\b|\bprepare (?:for|the patient for)\b|\bget ready for\b/,
@@ -138,14 +140,17 @@ const RULEOUT = [
 /* one sentence → its mode and what is left of it to act on */
 export function classify(sentence) {
   const raw = String(sentence || "").trim(); let n = norm(raw).trim(); const qm = /\?\s*$/.test(raw);
-  const m1 = /^(?:no|nope|sorry|actually|wait|hold on|not that|i meant|i mean)\b[ ,]*/.exec(n);
+  let m1 = /^(?:no|nope|sorry|actually|wait|hold on|not that|i meant|i mean)\b[ ,]*/.exec(n);
   let corrected = false;
+  /* "no fluids" is a negation. "no, give albumin" and "no wait, give albumin" are corrections: a comma, or a verb, follows */
+  if (m1 && /^(?:no|nope)\b/.test(n)) { const rest0 = n.slice(m1[0].length).trim(), first = rest0.split(" ")[0], comma = /^\s*(?:no|nope)\s*[,.;]/i.test(raw); if (!comma && !CORRECTING.has(first)) m1 = null; }
   if (m1) { const rest = n.slice(m1[0].length).replace(/^(?:i meant|i mean)\s*/, ""); if (RE.reverse.test(n)) return { mode: "reverse", text: n }; if (rest) { n = rest; corrected = true; } else return { mode: "reverse", text: n }; }
   if (RE.reverse.test(n) && !RE.question.test(n)) return { mode: "reverse", text: n };
   if (RE.hypo.test(n)) return { mode: "hypo", text: n };
   if (RE.prohibit.test(n)) return { mode: "prohibit", text: n };
   if (RE.negrec.test(n)) return { mode: "negative", text: n };
   if (RE.polite.test(n)) return { mode: "direct", text: n, corrected };
+  if (isInformationQuestion(raw.replace(/\?\s*$/, "")) && !RE.question.test(n)) return { mode: "info", text: n };   // "why fluids?", "are you suggesting fluids": a question, never an order
   if (RE.question.test(n) || (qm && !/^(?:what|how|why|when|where|who|which|is|are|was|were|has|have|had|any|does|did)\b/.test(n))) return { mode: "question", text: n };
   for (const [re, what] of REASON) if (re.test(n)) return { mode: "reason", text: n, what };
   if (RE.consider.test(n)) return { mode: "consider", text: n };
@@ -173,10 +178,10 @@ function advise(id, P, H) {
 
 const labelsOf = (s) => { let r; try { r = parseOrders(s); } catch (e) { r = { orders: [], negated: [] }; } return r; };
 const quoteFor = (r) => r.orders.filter((o) => !o.choose).slice(0, 3);
-function actionsFor(orders, P, H) {
+export function actionsFor(orders, P, H) {
   return orders.map((o) => {
     if (o.id === "call") return { label: "Call " + (SPEC_LABEL[o.specialty] || o.specialty), order: "call", specialty: o.specialty };
-    const hi = isHigh(o.id); return { label: (hi ? "Confirm: " : "Do now: ") + o.label, order: o.id, confirm: hi, heard: o.heard };
+    const hi = isHigh(o.id), tr = isTreatment(o.id); return { label: (hi || tr ? "Confirm: " : "Do now: ") + o.label, order: o.id, confirm: hi || tr, heard: o.heard };
   });
 }
 const joinNames = (a) => a.length < 2 ? (a[0] || "") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
@@ -487,7 +492,7 @@ export function meeting(H, n, P, ctx) {
 const SOFT = new Set(["question", "consider", "recommend", "hypo"]);
 const BARE = /^(?:no|nope|sorry|actually|wait|hold on|ok|okay|so|well|yes|hmm|doctor|dr|please|and|also|now|first|then|right|look)$/i;
 function units(sentence) {
-  const pieces = String(sentence).split(/,\s+|\s+(?:but)\s+(?=(?:get|start|give|send|do|check|order|call|put|insert|run|arrange|obtain|perform|examine|repeat)\b)/i).map((x) => x.trim()).filter(Boolean), out = [];
+  const pieces = String(sentence).split(/,\s+|\s+(?:but)\s+(?=(?:get|start|give|send|do|check|order|call|put|insert|run|arrange|obtain|perform|examine|repeat)\b)|\s+(?=and\s+(?:get|start|give|send|do|order|call|put|insert|run|arrange|obtain|perform|examine|repeat|add)\b)/i).map((x) => x.trim()).filter(Boolean), out = [];
   for (let i = 0; i < pieces.length; i += 1) {
     let p = pieces[i];
     while (i + 1 < pieces.length && (BARE.test(norm(p).trim()) || (specStart(norm(p).trim()) && !specStart(norm(p).trim()).rest))) { p += ", " + pieces[i + 1]; i += 1; }
@@ -499,18 +504,19 @@ function units(sentence) {
 
 const DEFQ = /^\s*(?:what does|what do you mean|what is meant|define|meaning of|explain|what is the meaning|full form of|expand|what is the full form)\b/i;
 export function intent(H, raw, ctx) {
-  const P = ctx.P || null, cards = [], orders = [], negated = [], pass = [], held = [];
+  const P = ctx.P || null, cards = [], orders = [], negated = [], pass = [], held = [], look = [];
   for (const s0 of sentences(raw)) for (const s of units(s0)) {
     if (DEFQ.test(s) || (H.lexHit && H.lexHit(s))) { pass.push(s); continue; }   // a word asked about, or a glossary phrase: the lexicon answers it
     const n = norm(s).trim(), m = meeting(H, n, P, ctx);
     if (m) { m.cards.forEach((c) => cards.push(c)); m.orders.forEach((o) => orders.push(o)); continue; }
     const c = classify(s);
+    if (c.mode === "info") { look.push(s); continue; }
     if (c.mode === "direct") { pass.push(c.corrected ? c.text : s); continue; }
     if (c.mode === "question") { const r = labelsOf(s); if (!r.orders.length && !r.negated.length && !/^(?:stop|hold|withhold|discontinue|increase|reduce|decrease|titrate|start|give|switch|change|restart|resume|wean|extubate)\b/.test(n)) { pass.push(s); continue; } }   // an information question with no order in it belongs to the answers
     const h = heldCard(H, c, P, n, s); h.cards.forEach((x) => cards.push(x)); h.negated.forEach((x) => negated.push(x)); held.push({ mode: c.mode, text: s });
     if (c.mode !== "negative" && c.mode !== "prohibit" && c.mode !== "reverse" && c.mode !== "reason" && P) { try { const r = H.readClause(H.repair(s), ctx); if (r && r.cards) r.cards.forEach((x) => { if (!cards.some((y) => y.id === x.id)) cards.push(x); }); } catch (e) { /* the held card stands alone */ } }
   }
-  return { pass: pass.join(" . "), cards, orders, negated, held };
+  return { pass: pass.join(" . "), look: look.join(" . "), cards, orders, negated, held };
 }
 
 /* ======================================================================================
