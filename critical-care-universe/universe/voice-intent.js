@@ -11,9 +11,9 @@
    Only an order reaches the order parser. Everything else is held, said back in plain words, and offered as a button.
    It also runs the meeting: "ask the intensivist", "call all specialists", "summarise the discussion", "assign tasks".
    No network, no model. The opinions of the specialists are worked out from the patient's numbers and are teaching aids, not advice. */
-import { parseOrders } from "./voice-orders.js?v=20261203d";
-import { BY_ID } from "./order-catalogue.js?v=20261203d";
-import { isInformationQuestion, isTreatment } from "./voice-safety.js?v=20261203d";
+import { parseOrders } from "./voice-orders.js?v=20261203e";
+import { BY_ID } from "./order-catalogue.js?v=20261203e";
+import { isInformationQuestion, isTreatment } from "./voice-safety.js?v=20261203e";
 
 /* ---------------------------------------------------------------- risk */
 export const HIGH_RISK = new Set(["proc:intubate", "proc:ecmo", "proc:pericard", "proc:evd", "proc:chestdrain", "proc:cardioversion", "proc:pacing", "proc:source", "proc:cath", "proc:trach", "proc:tips", "proc:balloon", "drug:alteplase", "drug:kcl", "drug:anaesthetic", "drug:mtp", "drug:adrenaline", "drug:amiodarone", "shock"]);
@@ -420,7 +420,7 @@ export function meeting(H, n, P, ctx) {
   const gi = /\b(?:acute liver failure|liver failure|hepatorenal|portal hypertension|hepatic encephalopathy|spontaneous bacterial|paracentesis|gastrointestinal bleed\w*|gi bleed\w*|active (?:gastrointestinal|gi) bleeding|upper gi endoscopy)\b/, su = /\b(?:perforation|acute abdomen|laparotomy|emergency surgery|bowel ischemia|bowel ischaemia|conservatively|image guided drainage|postoperative|post operative|source control possible)\b/;
   if (!has(/^(?:what|how)\b/) && gi.test(n) && !/\b(?:send|order|do|perform|arrange|insert)\b/.test(n)) { respond("gastroenterologist", n); return out; }
   if (!has(/^(?:what|how)\b/) && su.test(n)) { respond("surgeon", n); return out; }
-  if (has(/\bthrombectomy\b/)) { respond("neurologist", n); return out; }
+  if (has(/\bthrombectomy\b/) && !/\b(?:do|perform|arrange|book|proceed|go ahead|start|organi[sz]e|take)\b/.test(n)) { respond("neurologist", n); return out; }
   if (has(/\bright ventricular (?:dysfunction|failure|strain)\b|\brv (?:dysfunction|failure|strain)\b|\brwma\b|regional wall motion/)) { out.cards.push(card("mdt:rv", "Look at the heart", ["A bedside echo shows RV size and function, wall motion and any effusion.", P0.map < 65 ? `MAP ${P0.map}: pressure is low, so the pump matters.` : ""], { tone: "info", actions: [{ label: "Bedside echo", order: "img:echo" }, { label: "ECG", order: "img:ecg" }], spoken: "A bedside echo will show it." })); return out; }
   if (has(/\b(?:calculate|compute|work out|what is)\b.*\b(?:cpp|cerebral perfusion)\b|\bcerebral perfusion pressure\b/)) { out.cards.push(card("mdt:cpp", "Cerebral perfusion pressure", [`CPP = MAP − ICP. MAP is ${P0.map}.`, "ICP is not measured. An EVD or an ICP monitor would give it; a CPP above 60 is the usual aim."], { tone: "info", actions: [{ label: "EVD / decompression", order: "proc:evd", confirm: true }], spoken: "Cerebral perfusion pressure is MAP minus ICP. ICP is not measured." })); return out; }
   if (has(/\burine output per (?:kilogram|kg)\b|\buo per (?:kilogram|kg)\b|\bml per kg per hour\b/)) { const kg = 70, v = P0.uo == null ? null : Math.round(P0.uo / kg * 100) / 100; out.cards.push(card("mdt:uokg", v == null ? "Urine output not measured" : `Urine output ${v} mL/kg/h`, [v == null ? "Put in a urinary catheter and measure it hourly." : `${P0.uo} mL/h for an assumed 70 kg. Below 0.5 mL/kg/h is oliguria.`], { tone: v != null && v < 0.5 ? "warn" : "info", actions: v == null ? [{ label: "Urinary catheter", order: "proc:foley" }] : [], spoken: v == null ? "Not measured." : v + " millilitres per kilogram per hour." })); return out; }
