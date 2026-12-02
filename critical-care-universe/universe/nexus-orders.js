@@ -3,12 +3,12 @@
                      and an arrow that sends them to the room.
      createHud():    the LCD that wakes up when something changes: vitals that go wrong on the left, abnormal results on the right,
                      normal results along the top, each with its own alarm. */
-import { parseOrders, toKind } from "./voice-orders.js?v=20261203c";
-import { understand, teamCards, questionIntent, whoShouldSpeak } from "./voice-brain.js?v=20261203c";
-import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261203c";
-import { isTreatment, confirmPrompt, pickTranscript } from "./voice-safety.js?v=20261203c";
-import { isHigh, hinglish } from "./voice-intent.js?v=20261203c";
-import { BY_ID } from "./order-catalogue.js?v=20261203c";
+import { parseOrders, toKind } from "./voice-orders.js?v=20261203e";
+import { understand, teamCards, questionIntent, whoShouldSpeak } from "./voice-brain.js?v=20261203e";
+import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261203e";
+import { isTreatment, confirmPrompt, pickTranscript } from "./voice-safety.js?v=20261203e";
+import { isHigh, hinglish } from "./voice-intent.js?v=20261203e";
+import { BY_ID } from "./order-catalogue.js?v=20261203e";
 
 const css = `
 #vc{position:fixed;z-index:7;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));width:min(760px,calc(100vw - 20px));display:grid;gap:7px;padding:10px 12px;border-radius:18px;background:linear-gradient(180deg,rgba(7,26,42,.93),rgba(3,14,24,.95));border:1px solid rgba(95,227,255,.38);box-shadow:0 0 28px rgba(95,227,255,.16),0 14px 40px rgba(0,0,0,.5);backdrop-filter:blur(10px);color:#dff6ff;font:13px/1.35 ui-sans-serif,system-ui,sans-serif}

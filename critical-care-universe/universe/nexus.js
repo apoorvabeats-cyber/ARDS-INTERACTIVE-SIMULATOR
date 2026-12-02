@@ -16,7 +16,7 @@ import { CSS3DRenderer, CSS3DObject } from "./vendor/CSS3DRenderer.js?v=20261124
 import { buildChamber, CH } from "./mdt-chamber.js?v=20261124g";
 import { paintAvail, paintPresent, paintDiscuss, paintConsole, paintPlacard, TAB_LABEL, TAB_ORDER, patientNo } from "./mdt-screens.js?v=20261124g";
 import { paintMachine } from "./nexus-machines.js?v=20261126a";
-import { createOrders, createHud } from "./nexus-orders.js?v=20261203c";
+import { createOrders, createHud } from "./nexus-orders.js?v=20261203e";
 import { SECTIONS, buildSection, paintImage, paintEcg, hotspotAt, labsOf, sofaOf } from "./nexus-sections.js?v=20261124g";
 
 const $ = (s) => document.querySelector(s);

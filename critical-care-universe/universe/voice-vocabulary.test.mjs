@@ -139,3 +139,11 @@ test("clinical uncertainty words never turn a question into an order (section 42
 test("conversation control and debate phrases never order anything", () => {
   for (const s of ["Start the MDT discussion.", "Pause the discussion.", "Resume the discussion.", "Repeat the last response.", "Move to the next case.", "End the MDT discussion.", "Let us vote on the management strategy.", "Can we reach a consensus?", "I would not recommend that intervention at this stage.", "Ask the cardiologist.", "Let the nephrologist respond."]) assert.deepEqual(tx(s), [], s);
 });
+
+test("the new treatments are orders when asked for, and only talk when asked about", () => {
+  assert.ok(orders("give pralidoxime").includes("drug:pralidoxime"));
+  assert.ok(orders("start IVIG").includes("drug:ivig"));
+  assert.ok(orders("start plasma exchange").includes("proc:plasmaex"));
+  assert.ok(orders("arrange thrombectomy").includes("proc:thrombectomy"));
+  for (const s of ["is thrombectomy needed", "what about thrombectomy", "Does the patient require therapeutic plasma exchange?", "Should we give IVIG?"]) assert.deepEqual(tx(s), [], s);
+});

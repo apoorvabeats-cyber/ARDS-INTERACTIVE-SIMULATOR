@@ -53,7 +53,7 @@ const DEFAULT_IMG = {
 };
 const DEFAULT_MICRO = {
   cultures: "No growth yet (preliminary).", sputum: "No dominant organism. Routine culture sent.", urineculture: "No growth yet.", viral: "Influenza, RSV and SARS-CoV-2 not detected.", malaria: "No malarial parasites seen.",
-  dengue: "NS1 negative.", ua: "Urine routine: no protein, no sugar, no ketones, no cells.", tox: "No relevant toxins detected.", csf: "Clear, colourless CSF. 2 cells per µL, protein 0.3 g/L, glucose 62 mg/dL.", eeg: "Normal background rhythm. No epileptiform activity.", crossmatch: "Group O positive. Four units cross-matched.",
+  dengue: "NS1 negative.", ascites: "Straw-coloured ascitic fluid. Neutrophils 40 per mm³. No organisms.", ua: "Urine routine: no protein, no sugar, no ketones, no cells.", tox: "No relevant toxins detected.", csf: "Clear, colourless CSF. 2 cells per µL, protein 0.3 g/L, glucose 62 mg/dL.", eeg: "Normal background rhythm. No epileptiform activity.", crossmatch: "Group O positive. Four units cross-matched.",
 };
 const NORMAL_TXT = /^(clear|normal|no acute|not needed|no free|no pneumothorax|no mass|mesenteric vessels are patent|sinus rhythm|no filling|no consolidation|no growth|not detected|influenza, rsv|no malarial|ns1 negative|urine routine: no|no relevant|no dominant|clear, colourless|normal background|group o|no abnormality)/i;
 
@@ -221,7 +221,7 @@ export function Np(sc, actions, ms) {
     // what the order is, and what it does at the bedside
     if (id === "examine") { log.push({ t: T(t), text: `${who_} examined the patient.` }); results.push({ id, label: "Examination", cat: "exam", text: c.exam || "No new findings.", abnormal: true, by: who_, orderedAtMs: t, readyAtMs: t + 8000, items: [] }); return; }
     const row = BY_ID[id];
-    if (row.cat === "lab" || row.cat === "img" || id === "proc:lp" || id === "proc:eeg") {
+    if (row.cat === "lab" || row.cat === "img" || id === "proc:lp" || id === "proc:eeg" || id === "proc:paracentesis") {
       const key = id.split(":")[1]; let text, items = [], abnormal;
       if (PANELS[id]) {
         items = PANELS[id].map((k) => itemOf(k, t)); text = items.map((i) => `${i.label} ${i.text}${i.unit ? " " + i.unit : ""}${i.abn ? (i.dir === "high" ? " (H)" : " (L)") : ""}`).join(". ") + ".";
@@ -231,13 +231,13 @@ export function Np(sc, actions, ms) {
         const raw0 = (c.img || {})[key] != null ? c.img[key] : DEFAULT_IMG[key] || "No abnormality.";
         text = raw0.replace("{hr}", String(Math.round(vNow.hr))); abnormal = !NORMAL_TXT.test(text);
       } else {
-        const mk = id === "proc:lp" ? "csf" : id === "proc:eeg" ? "eeg" : key;
+        const mk = id === "proc:lp" ? "csf" : id === "proc:eeg" ? "eeg" : id === "proc:paracentesis" ? "ascites" : key;
         text = (c.micro || {})[mk] != null ? c.micro[mk] : DEFAULT_MICRO[mk] || "Sent."; abnormal = !NORMAL_TXT.test(text);
         if (id === "lab:crossmatch") abnormal = false;
       }
       const delay = (row.delaySec || 30) * 1000;
       results.push({ id, label: row.label, cat: row.cat === "img" ? "img" : "lab", text, items, abnormal, by: who_, orderedAtMs: t, readyAtMs: t + delay });
-      log.push({ t: T(t), text: `${who_} ${row.cat === "img" ? "asked for" : id === "proc:lp" ? "did" : "sent"} ${lab}.` });
+      log.push({ t: T(t), text: `${who_} ${row.cat === "img" ? "asked for" : id === "proc:lp" || id === "proc:paracentesis" ? "did" : "sent"} ${lab}.` });
       if (id === "lab:cultures" && ord.some((o) => o.id.startsWith("abx:") && o.at < t)) log.push({ t: T(t), text: `${who_} sent blood cultures after the antibiotics had started. The yield is lower.` });
       else if (id === "lab:cultures") log.push({ t: T(t), text: `${who_} sent blood cultures before the antibiotics.` });
       return;

@@ -8,7 +8,7 @@
    What the model is not allowed to say: doses, rates, dilutions. Those come from a validated protocol. The system prompt forbids them
    and cleanDoses() below removes them if one slips through.
    An action the model suggests is a button. It is never done until a doctor taps it. */
-import { BY_ID } from "./order-catalogue.js?v=20261203c";
+import { BY_ID } from "./order-catalogue.js?v=20261203e";
 
 const SPEC_LABEL = { intensivist: "Intensivist", pulmonologist: "Pulmonologist", cardiologist: "Cardiologist", nephrologist: "Nephrologist", neurologist: "Neurologist", infectious: "Infectious disease", gastroenterologist: "Gastroenterologist", surgeon: "Surgeon", pharmacologist: "Clinical pharmacologist" };
 const KEY = "ccu-mdt-url";

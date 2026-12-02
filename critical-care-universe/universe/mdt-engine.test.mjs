@@ -17,8 +17,8 @@ function solve(nd) {
 function ideal(c, start = 15000) { const acts = [A(2000, 'examine')]; let t = start; for (const nd of [...c.needs].sort((a, b) => a.due - b.due)) for (const id of solve(nd)) { acts.push(A(t, id, nd.owner)); t += nd.count ? 17000 : 7000; } return acts; }
 function firstOutcome(sc, acts, to = 1200000) { for (let m = 30000; m <= to; m += 15000) { const r = Np(sc, acts, m); if (r.outcome) return { ...r, at: m }; } return Np(sc, acts, to); }
 
-test('the pool holds 25 cases, each with every field the engine needs', () => {
-  assert.equal(CASES.length, 25); assert.equal(new Set(CASES.map((c) => c.id)).size, 25);
+test('the pool holds 33 cases, each with every field the engine needs', () => {
+  assert.equal(CASES.length, 33); assert.equal(new Set(CASES.map((c) => c.id)).size, 33);
   for (const c of CASES) {
     for (const k of ['hr', 'sbp', 'dbp', 'spo2', 'rr', 'gcs', 'temp']) assert.equal(c.v[k].length, 3, c.id + ' ' + k);
     assert.ok(c.needs.length >= 3 && c.exam && c.story && c.dx, c.id);
@@ -209,4 +209,33 @@ test('the room rules let a one-speciality shift open and start without an intens
   const s = fs.readFileSync(new URL('../assets/app.js', import.meta.url), 'utf8');
   assert.ok(s.includes('if(t.intensivist<1&&bp.filter(s=>t[s.id]>0).length>1)return Hp('), 'create rule');
   assert.ok(s.includes('if(!e.includes(`intensivist`)&&new Set(e).size>1)return Hp('), 'begin rule');
+});
+
+/* the eight emergencies added to the first 25: no case is a repeat of another, and each has its own trap */
+const NEW8 = ['acs', 'adhf', 'stroke', 'gbs', 'aclf', 'dengue', 'op', 'hypona'];
+test('the eight added emergencies are new: not the same disease as any earlier case, and each has investigations, steps, a trap and an ending', () => {
+  const dxs = CASES.map((c) => c.dx.toLowerCase()); assert.equal(new Set(dxs).size, dxs.length, 'two cases share a diagnosis');
+  for (const id of NEW8) {
+    const c = CASE_BY_ID[id]; assert.ok(c, id);
+    assert.ok(Object.keys(c.img).length >= 4 && Object.keys(c.lab).length >= 12, id + ' needs a full set of investigations');
+    assert.ok(c.needs.length >= 5 && Object.keys(c.harm).length >= 4, id + ' needs steps and traps');
+    assert.ok(c.v.gcs[1] <= 11 && c.v.sbp[1] !== c.v.sbp[0], id + ' must be able to deteriorate');
+    assert.ok(END[id] && END[id].win.length > 80, id);
+  }
+  const solo = eligibleCases(['intensivist']).map((c) => c.id);
+  for (const id of NEW8) assert.ok(solo.includes(id), id + ' can be played alone');
+  assert.ok(solo.length >= 20, 'solo pool ' + solo.length);
+});
+test('each new emergency punishes its own wrong order, and an untreated patient gets worse', () => {
+  const T = (id, acts, ms = 60000) => Np(mk(id), acts, ms);
+  const bad = { acs: 'drug:nitrate', adhf: 'drug:betablocker', stroke: 'drug:antihypertensive', gbs: 'drug:succinylcholine', aclf: 'drug:furosemide', dengue: 'drug:heparin', op: 'drug:succinylcholine', hypona: 'drug:dextrose' };
+  for (const id of NEW8) {
+    assert.ok(T(id, [A(1000, bad[id])]).deterioration > T(id, []).deterioration + 0.05, id + ' ' + bad[id]);
+    assert.ok(Np(mk(id), [], 300000).deterioration > T(id, []).deterioration, id + ' untreated worsens with time');
+  }
+});
+test('the new orders exist and the ascitic tap returns a result', () => {
+  for (const id of ['drug:pralidoxime', 'drug:ivig', 'proc:plasmaex', 'proc:thrombectomy']) assert.ok(BY_ID[id], id);
+  const r = Np(mk('aclf'), [A(1000, 'proc:paracentesis')], 60000);
+  assert.match(JSON.stringify(r.results), /neutrophils 1200/);
 });
