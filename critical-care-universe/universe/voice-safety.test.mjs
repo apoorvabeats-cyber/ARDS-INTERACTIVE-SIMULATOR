@@ -78,6 +78,28 @@ test("a rate far outside the usual range is asked about", () => {
   assert.equal(one("norad 0.001 mcg/kg/min", "drug:norepi").incomplete.code, "range");
   assert.equal(one("norad 0.2 mcg/kg/min", "drug:norepi").incomplete, undefined);
 });
+test("vasopressin, nitroglycerin and the other drugs with a usual range are range-checked", () => {
+  const code = (t, id) => (one(t, id).incomplete || {}).code;
+  assert.equal(code("vasopressin 0.03 units per minute", "drug:vaso"), undefined);
+  assert.equal(code("vasopressin 2.4 units per hour", "drug:vaso"), undefined);
+  assert.equal(code("vasopressin 3 units per minute", "drug:vaso"), "range");
+  assert.equal(code("vasopressin 0.3 units per minute", "drug:vaso"), "range");
+  assert.equal(code("vasopressin 0.03 mcg/kg/min", "drug:vaso"), "unit");
+  assert.equal(code("nitroglycerin 20 mcg per minute", "drug:nitrate"), undefined);
+  assert.equal(code("nitroglycerin 2000 mcg per minute", "drug:nitrate"), "range");
+  assert.equal(code("nitroglycerin 20 mg per minute", "drug:nitrate"), "unit");
+  assert.equal(code("insulin 5 units per hour", "drug:insulin"), undefined);
+  assert.equal(code("insulin 50 units per hour", "drug:insulin"), "range");
+  assert.equal(code("furosemide 40 mg", "drug:furosemide"), undefined);
+  assert.equal(code("furosemide 400 mg", "drug:furosemide"), "range");
+  assert.equal(code("adrenaline 1 mg", "drug:adrenaline"), undefined);
+  assert.equal(code("give 1000 mg adrenaline", "drug:adrenaline") && "blocked", "blocked");
+  assert.equal(code("phenylephrine 200 mcg per minute", "drug:phenylephrine"), undefined);
+});
+test("a drug with no range rule is not range-checked, and the range prompt does not ask for a repeat of the same dose", () => {
+  assert.equal(one("meropenem 1 g", "abx:meropenem").incomplete, undefined);
+  assert.doesNotMatch(one("norad 8 mcg/kg/min", "drug:norepi").incomplete.prompt, /again to confirm/);
+});
 test("two different doses for one drug are asked about", () => {
   assert.equal(one("norad 0.1 mcg/kg/min and 0.5 mcg/kg/min", "drug:norepi").incomplete.code, "two");
 });
@@ -231,4 +253,16 @@ test("regression: parseOrders on its own still reads units and per-kg volumes", 
 test("regression: normaliseUnits", () => {
   assert.equal(normaliseUnits("0.1 mcg/kg/min"), "0.1 mcg per kg per min");
   assert.equal(normaliseUnits("2 units/hr"), "2 units per hr");
+});
+
+/* ================================================================ every treatment in the catalogue needs a confirmation */
+import { CATALOGUE as CAT_ALL } from "./order-catalogue.js";
+test("every drug, antibiotic, procedure and resuscitation order in the catalogue is a treatment that needs confirming; only tests and examination do not", () => {
+  const ids = CAT_ALL.map((r) => (Array.isArray(r) ? r[0] : r.id));
+  assert.ok(ids.length > 150);
+  for (const id of ids) {
+    const should = !/^(?:lab:|img:)/.test(id) && id !== "examine";
+    assert.equal(isTreatment(id), should, id);
+  }
+  assert.ok(ids.filter(isTreatment).length >= 150);
 });

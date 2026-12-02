@@ -112,9 +112,33 @@ export function confirmPrompt(orders) {
 /* ---------------------------------------------------------------- doses: nothing is guessed */
 /* a drug that is given as an infusion has to be said with a rate, and a rate has to say what it is per */
 const INFUSION_ONLY = new Set(["drug:norepi", "drug:dopamine", "drug:dobut", "drug:vaso", "drug:nitrate"]);
-/* usual ranges for a weight-based rate in mcg/kg/min. Outside them the doctor is asked, never corrected. */
-const RANGE = { "drug:norepi": [0.01, 3], "drug:dopamine": [1, 30], "drug:dobut": [1, 30], "drug:adrenaline": [0.01, 3] };
-const SHOW_AS = { "drug:norepi": "noradrenaline", "drug:dopamine": "dopamine", "drug:dobut": "dobutamine", "drug:adrenaline": "adrenaline", "drug:vaso": "vasopressin", "drug:nitrate": "nitroglycerin" };
+/* Usual adult ranges, as {unit, perKg, per, lo, hi}. A dose that is said in one of these shapes and lies outside its range is not sent and not corrected:
+   the doctor is told the range and asked to say it again. A dose in a shape with no rule is not range-checked (drugs not listed here have no range check at all). */
+const R = (unit, perKg, per, lo, hi) => ({ unit, perKg, per, lo, hi });
+const RANGES = {
+  "drug:norepi": [R("mcg", true, "min", 0.01, 3), R("mcg", false, "min", 1, 300)],
+  "drug:dopamine": [R("mcg", true, "min", 1, 30)],
+  "drug:dobut": [R("mcg", true, "min", 1, 30)],
+  "drug:adrenaline": [R("mcg", true, "min", 0.01, 3), R("mcg", false, "min", 1, 300), R("mg", false, null, 0.1, 1)],
+  "drug:vaso": [R("units", false, "min", 0.01, 0.1), R("units", false, "hr", 0.6, 6)],
+  "drug:nitrate": [R("mcg", false, "min", 5, 400), R("mg", false, "hr", 0.3, 24)],
+  "drug:phenylephrine": [R("mcg", false, "min", 10, 400), R("mcg", true, "min", 0.1, 3)],
+  "drug:insulin": [R("units", false, "hr", 0.1, 20), R("units", true, "hr", 0.02, 0.5), R("units", false, null, 1, 50)],
+  "drug:dexmedetomidine": [R("mcg", true, "hr", 0.1, 1.5)],
+  "drug:heparin": [R("units", true, "hr", 5, 30), R("units", true, null, 20, 100)],
+  "drug:amiodarone": [R("mg", false, null, 50, 450), R("mg", false, "min", 0.25, 1)],
+  "drug:furosemide": [R("mg", false, null, 10, 250), R("mg", false, "hr", 1, 40)],
+  "drug:mgso4": [R("g", false, null, 0.5, 8)],
+  "drug:adenosine": [R("mg", false, null, 3, 18)],
+  "drug:atropine": [R("mg", false, null, 0.2, 3)],
+  "drug:succinylcholine": [R("mg", true, null, 0.5, 2)],
+  "drug:rocuronium": [R("mg", true, null, 0.3, 1.5)],
+};
+/* drugs where a wrong unit is the danger: any dose shape with no rule is refused, not passed */
+const STRICT = new Set(["drug:norepi", "drug:dopamine", "drug:dobut", "drug:adrenaline", "drug:vaso", "drug:nitrate"]);
+const PER_SAY = { min: "minute", hr: "hour", day: "day" };
+const sayShape = (r) => r.unit + (r.perKg ? "/kg" : "") + (r.per ? "/" + (r.per === "hr" ? "h" : r.per) : "");
+const SHOW_AS = { "drug:norepi": "noradrenaline", "drug:phenylephrine": "phenylephrine", "drug:insulin": "insulin", "drug:dexmedetomidine": "dexmedetomidine", "drug:heparin": "heparin", "drug:amiodarone": "amiodarone", "drug:furosemide": "furosemide", "drug:mgso4": "magnesium sulphate", "drug:adenosine": "adenosine", "drug:atropine": "atropine", "drug:succinylcholine": "succinylcholine", "drug:rocuronium": "rocuronium", "drug:dopamine": "dopamine", "drug:dobut": "dobutamine", "drug:adrenaline": "adrenaline", "drug:vaso": "vasopressin", "drug:nitrate": "nitroglycerin" };
 
 /* dose = { value, unit: "mcg"|"mg"|"g"|"units"|"gamma", perKg, per: "min"|"hr"|"day"|null } */
 export function checkDose(id, dose, bareNumber) {
@@ -125,9 +149,12 @@ export function checkDose(id, dose, bareNumber) {
     return null;
   }
   if (INFUSION_ONLY.has(id) && !dose.per) return { code: "rate", prompt: `${name} ${dose.value} ${dose.unit}: per kg per minute, per minute or per hour? Say the rate in full.` };
-  if (id !== "drug:adrenaline" && INFUSION_ONLY.has(id) && dose.unit === "mg" && dose.per) return { code: "unit", prompt: `${name} is not given in mg ${dose.perKg ? "per kg " : ""}per ${dose.per}. Check the unit and say it again.` };
-  const r = RANGE[id];
-  if (r && dose.unit === "mcg" && dose.perKg && dose.per === "min" && (dose.value < r[0] || dose.value > r[1])) return { code: "range", prompt: `${dose.value} mcg/kg/min is outside the usual range for ${name} (${r[0]} to ${r[1]}). Say the dose again to confirm it.` };
+  const rules = RANGES[id];
+  if (rules) {
+    const hit = rules.find((r) => r.unit === dose.unit && !!r.perKg === !!dose.perKg && (r.per || null) === (dose.per || null));
+    if (hit) { if (dose.value < hit.lo || dose.value > hit.hi) return { code: "range", prompt: `${dose.value} ${sayShape(hit)} is outside the usual range for ${name} (${hit.lo} to ${hit.hi} ${sayShape(hit)}). Say a dose within that range.` }; }
+    else if (STRICT.has(id)) return { code: "unit", prompt: `${name} is not given in ${dose.value} ${dose.unit}${dose.perKg ? "/kg" : ""}${dose.per ? "/" + dose.per : ""}. Usual: ${rules.map(sayShape).join(" or ")}. Say it again with one of these.` };
+  }
   if (!(dose.value > 0)) return { code: "value", prompt: `The dose of ${name} was not clear. Say it again.` };
   return null;
 }
