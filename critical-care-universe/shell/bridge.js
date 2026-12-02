@@ -5,8 +5,9 @@
    Every one of these checks, in order: strict origin and the sender's frame. Any failure ends silently and changes nothing. */
 
 const TARGETS = { "universe-home": "home", "universe-team": "teams", "universe-hub": "hub" };
-/* The building's hub gate opens the door lobby itself (when the shell can open destinations); only the tab bar's Hub shows the tile screen. */
-const OPENS = { "universe-hub": "hub.doors" };
+/* The building's two gates open their own rooms (when the shell can open destinations): the Hub gate the door lobby, the Teams gate the Team room.
+   Only the tab bar's Hub and Teams show their tile screens. */
+const OPENS = { "universe-hub": "hub.doors", "universe-team": "teams.room" };
 /* Phase 8: the close buttons of two modules (Pathodynamics, Memory Lab) already tell their parent to close them; in the shell that now returns to where the module was opened from. */
 const CLOSES = new Set(["ccpatho-close", "ccmem-close"]);
 

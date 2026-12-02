@@ -16,6 +16,8 @@ export const initialState = () => ({ tab: "home", view: "landing", group: null, 
 export function restoredState(saved) {
   const s = saved && saved.ccuShell;
   if (!s || !TAB_BY_ID[s.tab]) return null;
+  /* The door lobby is the one page that is reopened: it is the room the visitor was in when the phone ran out of memory (the auditorium loads behind it), and landing on the Hub's tile screen instead made the walk to the auditorium look skipped. */
+  if (s.view === "page" && s.item === "hub.doors") return { tab: "hub", view: "page", group: null, item: "hub.doors" };
   return { tab: s.tab, view: "landing", group: s.group && findGroup(s.group) ? s.group : null, item: null };
 }
 
