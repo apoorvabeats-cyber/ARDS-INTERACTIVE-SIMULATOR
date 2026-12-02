@@ -85,11 +85,12 @@ export function pickCase(seed, specs, recent) {
 /* every seated doctor gets a share of the work; steps that belong to an absent specialist fall to the doctors who are here */
 function assignNeeds(c, specs) {
   const here = [...new Set((specs || ["intensivist"]).filter(Boolean))], owners = {}; here.forEach((s) => (owners[s] = []));
-  if (!owners.intensivist) owners.intensivist = [];
+  /* a team made of one speciality (say nephrologists only) has no intensivist: the steps the intensivist would own are shared among the doctors who are here */
+  if (!owners.intensivist && !here.length) owners.intensivist = [];
   const rest = here.filter((s) => s !== "intensivist");
-  c.needs.forEach((nd, i) => { const o = owners[nd.owner] ? nd.owner : rest.length ? rest[i % rest.length] : "intensivist"; owners[o].push(nd.id); });
+  c.needs.forEach((nd, i) => { const o = owners[nd.owner] ? nd.owner : rest.length ? rest[i % rest.length] : "intensivist"; (owners[o] || (owners[o] = [])).push(nd.id); });
   /* a doctor whose specialty owns no step shares one with the intensivist: the team always has something for everyone to work on */
-  rest.filter((s) => !owners[s].length).forEach((s, i) => { const pool = owners.intensivist.length ? owners.intensivist : c.needs.map((x) => x.id); owners[s].push(pool[i % pool.length]); });
+  rest.filter((s) => !owners[s].length).forEach((s, i) => { const pool = (owners.intensivist || []).length ? owners.intensivist : c.needs.map((x) => x.id); owners[s].push(pool[i % pool.length]); });
   return owners;
 }
 

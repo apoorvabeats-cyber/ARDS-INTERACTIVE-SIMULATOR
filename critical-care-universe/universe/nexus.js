@@ -23,6 +23,7 @@ const $ = (s) => document.querySelector(s);
 const Q = new URLSearchParams(location.search), DEMO = Q.has("demo");
 const myId = Q.get("id") || ("u" + Math.random().toString(36).slice(2, 8));
 let myName = (Q.get("name") || "Doctor").slice(0, 40), mySpec = Q.get("spec") || "intensivist";
+try { const an = parent !== window && parent.ccuAuth && parent.ccuAuth.name; if (an && myName === "Doctor") myName = String(an).slice(0, 40); } catch (e) { /* the account name is only a convenience */ }
 const myLook = loadLook();
 let myAv = ""; try { myAv = localStorage.getItem("ccu.doctorAvatar") || ""; } catch (e) { /* ignore */ }
 if (!AVATARS[myAv]) myAv = AVATAR_KEYS[hashN0(myId) % AVATAR_KEYS.length];       /* until a doctor chooses one, each gets a different avatar */
@@ -385,7 +386,7 @@ function card(html, ms) { const c = $("#card"); c.innerHTML = html; c.hidden = f
 function tapAt(cx, cy) {
   setRay(cx, cy);
   const sp = ray.intersectObjects(chamber.stations.map((s) => s.screen.plane), false)[0];
-  if (sp) { const j = sp.object.userData.station, it = chamber.stations[j].item; if (j === myIdx) enterScreen(); else { const r = remoteOfUid(it.uid); card(`<b>${esc(it.label)}</b><span>${it.state === "open" ? "An open seat." : esc(it.name) + (r && r.tab ? " is on the " + esc(TAB_LABEL[r.tab] || "case") + " tab." : " is at this station.")}</span>`); } return; }
+  if (sp) { const j = sp.object.userData.station, it = chamber.stations[j].item, lobby = mdt.room && mdt.room.status === "lobby"; if (lobby && it.state === "open" && it.spec) { post("hall-seat", { specialty: it.spec }); card(`<b>${esc(it.label)}</b><span>Taking this seat.</span>`, 3000); } else if (lobby && it.you) card(`<b>${esc(it.label)}</b><span>This is your seat.</span>`, 3000); else if (j === myIdx) enterScreen(); else { const r = remoteOfUid(it.uid); card(`<b>${esc(it.label)}</b><span>${it.state === "open" ? "An open seat." : esc(it.name) + (r && r.tab ? " is on the " + esc(TAB_LABEL[r.tab] || "case") + " tab." : " is at this station.")}</span>`); } return; }
   const gh = ray.intersectObject(gate.hit, false)[0];
   if (gh) { gate.until = performance.now() + 9000; if (gate.target < 1) { gate.target = 1; if (sfx.door) sfx.door(true, { x: 0, z: RH }, 1.1); } return; }
   const hh = ray.intersectObjects(Object.values(hero).map((h) => h.mesh), false)[0];
@@ -410,32 +411,61 @@ $("#bed").onclick = () => { if (scr.on) exitScreen(); focus = null; retreat = fa
 let goal = null;
 
 /* ================================================================ the shift desk: open, join, choose a seat, begin */
-let desk = { name: "", slots: { intensivist: 1 }, code: "" }, deskKey = "";
+let desk = { name: "", mode: "", one: "intensivist", n: 1, slots: { intensivist: 1 }, code: "" }, deskKey = "";
+const AUTO_MS = 10000, seatTotal = (slots) => SPECS.reduce((a, k) => a + ((slots && slots[k]) || 0), 0);
+const deskSlots = () => (desk.mode === "single" ? { [desk.one]: desk.n } : desk.slots);
+const kinds = (slots) => SPECS.filter((k) => ((slots && slots[k]) || 0) > 0);
 /* the doctor chooses one of the five avatars here, with the specialty; the others see this avatar sitting or standing */
 const avPicker = () => `<h2 style="margin:8px 0 0">Your avatar</h2><div class="avs">${AVATAR_KEYS.map((k) => `<button type="button" class="av" data-av="${k}" data-on="${k === myAv ? 1 : 0}" aria-label="${esc(AVATARS[k].label)}"><img src="${avatarThumb(k)}" alt="" width="60" height="75"><small>${esc(AVATARS[k].label)}</small></button>`).join("")}</div>`;
 const wireAv = (el) => el.querySelectorAll("button[data-av]").forEach((b) => { b.onclick = () => { pickAvatar(b.dataset.av); deskKey = ""; renderDesk(); }; });
+/* When every seat is taken the case opens by itself. A bar fills from 0 to 100% (no clock shown); at 100% the doctor who opened the shift starts it. If a seat is left again the bar stops. */
+const auto = { t0: 0, id: 0, sent: false };
+function stopAuto() { if (auto.id) clearInterval(auto.id); auto.id = 0; auto.t0 = 0; auto.sent = false; }
+function autoTick() {
+  const pct = Math.max(0, Math.min(100, Math.floor((performance.now() - auto.t0) / AUTO_MS * 100))), b = $("#abar"), t = $("#apc"), bar = b && b.parentNode;
+  if (b) b.style.width = pct + "%"; if (t) t.textContent = pct + "%"; if (bar) bar.setAttribute("aria-valuenow", String(pct));
+  if (pct >= 100 && !auto.sent) { auto.sent = true; const r = mdt.room; if (r && r.host && r.status === "lobby") post("hall-begin"); }
+}
+function syncAuto(full) { if (!full) { stopAuto(); return; } if (!auto.id) { auto.t0 = performance.now(); auto.sent = false; auto.id = setInterval(autoTick, 80); } autoTick(); }
 function renderDesk() {
   const el = $("#desk"), room = mdt.room, err = mdt.err ? `<p class="err">${esc(mdt.err)}</p>` : "";
-  let key = JSON.stringify([!!room, room && room.status, room && room.members, room && room.slots, room && P && P.outcome, desk.slots, mdt.busy, mdt.err, room && room.you]);
+  let key = JSON.stringify([!!room, room && room.status, room && room.members, room && room.slots, room && P && P.outcome, desk.slots, desk.mode, desk.one, desk.n, mdt.busy, mdt.err, room && room.you]);
   if (key === deskKey) return; deskKey = key;
   if (!room) {
-    el.hidden = false; const tot = Object.values(desk.slots).reduce((a, b) => a + b, 0);
-    el.innerHTML = `<h2>Multidisciplinary team</h2><h1>Open a shift</h1><p>Up to five doctors share one patient. Set the seats, then open the shift. Others join with the code.</p><input id="dn" maxlength="48" value="${esc(desk.name || myName)}" placeholder="Your name">${avPicker()}<h2 style="margin:6px 0 0">Seats in the team</h2><div class="seats">${SPECS.map((s) => `<div class="g seat" style="border-radius:10px"><span>${esc(SPEC[s][0])}</span><span class="step"><button data-s="${s}" data-a="-1" type="button">−</button><b>${desk.slots[s] || 0}</b><button data-s="${s}" data-a="1" type="button">+</button></span></div>`).join("")}</div><button class="go" id="mk" type="button" ${mdt.busy || tot < 1 ? "disabled" : ""}>Create the shift</button><input id="jc" maxlength="6" placeholder="Or join with a code" value="${esc(desk.code)}"><button class="go" id="jn" type="button" ${mdt.busy ? "disabled" : ""}>Join</button><a class="go" id="av" href="avatar-creator.html" style="display:block;text-align:center;text-decoration:none;margin-top:8px">${myLook ? "Edit my doctor" : "Create my doctor"}</a>${err}`;
-    wireAv(el);
-    $("#dn").oninput = (e) => { desk.name = e.target.value; }; $("#jc").oninput = (e) => { desk.code = e.target.value.toUpperCase(); e.target.value = desk.code; };
-    el.querySelectorAll("button[data-s]").forEach((b) => { b.onclick = () => { const s = b.dataset.s, n = clamp((desk.slots[s] || 0) + +b.dataset.a, 0, 5); if (Object.values(desk.slots).reduce((a, c) => a + c, 0) - (desk.slots[s] || 0) + n > 5) return; desk.slots[s] = n; deskKey = ""; renderDesk(); }; });
-    $("#mk").onclick = () => { myName = (desk.name || myName).slice(0, 40); post("hall-create", { name: myName, slots: desk.slots }); };
-    $("#jn").onclick = () => { if (desk.code.trim().length >= 4) post("hall-join", { code: desk.code.trim() }); };
+    stopAuto(); el.hidden = false; const tot = seatTotal(deskSlots()), n2 = kinds(desk.slots).length;
+    const nameRow = `<input id="dn" maxlength="48" value="${esc(desk.name || myName)}" placeholder="Your name">`;
+    const joinRow = `<input id="jc" maxlength="6" placeholder="Or join with a code" value="${esc(desk.code)}"><button class="go" id="jn" type="button" ${mdt.busy ? "disabled" : ""}>Join</button>`;
+    if (!desk.mode) {
+      el.innerHTML = `<h2>Multidisciplinary team</h2><h1>Team up</h1>${nameRow}${avPicker()}<h2 style="margin:6px 0 0">How will you play?</h2><div class="modes"><button class="mode" type="button" data-mode="single"><b>Single speciality</b><small>One speciality. One to five doctors.</small></button><button class="mode" type="button" data-mode="mdt"><b>MDT</b><small>Different specialities in one team.</small></button></div>${joinRow}<a class="go" id="av" href="avatar-creator.html" style="display:block;text-align:center;text-decoration:none;margin-top:8px">${myLook ? "Edit my doctor" : "Create my doctor"}</a>${err}`;
+      wireAv(el); el.querySelectorAll("button[data-mode]").forEach((b) => { b.onclick = () => { desk.mode = b.dataset.mode; if (desk.mode === "mdt" && !desk.slots.intensivist) desk.slots.intensivist = 1; deskKey = ""; renderDesk(); }; });
+    } else if (desk.mode === "single") {
+      el.innerHTML = `<h2>Single speciality</h2><h1>Choose the speciality</h1><p>Every doctor in this shift takes this speciality. The case is one this speciality leads.</p><div class="seats">${SPECS.map((k) => `<button class="seat" type="button" data-one="${k}" data-on="${desk.one === k ? 1 : 0}"><span>${esc(SPEC[k][0])}</span></button>`).join("")}</div><div class="g seat nrow"><span>Doctors in the shift</span><span class="step"><button data-n="-1" type="button">−</button><b>${desk.n}</b><button data-n="1" type="button">+</button></span></div><button class="go" id="mk" type="button" ${mdt.busy ? "disabled" : ""}>Create the shift</button><button class="go ghost" id="bk" type="button">Back</button>${err}`;
+      el.querySelectorAll("button[data-one]").forEach((b) => { b.onclick = () => { desk.one = b.dataset.one; deskKey = ""; renderDesk(); }; });
+      el.querySelectorAll("button[data-n]").forEach((b) => { b.onclick = () => { desk.n = clamp(desk.n + +b.dataset.n, 1, 5); deskKey = ""; renderDesk(); }; });
+    } else {
+      const ok = n2 >= 2 && desk.slots.intensivist >= 1;
+      el.innerHTML = `<h2>MDT</h2><h1>Choose the specialities</h1><p>Tap a speciality to add it to the team, then set its seats. Up to five doctors. The intensivist leads.</p><div class="seats">${SPECS.map((k) => { const c = desk.slots[k] || 0; return `<div class="g seat" style="border-radius:10px" data-on="${c ? 1 : 0}"><button type="button" class="tg" data-t="${k}" ${k === "intensivist" ? "disabled" : ""}>${esc(SPEC[k][0])}</button>${c ? `<span class="step"><button data-s="${k}" data-a="-1" type="button" ${k === "intensivist" && c <= 1 ? "disabled" : ""}>−</button><b>${c}</b><button data-s="${k}" data-a="1" type="button">+</button></span>` : ""}</div>`; }).join("")}</div><p class="nt">${tot} of 5 seats${n2 < 2 ? " · add at least one more speciality" : ""}</p><button class="go" id="mk" type="button" ${mdt.busy || !ok ? "disabled" : ""}>Create the shift</button><button class="go ghost" id="bk" type="button">Back</button>${err}`;
+      el.querySelectorAll("button[data-t]").forEach((b) => { b.onclick = () => { const k = b.dataset.t; if (desk.slots[k]) delete desk.slots[k]; else if (seatTotal(desk.slots) < 5) desk.slots[k] = 1; deskKey = ""; renderDesk(); }; });
+      el.querySelectorAll("button[data-s]").forEach((b) => { b.onclick = () => { const k = b.dataset.s, c = clamp((desk.slots[k] || 0) + +b.dataset.a, k === "intensivist" ? 1 : 0, 5); if (seatTotal(desk.slots) - (desk.slots[k] || 0) + c > 5) return; if (c) desk.slots[k] = c; else delete desk.slots[k]; deskKey = ""; renderDesk(); }; });
+    }
+    const dn = $("#dn"); if (dn) dn.oninput = (e) => { desk.name = e.target.value; myName = (desk.name || "Doctor").slice(0, 40); };
+    const jc = $("#jc"); if (jc) jc.oninput = (e) => { desk.code = e.target.value.toUpperCase(); e.target.value = desk.code; };
+    const mk = $("#mk"); if (mk) mk.onclick = () => { myName = (desk.name || myName).slice(0, 40); post("hall-create", { name: myName, slots: deskSlots() }); };
+    const bk = $("#bk"); if (bk) bk.onclick = () => { desk.mode = ""; deskKey = ""; renderDesk(); };
+    const jn = $("#jn"); if (jn) jn.onclick = () => { if (desk.code.trim().length >= 4) post("hall-join", { code: desk.code.trim() }); };
     return;
   }
   if (room.status === "lobby") {
-    el.hidden = false; const taken = (id) => room.members.filter((m) => m.specialty === id).length;
-    el.innerHTML = `<h2>Waiting room</h2><div class="code">${esc(room.code)}</div><p>Share this code. The case is built from the seats that are taken.</p>${avPicker()}<h2 style="margin:6px 0 0">Your seat</h2><div class="seats">${SPECS.filter((s) => (room.slots[s] || 0) > 0).map((s) => { const open = room.slots[s] - taken(s), mine = room.you && room.you.specialty === s; return `<button class="seat" data-seat="${s}" data-on="${mine ? 1 : 0}" ${!mine && open <= 0 || mdt.busy ? "disabled" : ""} type="button"><span>${esc(SPEC[s][0])}</span><small>${mine ? "Your seat" : open > 0 ? open + " open" : "Full"}</small></button>`; }).join("")}</div><ul>${room.members.map((m) => `<li><b>${esc(m.name)}</b><span>${m.specialty ? esc(SPEC[m.specialty] ? SPEC[m.specialty][0] : m.specialty) : "No seat yet"}</span></li>`).join("")}</ul>${room.host ? `<button class="go" id="bg" type="button" ${mdt.busy ? "disabled" : ""}>Begin the shift</button>` : "<p>Wait for the doctor who opened the shift.</p>"}${err}`;
+    el.hidden = false; const taken = (id) => room.members.filter((m) => m.specialty === id).length, ks = kinds(room.slots), tot = seatTotal(room.slots), seated = room.members.filter((m) => m.specialty).length;
+    const full = tot > 0 && seated >= tot && room.members.length === seated, kind = ks.length === 1 ? "Single speciality · " + SPEC[ks[0]][0] : "MDT · " + ks.length + " specialities";
+    el.innerHTML = `<h2>Waiting room</h2><p class="kind">${esc(kind)}</p><div class="code">${esc(room.code)}</div><p>Share this code. ${tot - seated > 0 ? (tot - seated) + " of " + tot + " seats still to take." : "Every seat is taken."}</p><h2 style="margin:6px 0 0">Choose your seat</h2><p class="nt">Tap a seat here, or tap an open seat in the hall.</p><div class="seats">${ks.map((s) => { const open = room.slots[s] - taken(s), mine = room.you && room.you.specialty === s; return `<button class="seat" data-seat="${s}" data-on="${mine ? 1 : 0}" ${!mine && open <= 0 || mdt.busy ? "disabled" : ""} type="button"><span>${esc(SPEC[s][0])}</span><small>${mine ? "Your seat" : open > 0 ? open + " open" : "Full"}</small></button>`; }).join("")}</div><ul>${room.members.map((m) => `<li><b>${esc(m.name)}</b><span>${m.specialty ? esc(SPEC[m.specialty] ? SPEC[m.specialty][0] : m.specialty) : "No seat yet"}</span></li>`).join("")}</ul><div class="auto" id="auto" ${full ? "" : "hidden"}><b>${room.host ? "All seats are taken. Opening the patient." : "All seats are taken. The patient is opening."}</b><div class="bar" role="progressbar" aria-label="Opening the case" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="abar"></i></div><span id="apc">0%</span></div>${room.host && !full ? `<button class="go ghost" id="bg" type="button" ${mdt.busy || !seated ? "disabled" : ""}>Begin with ${seated} ${seated === 1 ? "doctor" : "doctors"}</button>` : ""}${full ? "" : room.host ? "" : "<p>Wait for the doctor who opened the shift.</p>"}${avPicker()}${err}`;
     wireAv(el);
     el.querySelectorAll("button[data-seat]").forEach((b) => { b.onclick = () => post("hall-seat", { specialty: b.dataset.seat }); });
     const bg = $("#bg"); if (bg) bg.onclick = () => post("hall-begin");
+    syncAuto(full);
     return;
   }
+  stopAuto();
   if (P && P.outcome) {
     const won = P.outcome === "held", lost = P.outcome === "died", nd = (P.needs || []), nDone = nd.filter((x) => x.doneAtMs != null).length, sc = P.score || {};
     const title = won ? "The patient survives" : lost ? "The patient has died" : "The shift is over";
