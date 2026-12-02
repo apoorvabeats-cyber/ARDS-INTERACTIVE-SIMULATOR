@@ -9,7 +9,6 @@ import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261202b";
 import { isTreatment, confirmPrompt, pickTranscript } from "./voice-safety.js?v=20261202b";
 import { isHigh, hinglish } from "./voice-intent.js?v=20261202b";
 import { BY_ID } from "./order-catalogue.js?v=20261202b";
-import { canRecord, createRecorder, createTranscriber, messageFor, RETRYABLE, FALL_BACK, newId, readStoredToken, transcribeEndpoint } from "./voice-record.js?v=20261202c";
 
 const css = `
 #vc{position:fixed;z-index:7;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));width:min(760px,calc(100vw - 20px));display:grid;gap:7px;padding:10px 12px;border-radius:18px;background:linear-gradient(180deg,rgba(7,26,42,.93),rgba(3,14,24,.95));border:1px solid rgba(95,227,255,.38);box-shadow:0 0 28px rgba(95,227,255,.16),0 14px 40px rgba(0,0,0,.5);backdrop-filter:blur(10px);color:#dff6ff;font:13px/1.35 ui-sans-serif,system-ui,sans-serif}
@@ -110,7 +109,7 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
   document.body.appendChild(root);
   const $ = (s) => root.querySelector(s), mic = $("#mic"), stopB = $("#vstop"), text = $("#vtext"), ans = $("#vans"), spk = $("#vspk"), chips = $("#vchips"), meta = $("#vmeta"), sendB = $("#vsend");
   const SR = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
-  let recMode = false, recLive = false, recBusy = false, startP = null, pending = null, recorder = null, committing = false, confirmSig = "", rec = null, wantOn = false, listening = false, locked = false, pressAt = 0, finalText = "", parsed = understand("", null), speak = true, removed = new Set(), choice = {}, volume = {}, extra = [], busyMsg = "", lastChips = "", lastMeta = "", selHeld = 0;
+  let committing = false, confirmSig = "", rec = null, wantOn = false, listening = false, locked = false, pressAt = 0, finalText = "", parsed = understand("", null), speak = true, removed = new Set(), choice = {}, volume = {}, extra = [], busyMsg = "", lastChips = "", lastMeta = "", selHeld = 0;
   const VOLS = [250, 500, 1000, 2000], vtext = (v) => (v >= 1000 ? v / 1000 + " L" : v + " mL"), needsVolume = (o) => o.id === "drug:fluids" && !(o.qty && (o.qty.ml != null || o.qty.rateMl != null)) && !volume[o.id];
 
   /* ---- what was heard, and what it means */
@@ -130,12 +129,11 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
     if (parsed.corrections && parsed.corrections.length) bits.push(`Heard a correction: ${esc(parsed.corrections.map((c) => c.from + " → " + c.to).join(", "))}. Your words are unchanged.`);
     if (parsed.unresolved && parsed.unresolved.length) bits.push(esc(parsed.unresolved.join(" ")));
     if (parsed.negated.length) bits.push(`Left out as you said no: ${esc(parsed.negated.join(", "))}`);
-    if (!SR && !useRec) bits.push("This browser has no speech recognition. Type the order and press ➤.");
-    if (pending && !recBusy) bits.push(`<button type="button" class="opt" data-retry="1">Retry</button>${SR ? ` <button type="button" class="opt" data-dict="1">Use browser dictation</button>` : ""}`);
+    if (!SR) bits.push("This browser has no speech recognition. Type the order and press ➤.");
     if (busyMsg) bits.push(esc(busyMsg));
     /* the case pushes a new state about once a second and calls refresh: rewrite the chips only when they changed, and never while a drop-down is open, or the open list is torn down at once */
     if (!(selHeld && Date.now() - selHeld < 30000)) { if (chHtml !== lastChips) { chips.innerHTML = chHtml; lastChips = chHtml; } const mHtml = bits.join(" · "); if (mHtml !== lastMeta) { meta.innerHTML = mHtml; lastMeta = mHtml; } }
-    sendB.disabled = !text.value.trim() || recBusy;
+    sendB.disabled = !text.value.trim();
     return orders;
   }
   const getCtx = () => { try { const c = ctx ? ctx() : null; return c ? Object.assign({}, c, { commit: committing }) : null; } catch (e) { return null; } };
@@ -155,47 +153,6 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
   chips.addEventListener("focusout", (e) => { if (selHeld && e.target.closest && e.target.closest("select")) { selHeld = 0; setTimeout(refresh, 0); } });
   chips.addEventListener("change", (e) => { selHeld = 0; const s = e.target.closest("select"); if (s && s.dataset.vol) { volume[s.dataset.vol] = +s.value || 0; refresh(); } else if (s) { choice["abx:any"] = s.value; refresh(); } });
 
-  /* ---- recording (Phase 3). The browser records, our Supabase function turns the recording into text, and the text lands in the box below as a proposal.
-     Nothing is sent from here: the words go through the same checks as typed or dictated words, and the doctor still presses ➤ and confirms every treatment. */
-  const cfg = (() => { try { return window.parent.CCU_AUTH_CONFIG || window.CCU_AUTH_CONFIG || null; } catch (e) { return window.CCU_AUTH_CONFIG || null; } })();
-  const tEndpoint = transcribeEndpoint(cfg);
-  let useRec = !!tEndpoint && canRecord(window);
-  const transcriber = useRec ? createTranscriber({ endpoint: tEndpoint, anonKey: cfg.supabaseAnonKey, getToken: async () => readStoredToken(window.localStorage), fetchFn: (u, o) => fetch(u, o) }) : null;
-  const fail = (code) => { busyMsg = messageFor(code); if (FALL_BACK.has(code)) { useRec = false; pending = null; } refresh(); };
-  function startRec() {
-    if (recBusy) { busyMsg = "Still transcribing the last recording. Wait for it, then speak again."; refresh(); return; }
-    pending = null; busyMsg = ""; recorder = recorder || createRecorder(window, { onLimit: () => { locked = false; stop(); } });
-    setUi(true); refresh();
-    startP = recorder.start().then((r) => {
-      if (!r.ok) { setUi(false); locked = false; pressAt = 0; recLive = false; startP = null; fail(r.code); return false; }
-      recLive = true; sfx && sfx.beep && sfx.beep({ f: 740, vol: 0.12 }); return true;
-    });
-  }
-  async function stopRec() {
-    const ok = await startP; startP = null; if (!ok || !recLive) return;
-    recLive = false; setUi(false);
-    const r = await recorder.stop();
-    if (!r.ok) { fail(r.code); return; }
-    pending = { blob: r.blob, mime: r.mime, id: newId() };
-    submitPending();
-  }
-  async function submitPending() {
-    if (!pending || recBusy) return;
-    recBusy = true; busyMsg = "Transcribing…"; refresh();
-    const p = pending; let r;
-    try { r = await transcriber.send(p.blob, p.mime, p.id); } catch (e) { r = { ok: false, code: "unknown" }; } finally { recBusy = false; }
-    if (pending !== p) return;                                   // the doctor switched to dictation or discarded it meanwhile
-    if (r.ok) {
-      pending = null; const cur = text.value.trim(); text.value = (cur ? cur + " " : "") + r.text; finalText = text.value + " ";
-      busyMsg = "Transcribed. Check the words, then press ➤ to send. Nothing has been sent."; removed = new Set(); refresh();
-    } else { if (!RETRYABLE.has(r.code)) pending = null; fail(r.code); }
-  }
-  meta.addEventListener("click", (e) => {
-    if (e.target.closest("[data-retry]")) { submitPending(); return; }
-    if (e.target.closest("[data-dict]")) { pending = null; useRec = false; busyMsg = ""; refresh(); start(); }
-  });
-  document.addEventListener("visibilitychange", () => { if (document.hidden && recMode && (recLive || startP)) { try { recorder && recorder.cancel(); } catch (e) {} recLive = false; startP = null; setUi(false); busyMsg = "Recording stopped because the screen was left."; refresh(); } });
-
   /* ---- listening */
   const setUi = (on) => { listening = on; mic.dataset.on = on ? "1" : "0"; stopB.hidden = !on; text.classList.toggle("live", on); };
   /* the engine's own best reading is kept as it was heard. The other readings are kept aside and never swapped in, whatever they would parse into. */
@@ -204,8 +161,6 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
   function start() {
     sfx && sfx.unlock && sfx.unlock();
     if (listening) return;
-    if (useRec) { recMode = true; startRec(); return; }
-    recMode = false;
     if (!SR) { busyMsg = ""; refresh(); text.focus(); return; }
     finalText = text.value ? text.value.trim() + " " : "";
     try { rec = new SR(); } catch (e) { return; }
@@ -215,7 +170,7 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
     rec.onend = () => { if (wantOn) { try { rec.start(); } catch (e) { wantOn = false; setUi(false); } } else { setUi(false); refresh(); } };
     wantOn = true; busyMsg = ""; try { rec.start(); setUi(true); sfx && sfx.beep && sfx.beep({ f: 740, vol: 0.12 }); } catch (e) { wantOn = false; setUi(false); }
   }
-  function stop() { if (recMode && (recLive || startP)) { wantOn = false; locked = false; stopRec(); return; } const was = listening; wantOn = false; locked = false; try { rec && rec.stop(); } catch (e) {} setUi(false); const o = refresh(); if (was && !o.length && parsed.answers.length && !root.dataset.busyAns) setTimeout(() => { if (!listening && text.value.trim() && !current().length && understand(text.value, getCtx()).answers.length) send(); }, 250); }
+  function stop() { const was = listening; wantOn = false; locked = false; try { rec && rec.stop(); } catch (e) {} setUi(false); const o = refresh(); if (was && !o.length && parsed.answers.length && !root.dataset.busyAns) setTimeout(() => { if (!listening && text.value.trim() && !current().length && understand(text.value, getCtx()).answers.length) send(); }, 250); }
   mic.addEventListener("contextmenu", (e) => e.preventDefault());
   mic.addEventListener("pointerdown", (e) => { e.preventDefault(); try { mic.setPointerCapture(e.pointerId); } catch (x) {} if (listening && locked) { stop(); pressAt = 0; return; } pressAt = Date.now(); start(); });
   const release = () => { if (!pressAt) return; const held = Date.now() - pressAt; pressAt = 0; if (!listening) return; if (held > 450) stop(); else locked = true; };
@@ -275,8 +230,6 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
 
   /* ---- sending */
   function send() {
-    if (recBusy) { busyMsg = "Wait for the transcription to finish, then check the words and press ➤."; refresh(); return; }
-    if (recMode && (recLive || startP)) { stop(); busyMsg = "Recording stopped. Wait for the words, check them, then press ➤."; refresh(); return; }
     if (!text.value.trim()) return;
     committing = true; let orders, b; try { orders = refresh(); b = parsed; } finally { committing = false; }
     const busy = root.dataset.busy === "1";
