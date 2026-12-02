@@ -47,6 +47,7 @@ function readQuantity(num, unit, mega, perKg, rate) {
   else if (/^(gamma|gammas)$/.test(u)) { kind = "mass"; }
   else if (/^(g|gm|gms|gram|grams)$/.test(u)) { kind = "mass"; mg = v * 1000; }
   else if (/^(units?|iu)$/.test(u)) { kind = "units"; }
+  else if (/^(mmol|meq)$/.test(u)) { kind = "mol"; }
   else if (/^(hours?|hrs?|minutes?|mins?)$/.test(u)) { kind = "time"; }
   else kind = "other";
   const q = { kind, value: v, unit: u, perKg: !!perKg, rate: !!rate };
@@ -61,6 +62,7 @@ function readQuantity(num, unit, mega, perKg, rate) {
     else { q.mg = mg; q.text = cu === "mcg" ? num0 + " mcg" : mg >= 1000 && mg % 100 === 0 ? mg / 1000 + " g" : mg % 1 ? Math.round(mg * 1000) + " mcg" : mg + " mg"; }
   }
   else if (kind === "units") { q.dose = { value: v, unit: "units", perKg: !!perKg, per }; q.text = num0 + " unit" + (v === 1 && !rate ? "" : "s") + (perKg ? "/kg" : "") + (per ? "/" + perText : ""); if (rate || perKg) q.text = num0 + " units" + (perKg ? "/kg" : "") + (per ? "/" + perText : ""); }
+  else if (kind === "mol") { const cu = u === "meq" ? "meq" : "mmol"; q.dose = { value: v, unit: cu, perKg: !!perKg, per }; q.text = num0 + " " + cu + (perKg ? "/kg" : "") + (per ? "/" + perText : ""); }
   else if (kind === "time") q.text = v + " " + (/^h/.test(u) ? "hour" : "minute") + (v === 1 ? "" : "s");
   else q.text = v + " " + u;
   return q;
@@ -155,6 +157,15 @@ for (const [phr] of CLASS_BY) { EXACT.set(phr, "abx:any"); MAXLEN = Math.max(MAX
 const FLUIDLIKE = /^drug:(fluids|blood|albumin|ffp|platelets|cryo|mtp|saline3|plasma|prbc)/;
 
 /* ---------------------------------------------------------------- the parser */
+/* "potassium" alone is a blood test. With a quantity in mmol or mEq, or a word that says it is being given, it is potassium chloride. */
+const GIVE_K = new Set(["give", "start", "replace", "replete", "infuse", "add", "run", "load", "push", "put", "begin", "order", "restart"]);
+const AFTER_K = new Set(["infusion", "replacement", "supplement", "supplementation", "bolus", "drip", "correction"]);
+function potassiumIsGiven(tokens, i, len, qs) {
+  const clear = (a, b) => { for (let k = Math.max(0, a); k < Math.min(tokens.length, b); k += 1) if (tokens[k] === "|") return false; return true; };
+  if ((qs || []).some((q) => /^(mmol|meq|mg|mgs|g|gm|gms|gram|grams|mcg|mcgs)$/.test(q.unit) && q.at != null && q.at >= i - 1 && q.at <= i + len + 1 && clear(Math.min(q.at, i), Math.max(q.at, i + len)))) return true;
+  for (let k = i - 1; k >= Math.max(0, i - 3); k -= 1) { if (tokens[k] === "|") break; if (GIVE_K.has(tokens[k])) return true; }
+  return AFTER_K.has(tokens[i + len]);
+}
 export function parseOrders(text) {
   const qs = [], tokens = tokenize(text, qs), orders = [], unknown = [], negated = [], clarify = [], seen = new Set();
   let cur = [0, 0];
@@ -190,6 +201,7 @@ export function parseOrders(text) {
       const id = fuzzyFind(win.join(" ")); if (id) found = { id, len, heard: win.join(" "), fuzzy: true };
     }
     if (found && found.id.startsWith("lab:") && (tokens[i - 1] === "for" || (tokens[i - 1] === "the" && tokens[i - 2] === "for"))) { i += found.len; continue; }
+    if (found && found.id === "lab:lyte" && found.heard === "potassium" && potassiumIsGiven(tokens, i, found.len, qs)) found.id = "drug:kcl";
     if (found) {
       if (eat(found.id)) { i += found.len; continue; }
       cur = [i, i + found.len];
@@ -220,8 +232,8 @@ function askAboutDoses(orders, tokens) {
     for (let i = e0; i < Math.min(e0 + 4, nextStart, tokens.length) && bare == null; i += 1) { if (tokens[i] === "|") break; if (/^\d+(\.\d+)?$/.test(tokens[i]) && !NOT_A_DOSE_AFTER.has(tokens[i + 1]) && !NOT_A_DOSE_BEFORE.has(tokens[i - 1])) bare = tokens[i]; }
     for (let i = s0 - 1; i >= Math.max(s0 - 2, prevEnd) && bare == null; i -= 1) { if (tokens[i] === "|") break; if (/^\d+(\.\d+)?$/.test(tokens[i]) && !NOT_A_DOSE_AFTER.has(tokens[i + 1]) && !NOT_A_DOSE_BEFORE.has(tokens[i - 1])) bare = tokens[i]; }
     if (o.dupDose) { o.incomplete = { code: "two", prompt: `Two doses were heard for ${o.label}. Which one do you want?` }; return; }
-    const chk = checkDose(o.id, o.dose || null, o.dose ? null : bare);
-    if (chk) o.incomplete = chk;
+    const chk = checkDose(o.id, o.dose || null, o.dose ? null : bare, !!(o.qty && o.qty.over));
+    if (chk && chk.caution) o.caution = chk.prompt; else if (chk) o.incomplete = chk;
   });
 }
 /* each quantity goes to the order it was said beside: "2 litres of saline", "meropenem 1 g", "piptaz 4.5 g over 30 minutes".
@@ -234,7 +246,7 @@ function giveQuantities(orders, qs) {
     orders.forEach((o) => {
       if (!o.at || o.id === "call" || o.id.startsWith("lab:") || o.id.startsWith("img:")) return;
       const [s0, e0] = o.at, d = q.at <= s0 ? s0 - q.at : q.at >= e0 ? q.at - e0 : 0; if (d > 4) return;
-      const fl = FLUIDLIKE.test(o.id), fits = q.kind === "vol" ? fl : q.kind === "mass" ? !fl : q.kind === "units" ? true : true;
+      const fl = FLUIDLIKE.test(o.id); if (fl && q.kind === "mol") return; const fits = q.kind === "vol" ? fl : q.kind === "mass" || q.kind === "mol" ? !fl : true;
       const have = o.qty && ((q.kind === "vol" && o.qty.ml != null) || (q.kind === "mass" && o.qty.mg != null) || (q.kind === "units" && o.qty.units != null) || (q.kind === "time" && o.qty.over));
       const sc = d + (fits ? 0 : 8) + (have ? 6 : 0) + (q.at >= e0 ? 0 : 0.5);
       if (sc < bs) { bs = sc; best = o; }
@@ -252,7 +264,7 @@ function giveQuantities(orders, qs) {
 function attach(o, q) {
   const t = o.qty || (o.qty = {});
   if (q.kind === "vol") { if (q.rate) { t.rateMl = q.perKg ? q.ml * KG_ASSUMED : q.ml; t.rateText = q.text; } else if (q.perKg) { t.perKg = q.ml; t.ml = Math.round(q.ml * KG_ASSUMED); t.kgAssumed = KG_ASSUMED; } else t.ml = q.ml; }
-  else if (q.kind === "mass" || q.kind === "units") {
+  else if (q.kind === "mass" || q.kind === "units" || q.kind === "mol") {
     if (o.dose) { o.dupDose = true; return; }                       // a second dose for the same drug is a question, not an overwrite
     o.dose = q.dose; t.dose = q.text; if (q.kind === "mass" && q.mg != null) t.mg = q.mg; if (q.kind === "units" && !q.perKg && !q.rate) t.units = q.value;
   }

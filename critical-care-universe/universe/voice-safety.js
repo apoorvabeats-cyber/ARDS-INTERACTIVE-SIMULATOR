@@ -106,7 +106,8 @@ export const isTreatment = (id) => { const k = String(id || ""); if (!k || NOT_T
 export function confirmPrompt(orders) {
   const t = (orders || []).filter((o) => isTreatment(o.id));
   if (!t.length) return "";
-  return "Confirm to give: " + t.map((o) => o.label + (o.qtyText ? " " + o.qtyText : "")).join(", ") + ". Simulation only. Press ➤ again to confirm.";
+  const cau = t.filter((o) => o.caution).map((o) => o.label + ": " + o.caution);
+  return "Confirm to give: " + t.map((o) => o.label + (o.qtyText ? " " + o.qtyText : "")).join(", ") + ". Simulation only." + (cau.length ? " CHECK: " + cau.join(" ") : "") + " Press ➤ again to confirm.";
 }
 
 /* ---------------------------------------------------------------- doses: nothing is guessed */
@@ -114,34 +115,39 @@ export function confirmPrompt(orders) {
 const INFUSION_ONLY = new Set(["drug:norepi", "drug:dopamine", "drug:dobut", "drug:vaso", "drug:nitrate"]);
 /* Usual adult ranges, as {unit, perKg, per, lo, hi}. A dose that is said in one of these shapes and lies outside its range is not sent and not corrected:
    the doctor is told the range and asked to say it again. A dose in a shape with no rule is not range-checked (drugs not listed here have no range check at all). */
-const R = (unit, perKg, per, lo, hi) => ({ unit, perKg, per, lo, hi });
+/* v = true: the range agrees with the doses used in this site's own simulators (checked 2 Dec 2026). Out of range, the order is blocked.
+   v = false: not found in them, so it is a guard rail only: out of range it asks the doctor to check at confirmation but is never blocked.
+   cap: a verified rule that allows a caution between hi and cap and blocks above cap. */
+const R = (unit, perKg, per, lo, hi, v = true, cap = null) => ({ unit, perKg, per, lo, hi, v, cap });
 const RANGES = {
-  "drug:norepi": [R("mcg", true, "min", 0.01, 3), R("mcg", false, "min", 1, 300)],
+  "drug:norepi": [R("mcg", true, "min", 0.01, 3), R("mcg", false, "min", 1, 300, false)],
   "drug:dopamine": [R("mcg", true, "min", 1, 30)],
   "drug:dobut": [R("mcg", true, "min", 1, 30)],
-  "drug:adrenaline": [R("mcg", true, "min", 0.01, 3), R("mcg", false, "min", 1, 300), R("mg", false, null, 0.1, 1)],
-  "drug:vaso": [R("units", false, "min", 0.01, 0.1), R("units", false, "hr", 0.6, 6)],
-  "drug:nitrate": [R("mcg", false, "min", 5, 400), R("mg", false, "hr", 0.3, 24)],
-  "drug:phenylephrine": [R("mcg", false, "min", 10, 400), R("mcg", true, "min", 0.1, 3)],
-  "drug:insulin": [R("units", false, "hr", 0.1, 20), R("units", true, "hr", 0.02, 0.5), R("units", false, null, 1, 50)],
-  "drug:dexmedetomidine": [R("mcg", true, "hr", 0.1, 1.5)],
-  "drug:heparin": [R("units", true, "hr", 5, 30), R("units", true, null, 20, 100)],
-  "drug:amiodarone": [R("mg", false, null, 50, 450), R("mg", false, "min", 0.25, 1)],
-  "drug:furosemide": [R("mg", false, null, 10, 250), R("mg", false, "hr", 1, 40)],
+  "drug:adrenaline": [R("mcg", true, "min", 0.01, 3, false), R("mcg", false, "min", 1, 300), R("mg", false, null, 0.1, 1)],
+  "drug:vaso": [R("units", false, "min", 0.01, 0.1), R("units", false, "hr", 0.6, 6, false)],
+  "drug:nitrate": [R("mcg", false, "min", 5, 400, false), R("mg", false, "hr", 0.3, 24, false)],
+  "drug:phenylephrine": [R("mcg", false, "min", 10, 400, false), R("mcg", true, "min", 0.1, 3, false)],
+  "drug:insulin": [R("units", false, "hr", 0.1, 20, false), R("units", true, "hr", 0.02, 0.5), R("units", false, null, 1, 50, false)],
+  "drug:dexmedetomidine": [R("mcg", true, "hr", 0.1, 1.5, false)],
+  "drug:heparin": [R("units", true, "hr", 5, 30, false), R("units", true, null, 20, 100)],
+  "drug:amiodarone": [R("mg", false, null, 50, 450), R("mg", false, "min", 0.25, 1, false)],
+  "drug:furosemide": [R("mg", false, null, 10, 250), R("mg", false, "hr", 1, 40, false)],
   "drug:mgso4": [R("g", false, null, 0.5, 8)],
   "drug:adenosine": [R("mg", false, null, 3, 18)],
   "drug:atropine": [R("mg", false, null, 0.2, 3)],
-  "drug:succinylcholine": [R("mg", true, null, 0.5, 2)],
-  "drug:rocuronium": [R("mg", true, null, 0.3, 1.5)],
+  "drug:succinylcholine": [R("mg", true, null, 0.5, 2, false)],
+  "drug:rocuronium": [R("mg", true, null, 0.3, 1.5, false)],
+  "drug:kcl": [R("mmol", false, "hr", 1, 20, true, 40), R("meq", false, "hr", 1, 20, true, 40), R("mmol", false, null, 5, 80, false), R("meq", false, null, 5, 80, false)],
 };
+const NOTE = { "drug:kcl": "Above 20 mmol/h is only for a life-threatening arrhythmia: ICU, central line, continuous ECG, potassium every hour." };
 /* drugs where a wrong unit is the danger: any dose shape with no rule is refused, not passed */
-const STRICT = new Set(["drug:norepi", "drug:dopamine", "drug:dobut", "drug:adrenaline", "drug:vaso", "drug:nitrate"]);
+const STRICT = new Set(["drug:kcl", "drug:norepi", "drug:dopamine", "drug:dobut", "drug:adrenaline", "drug:vaso", "drug:nitrate"]);
 const PER_SAY = { min: "minute", hr: "hour", day: "day" };
 const sayShape = (r) => r.unit + (r.perKg ? "/kg" : "") + (r.per ? "/" + (r.per === "hr" ? "h" : r.per) : "");
-const SHOW_AS = { "drug:norepi": "noradrenaline", "drug:phenylephrine": "phenylephrine", "drug:insulin": "insulin", "drug:dexmedetomidine": "dexmedetomidine", "drug:heparin": "heparin", "drug:amiodarone": "amiodarone", "drug:furosemide": "furosemide", "drug:mgso4": "magnesium sulphate", "drug:adenosine": "adenosine", "drug:atropine": "atropine", "drug:succinylcholine": "succinylcholine", "drug:rocuronium": "rocuronium", "drug:dopamine": "dopamine", "drug:dobut": "dobutamine", "drug:adrenaline": "adrenaline", "drug:vaso": "vasopressin", "drug:nitrate": "nitroglycerin" };
+const SHOW_AS = { "drug:kcl": "potassium chloride", "drug:norepi": "noradrenaline", "drug:phenylephrine": "phenylephrine", "drug:insulin": "insulin", "drug:dexmedetomidine": "dexmedetomidine", "drug:heparin": "heparin", "drug:amiodarone": "amiodarone", "drug:furosemide": "furosemide", "drug:mgso4": "magnesium sulphate", "drug:adenosine": "adenosine", "drug:atropine": "atropine", "drug:succinylcholine": "succinylcholine", "drug:rocuronium": "rocuronium", "drug:dopamine": "dopamine", "drug:dobut": "dobutamine", "drug:adrenaline": "adrenaline", "drug:vaso": "vasopressin", "drug:nitrate": "nitroglycerin" };
 
 /* dose = { value, unit: "mcg"|"mg"|"g"|"units"|"gamma", perKg, per: "min"|"hr"|"day"|null } */
-export function checkDose(id, dose, bareNumber) {
+export function checkDose(id, dose, bareNumber, hasOver) {
   const name = SHOW_AS[id] || "this drug";
   if (dose && dose.unit === "gamma") return { code: "gamma", prompt: `"${dose.value} gamma": did you mean ${dose.value} mcg/kg/min? Say the unit in full.` };
   if (!dose) {
@@ -149,11 +155,15 @@ export function checkDose(id, dose, bareNumber) {
     return null;
   }
   if (INFUSION_ONLY.has(id) && !dose.per) return { code: "rate", prompt: `${name} ${dose.value} ${dose.unit}: per kg per minute, per minute or per hour? Say the rate in full.` };
+  if (id === "drug:kcl" && (dose.unit === "mmol" || dose.unit === "meq") && !dose.per && !hasOver) return { code: "rate", prompt: `${name} ${dose.value} ${dose.unit}: how fast? Say it per hour, or over how many hours.` };
   const rules = RANGES[id];
   if (rules) {
     const hit = rules.find((r) => r.unit === dose.unit && !!r.perKg === !!dose.perKg && (r.per || null) === (dose.per || null));
-    if (hit) { if (dose.value < hit.lo || dose.value > hit.hi) return { code: "range", prompt: `${dose.value} ${sayShape(hit)} is outside the usual range for ${name} (${hit.lo} to ${hit.hi} ${sayShape(hit)}). Say a dose within that range.` }; }
-    else if (STRICT.has(id)) return { code: "unit", prompt: `${name} is not given in ${dose.value} ${dose.unit}${dose.perKg ? "/kg" : ""}${dose.per ? "/" + dose.per : ""}. Usual: ${rules.map(sayShape).join(" or ")}. Say it again with one of these.` };
+    if (hit) {
+      const out = dose.value < hit.lo || dose.value > hit.hi, sh = sayShape(hit), tail = NOTE[id] && dose.value > hit.hi ? " " + NOTE[id] : "";
+      if (out && hit.v && (dose.value < hit.lo || hit.cap == null || dose.value > hit.cap)) return { code: "range", prompt: `${dose.value} ${sh} is outside the usual range for ${name} (${hit.lo} to ${hit.hi} ${sh}${hit.cap ? ", never above " + hit.cap : ""}). Say a dose within that range.` };
+      if (out) return { code: "caution", caution: true, prompt: `${dose.value} ${sh} is outside the usual range for ${name} (${hit.lo} to ${hit.hi} ${sh}). Check it before confirming.${tail}` };
+    } else if (STRICT.has(id)) return { code: "unit", prompt: `${name} is not given in ${dose.value} ${dose.unit}${dose.perKg ? "/kg" : ""}${dose.per ? "/" + dose.per : ""}. Usual: ${rules.filter((r) => r.v || true).map(sayShape).join(" or ")}. Say it again with one of these.` };
   }
   if (!(dose.value > 0)) return { code: "value", prompt: `The dose of ${name} was not clear. Say it again.` };
   return null;

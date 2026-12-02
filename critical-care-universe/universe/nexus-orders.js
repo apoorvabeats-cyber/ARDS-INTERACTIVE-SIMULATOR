@@ -241,7 +241,7 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
     if (open.length) { busyMsg = open.map((o) => (o.choose ? (o.chooseWhy || "Which one?") : "How much " + o.label + "?")).join(" ") + " Pick it above, or say it, then press ➤ again."; refresh(); return; }
     /* every treatment is a proposal until it is confirmed, not only the high-risk ones; a lab, a scan or a call is sent at once */
     const rid = (o) => (o.choose && choice[o.id] ? choice[o.id] : o.id), treat = orders.filter((o) => isTreatment(rid(o))), hi = orders.filter((o) => isHigh(rid(o))), sig = orders.map((o) => o.id + (o.qtyText || "")).join(",");
-    if (treat.length && confirmSig !== sig) { confirmSig = sig; busyMsg = (hi.length ? "High risk. " : "") + confirmPrompt(treat.map((o) => ({ id: rid(o), label: o.choose && choice[o.id] ? BY_ID[choice[o.id]].label : o.label, qtyText: o.qtyText || (volume[o.id] ? vtext(volume[o.id]) : "") }))); refresh(); return; }
+    if (treat.length && confirmSig !== sig) { confirmSig = sig; busyMsg = (hi.length ? "High risk. " : "") + confirmPrompt(treat.map((o) => ({ id: rid(o), label: o.choose && choice[o.id] ? BY_ID[choice[o.id]].label : o.label, qtyText: o.qtyText || (volume[o.id] ? vtext(volume[o.id]) : ""), caution: o.caution || "" }))); refresh(); return; }
     confirmSig = "";
     if (orders.length) {
       const list = orders.map((o) => { const id = o.choose && choice[o.id] ? choice[o.id] : o.id; const q = o.qty || {}; return toKind({ id, specialty: o.specialty, heard: o.choose ? BY_ID[id].label : o.heard, qty: volume[o.id] ? { ...q, ml: volume[o.id] } : q }); });

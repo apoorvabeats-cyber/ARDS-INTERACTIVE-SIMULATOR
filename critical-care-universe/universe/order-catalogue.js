@@ -110,7 +110,8 @@ const ROWS = [
   ["drug:mgso4", "Magnesium sulphate", "drug", 0, ["magnesium", "magnesium sulphate", "magnesium sulfate", "mgso4", "mag sulph", "iv magnesium", "magnesium infusion", "give magnesium", "mg so4"]],
   ["drug:salbutamol", "Salbutamol / ipratropium nebulisation", "drug", 0, ["salbutamol", "albuterol", "nebulise", "nebulization", "nebulisation", "neb", "bronchodilator", "bronchodilators", "levolin", "levosalbutamol", "duolin", "combivent", "inhaled bronchodilator", "salbutamol nebulisation", "ipratropium", "atrovent", "back to back nebulisation", "continuous nebulisation", "nebulizer", "nebuliser", "nebs"]],
   ["drug:furosemide", "Furosemide", "drug", 0, ["furosemide", "lasix", "frusemide", "diuretic", "loop diuretic", "iv lasix", "iv furosemide", "diuretics", "furosemide infusion", "give lasix", "diurese", "diuresis"]],
-  ["drug:nitrate", "Nitroglycerin infusion", "drug", 0, ["nitroglycerin", "gtn", "glyceryl trinitrate", "nitrates", "isosorbide", "nitrate infusion", "sorbitrate", "nitroglycerine", "nitro", "tng", "isosorbide dinitrate", "gtn infusion", "nitro infusion"]],
+  ["drug:nitrate", "Nitroglycerin infusion", "drug", 0, ["nitroglycerin", "gtn", "glyceryl trinitrate", "nitrates", "nitrate infusion", "nitroglycerine", "nitro", "tng", "gtn infusion", "nitro infusion"]],
+  ["drug:isosorbide", "Isosorbide nitrate (oral or sublingual)", "drug", 0, ["isosorbide", "isosorbide dinitrate", "isosorbide mononitrate", "sorbitrate", "isordil", "ismn", "imdur", "sublingual nitrate"]],
   ["drug:heparin", "Heparin (anticoagulation)", "drug", 0, ["heparin", "unfractionated heparin", "ufh", "anticoagulation", "anticoagulate", "enoxaparin", "lmwh", "clexane", "start heparin", "heparin infusion", "anticoagulant", "heparin bolus", "low molecular weight heparin", "fondaparinux", "start anticoagulation"]],
   ["drug:alteplase", "Thrombolysis", "drug", 0, ["thrombolysis", "alteplase", "tpa", "tenecteplase", "streptokinase", "thrombolyse", "lyse the clot", "systemic thrombolysis", "give alteplase", "give tenecteplase", "lyse", "t p a"]],
   ["drug:antiplatelet", "Antiplatelet loading", "drug", 0, ["aspirin", "dual antiplatelet", "clopidogrel", "ticagrelor", "loading dose antiplatelet", "antiplatelets", "dapt", "give aspirin", "antiplatelet", "prasugrel", "effient"]],
@@ -224,7 +225,7 @@ export const BY_ID = Object.fromEntries(CATALOGUE.map((o) => [o.id, o]));
 export const LEGACY = {
   labs: "bundle", cxr: "img:cxr", "ct-head": "img:cthead", "ct-chest": "img:ctchest", antibiotics: "abx:any", oxygen: "proc:oxygen", intubate: "proc:intubate",
   airway: "proc:intubate", bronchoscopy: "proc:bronch", dialysis: "proc:dialysis", calcium: "drug:calcium", "insulin-dex": "drug:insulindex", blood: "drug:blood",
-  ppi: "drug:ppi", endoscopy: "proc:endo", osmotherapy: "drug:saline3", echo: "img:echo", cultures: "lab:cultures", source: "proc:source", norepi: "drug:norepi",
+  "drug:isosorbide": "drug:nitrate", ppi: "drug:ppi", endoscopy: "proc:endo", osmotherapy: "drug:saline3", echo: "img:echo", cultures: "lab:cultures", source: "proc:source", norepi: "drug:norepi",
   fluid: "drug:fluids", saline3: "drug:saline3", mannitol: "drug:mannitol", "art-line": "proc:artline", "hd-line": "proc:hdline", flood: "flood", betablocker: "drug:betablocker",
   "lay-flat": "lay-flat", cpr: "cpr", adrenaline: "drug:adrenaline", shock: "shock", "ct-abd": "img:ctabd", ecg: "img:ecg",
 };

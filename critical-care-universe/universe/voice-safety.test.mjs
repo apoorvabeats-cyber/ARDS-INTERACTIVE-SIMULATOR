@@ -8,7 +8,7 @@ import { parseOrders, toKind } from "./voice-orders.js";
 import { actionsFor } from "./voice-intent.js";
 import { spokenDecimals, normaliseUnits, applyCorrections, isInformationQuestion, isTreatment, confirmPrompt, checkDose, pickTranscript } from "./voice-safety.js";
 import { BY_ID } from "./order-catalogue.js";
-import { Pp } from "./case-engine.js";
+import { Pp, Dp, Np } from "./case-engine.js";
 
 const P = { hr: 118, sbp: 82, dbp: 44, map: 55, spo2: 91, rr: 26, gcs: 14, temp: 38.6, uo: 10, results: [], given: {}, pending: [], elapsedMs: 600000, rhythm: "sinus" };
 const ctx = { P, hist: [], team: [], story: { text: "a simulated patient" } };
@@ -79,17 +79,17 @@ test("a rate far outside the usual range is asked about", () => {
   assert.equal(one("norad 0.2 mcg/kg/min", "drug:norepi").incomplete, undefined);
 });
 test("vasopressin, nitroglycerin and the other drugs with a usual range are range-checked", () => {
-  const code = (t, id) => (one(t, id).incomplete || {}).code;
+  const code = (t, id) => { const o = one(t, id); return (o.incomplete || {}).code || (o.caution ? "caution" : undefined); };
   assert.equal(code("vasopressin 0.03 units per minute", "drug:vaso"), undefined);
   assert.equal(code("vasopressin 2.4 units per hour", "drug:vaso"), undefined);
   assert.equal(code("vasopressin 3 units per minute", "drug:vaso"), "range");
   assert.equal(code("vasopressin 0.3 units per minute", "drug:vaso"), "range");
   assert.equal(code("vasopressin 0.03 mcg/kg/min", "drug:vaso"), "unit");
   assert.equal(code("nitroglycerin 20 mcg per minute", "drug:nitrate"), undefined);
-  assert.equal(code("nitroglycerin 2000 mcg per minute", "drug:nitrate"), "range");
+  assert.equal(code("nitroglycerin 2000 mcg per minute", "drug:nitrate"), "caution");   // not verified against a site protocol: asks for a check, never blocks
   assert.equal(code("nitroglycerin 20 mg per minute", "drug:nitrate"), "unit");
   assert.equal(code("insulin 5 units per hour", "drug:insulin"), undefined);
-  assert.equal(code("insulin 50 units per hour", "drug:insulin"), "range");
+  assert.equal(code("insulin 50 units per hour", "drug:insulin"), "caution");
   assert.equal(code("furosemide 40 mg", "drug:furosemide"), undefined);
   assert.equal(code("furosemide 400 mg", "drug:furosemide"), "range");
   assert.equal(code("adrenaline 1 mg", "drug:adrenaline"), undefined);
@@ -265,4 +265,52 @@ test("every drug, antibiotic, procedure and resuscitation order in the catalogue
     assert.equal(isTreatment(id), should, id);
   }
   assert.ok(ids.filter(isTreatment).length >= 150);
+});
+
+/* ================================================================ potassium, isosorbide, and verified vs unverified ranges */
+const kcl = (t) => parseOrders(t).orders;
+test("potassium with an amount or a giving word is potassium chloride; potassium on its own is a blood test", () => {
+  for (const t of ["check potassium", "send potassium level", "potassium", "serum potassium"]) assert.deepEqual(kcl(t).map((o) => o.id), ["lab:lyte"], t);
+  for (const t of ["potassium 10 mmol per hour", "start potassium", "replace potassium", "potassium 20 mEq/h", "potassium infusion"]) assert.deepEqual(kcl(t).map((o) => o.id), ["drug:kcl"], t);
+  assert.equal(kcl("potassium 40 mmol per hour")[0].id, "drug:kcl");
+  assert.deepEqual(kcl("check potassium and give 10 mmol of fluids").map((o) => o.id), ["lab:lyte", "drug:fluids"]);
+  assert.equal(kcl("check potassium and give 10 mmol of fluids")[1].qty, undefined);
+});
+test("potassium chloride: 1-20 mmol/h usual, 20-40 asks for a check, above 40 or a missing rate or the wrong unit is stopped", () => {
+  const o = (t) => kcl(t)[0];
+  assert.equal(o("potassium 10 mmol per hour").incomplete, undefined); assert.equal(o("potassium 10 mmol per hour").caution, undefined);
+  assert.equal(o("potassium 20 mmol per hour").caution, undefined);
+  assert.match(o("potassium 40 mmol per hour").caution, /life-threatening arrhythmia/); assert.equal(o("potassium 40 mmol per hour").incomplete, undefined);
+  assert.equal(o("potassium 60 mmol per hour").incomplete.code, "range");
+  assert.equal(o("potassium 40 mmol").incomplete.code, "rate");
+  assert.equal(o("potassium 40 mmol over 4 hours").incomplete, undefined);
+  assert.equal(o("potassium 40 mg").incomplete.code, "unit");
+  assert.match(confirmPrompt(kcl("potassium 30 mmol per hour")), /CHECK: .*ICU, central line/);
+  assert.match(confirmPrompt(kcl("potassium 10 mmol per hour")), /^Confirm to give: Potassium chloride 10 mmol\/h\. Simulation only\. Press/);
+});
+test("isosorbide is its own drug, not the nitroglycerin infusion, yet still counts as a nitrate for the case", () => {
+  assert.equal(parseOrders("isosorbide 10 mg").orders[0].id, "drug:isosorbide");
+  assert.equal(parseOrders("isosorbide 10 mg").orders[0].incomplete, undefined);
+  assert.equal(parseOrders("sorbitrate").orders[0].id, "drug:isosorbide");
+  assert.equal(parseOrders("start gtn infusion").orders[0].id, "drug:nitrate");
+  assert.equal(parseOrders("nitroglycerin 10 mcg per minute").orders[0].incomplete, undefined);
+  assert.equal(parseOrders("isosorbide").orders[0].label, "Isosorbide nitrate (oral or sublingual)");
+  assert.ok(isTreatment("drug:isosorbide"));
+  assert.ok(Pp("drug:isosorbide"), "the room takes it as an order");
+});
+test("a range checked against the site's own protocols blocks; one that was not only asks for a check", () => {
+  assert.equal(one("vasopressin 3 units per minute", "drug:vaso").incomplete.code, "range");
+  assert.equal(one("phenylephrine 2000 mcg per minute", "drug:phenylephrine").incomplete, undefined);
+  assert.ok(one("phenylephrine 2000 mcg per minute", "drug:phenylephrine").caution);
+  assert.ok(one("dexmedetomidine 5 mcg/kg/h", "drug:dexmedetomidine").caution);
+  assert.equal(one("dexmedetomidine 0.7 mcg/kg/h", "drug:dexmedetomidine").caution, undefined);
+});
+
+test("in the room engine, isosorbide meets the same case need as nitroglycerin (the case bank is untouched)", () => {
+  const sc = Dp(1, ["intensivist", "cardiologist", "pulmonologist", "nephrologist"], { caseId: "pedema", noRemember: true, recent: [] });
+  const A = (atMs, kind, spec = "cardiologist") => ({ atMs, userId: "u-" + spec, name: "Dr " + spec, specialty: spec, kind, payload: {} });
+  const left = (kind) => Np(sc, [A(20000, kind)], 120000).left.map((n) => n.id || n);
+  assert.ok(!left("drug:nitrate").includes("nit"), "nitroglycerin meets the nitrate need");
+  assert.ok(!left("drug:isosorbide").includes("nit"), "isosorbide meets it too");
+  assert.ok(left("drug:furosemide").includes("nit"), "another drug does not");
 });
