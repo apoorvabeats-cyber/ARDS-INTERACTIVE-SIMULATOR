@@ -1,0 +1,41 @@
+# Deploys ONLY the Supabase Edge Function "transcribe-voice" (JWT gateway check off: the function validates the user token itself).
+# It runs when this branch is pushed or when "Re-run all jobs" is tapped in the Actions tab. It touches nothing else.
+# Needs one repository secret: SUPABASE_ACCESS_TOKEN (Supabase > Account > Access Tokens). Delete the token after deploying.
+name: Deploy transcribe-voice
+on:
+  push:
+    branches: [deploy/transcribe-voice]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy-transcribe-voice
+  cancel-in-progress: false
+env:
+  PROJECT_REF: ruuvtmdabnmutxxqgfkj
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the secret exists (the value is never printed)
+        env:
+          TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "::error::Add the repository secret SUPABASE_ACCESS_TOKEN (Settings > Secrets and variables > Actions), then re-run this job."; exit 1; fi
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Deploy the function (gateway JWT check off)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          test -f supabase/config.toml || supabase init >/dev/null
+          supabase functions deploy transcribe-voice --project-ref "$PROJECT_REF" --no-verify-jwt --use-api
+      - name: Smoke test (no token on purpose)
+        run: |
+          code=$(curl -s -o /tmp/out.json -w '%{http_code}' -X POST "https://${PROJECT_REF}.supabase.co/functions/v1/transcribe-voice" -H 'Origin: https://criticalcareuniverse.in')
+          echo "HTTP $code"; cat /tmp/out.json; echo
+          # Expected: 401 {"ok":false,"error":"unauthenticated"} (function reached, gateway check off). 500 server_misconfigured = OPENAI_API_KEY not saved.
+          if grep -q '"ok":false' /tmp/out.json; then echo "Function is live."; else echo "::error::Unexpected answer: the function may not be reachable or the gateway JWT check is still on."; exit 1; fi
