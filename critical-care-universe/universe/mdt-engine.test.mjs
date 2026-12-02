@@ -187,3 +187,24 @@ test('the engine inside the app bundle is the one in these source files', () => 
   const E = new Function(s.slice(a, b) + ';return {Dp,Np,Pp}')(), sc = E.Dp(9, ['intensivist', 'surgeon'], { noRemember: true, recent: [] });
   assert.ok(CASE_BY_ID[sc.caseId].must.concat(CASE_BY_ID[sc.caseId].fit).includes('surgeon')); assert.ok(E.Np(sc, [], 5000).alive);
 });
+
+test('a single-speciality team (any one of the eight) gets a case of its own, every doctor has work, and the case can be won', () => {
+  for (const s of ALL) {
+    const elig = eligibleCases([s]); assert.ok(elig.length >= 2, s + ' has too few cases: ' + elig.length);
+    for (const c of elig) {
+      for (const team of [[s], [s, s], [s, s, s]]) {
+        const sc = Dp(3, team, { caseId: c.id, noRemember: true, recent: [] });
+        if (s !== 'intensivist') assert.ok(!sc.problems.some((p) => p.specialty === 'intensivist'), s + ' team has an intensivist part in ' + c.id);
+        assert.ok(sc.problems.length === 1 && sc.problems[0].specialty === s && sc.problems[0].needs.length === c.needs.length, s + ' does not hold every step of ' + c.id);
+      }
+      const r = firstOutcome(Dp(3, [s, s], { caseId: c.id, noRemember: true, recent: [] }), ideal(c).map((a) => ({ ...a, specialty: s, userId: 'u-' + s })));
+      assert.equal(r.outcome, 'held', s + ' team did not save ' + c.id + ': ' + r.outcome);
+    }
+  }
+});
+
+test('the room rules let a one-speciality shift open and start without an intensivist, but an MDT still needs one', () => {
+  const s = fs.readFileSync(new URL('../assets/app.js', import.meta.url), 'utf8');
+  assert.ok(s.includes('if(t.intensivist<1&&bp.filter(s=>t[s.id]>0).length>1)return Hp('), 'create rule');
+  assert.ok(s.includes('if(!e.includes(`intensivist`)&&new Set(e).size>1)return Hp('), 'begin rule');
+});
