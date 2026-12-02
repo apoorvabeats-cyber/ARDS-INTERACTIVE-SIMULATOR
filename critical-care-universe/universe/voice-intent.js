@@ -11,9 +11,9 @@
    Only an order reaches the order parser. Everything else is held, said back in plain words, and offered as a button.
    It also runs the meeting: "ask the intensivist", "call all specialists", "summarise the discussion", "assign tasks".
    No network, no model. The opinions of the specialists are worked out from the patient's numbers and are teaching aids, not advice. */
-import { parseOrders } from "./voice-orders.js?v=20261203a";
-import { BY_ID } from "./order-catalogue.js?v=20261203a";
-import { isInformationQuestion, isTreatment } from "./voice-safety.js?v=20261203a";
+import { parseOrders } from "./voice-orders.js?v=20261203b";
+import { BY_ID } from "./order-catalogue.js?v=20261203b";
+import { isInformationQuestion, isTreatment } from "./voice-safety.js?v=20261203b";
 
 /* ---------------------------------------------------------------- risk */
 export const HIGH_RISK = new Set(["proc:intubate", "proc:ecmo", "proc:pericard", "proc:evd", "proc:chestdrain", "proc:cardioversion", "proc:pacing", "proc:source", "proc:cath", "proc:trach", "proc:tips", "proc:balloon", "drug:alteplase", "drug:kcl", "drug:anaesthetic", "drug:mtp", "drug:adrenaline", "drug:amiodarone", "shock"]);
