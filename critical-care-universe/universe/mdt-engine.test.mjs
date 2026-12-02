@@ -30,7 +30,9 @@ test('the pool holds 25 cases, each with every field the engine needs', () => {
 
 test('a case is drawn from the specialties at the table, and never needs one that is absent', () => {
   for (const spec of ALL_SPECS) assert.ok(eligibleCases(['intensivist', spec]).length >= 3, spec + ' has fewer than 3 cases');
-  assert.ok(eligibleCases(['intensivist']).every((c) => c.icu) && eligibleCases(['intensivist']).length >= 2);
+  assert.ok(eligibleCases(['intensivist']).every((c) => c.icu || c.must.length === 0) && eligibleCases(['intensivist']).length >= 10, 'a doctor on their own gets the wide pool, never a case that needs a specialist');
+  const solo = new Set(); for (let seed = 1; seed < 400; seed++) { const sc = Dp(seed, ['intensivist'], { noRemember: true, recent: [] }); solo.add(sc.caseId); assert.ok(sc.problems.every((p) => p.specialty === 'intensivist'), 'every step is the intensivist\'s'); }
+  assert.ok(solo.size >= 8, 'solo play saw only ' + solo.size + ' different patients');
   const teams = [['intensivist', 'pulmonologist'], ['intensivist', 'nephrologist', 'infectious'], ['intensivist', 'cardiologist', 'surgeon'], ['intensivist', 'neurologist'], ['intensivist', 'gastroenterologist', 'surgeon']];
   for (const team of teams) {
     const seen = new Set();

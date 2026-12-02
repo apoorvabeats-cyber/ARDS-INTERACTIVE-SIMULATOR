@@ -64,7 +64,8 @@ function rememberCase(id) { try { const r = recentCases().filter((x) => x !== id
 
 export function eligibleCases(specs) {
   const team = new Set((specs || []).filter((s) => s && s !== "intensivist"));
-  if (!team.size) return CASES.filter((c) => c.icu);
+  /* a doctor on their own gets every case that needs no particular specialist (not only the two that are purely the intensivist's): the steps of an absent specialist fall to them, and they can still call the specialist */
+  if (!team.size) return CASES.filter((c) => c.icu || c.must.length === 0);
   return CASES.filter((c) => !c.icu && c.must.every((m) => team.has(m)) && [...c.must, ...c.fit].some((m) => team.has(m)));
 }
 export function caseWeights(specs, recent) {

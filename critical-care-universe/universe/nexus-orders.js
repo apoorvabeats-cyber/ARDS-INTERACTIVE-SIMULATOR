@@ -3,12 +3,12 @@
                      and an arrow that sends them to the room.
      createHud():    the LCD that wakes up when something changes: vitals that go wrong on the left, abnormal results on the right,
                      normal results along the top, each with its own alarm. */
-import { parseOrders, toKind } from "./voice-orders.js?v=20261203a";
-import { understand, teamCards, questionIntent, whoShouldSpeak } from "./voice-brain.js?v=20261203a";
-import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261203a";
-import { isTreatment, confirmPrompt, pickTranscript } from "./voice-safety.js?v=20261203a";
-import { isHigh, hinglish } from "./voice-intent.js?v=20261203a";
-import { BY_ID } from "./order-catalogue.js?v=20261203a";
+import { parseOrders, toKind } from "./voice-orders.js?v=20261203c";
+import { understand, teamCards, questionIntent, whoShouldSpeak } from "./voice-brain.js?v=20261203c";
+import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261203c";
+import { isTreatment, confirmPrompt, pickTranscript } from "./voice-safety.js?v=20261203c";
+import { isHigh, hinglish } from "./voice-intent.js?v=20261203c";
+import { BY_ID } from "./order-catalogue.js?v=20261203c";
 
 const css = `
 #vc{position:fixed;z-index:7;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));width:min(760px,calc(100vw - 20px));display:grid;gap:7px;padding:10px 12px;border-radius:18px;background:linear-gradient(180deg,rgba(7,26,42,.93),rgba(3,14,24,.95));border:1px solid rgba(95,227,255,.38);box-shadow:0 0 28px rgba(95,227,255,.16),0 14px 40px rgba(0,0,0,.5);backdrop-filter:blur(10px);color:#dff6ff;font:13px/1.35 ui-sans-serif,system-ui,sans-serif}
@@ -72,7 +72,7 @@ const css = `
 @keyframes rcPulse{50%{box-shadow:0 0 30px rgba(255,91,110,.75),inset 0 0 26px rgba(255,91,110,.16)}}
 @media(max-width:700px){#vc{padding:8px 9px}#mic{width:52px;min-height:52px}#rsl .col{top:calc(112px + env(safe-area-inset-top));width:46vw}#rsl .rc .big{font-size:21px}}
 @media(orientation:landscape) and (max-height:520px){#rsl .col{top:calc(58px + env(safe-area-inset-top));width:min(210px,32vw);gap:5px}#rsl .rc{padding:5px 8px 5px 11px}#rsl .rc h5{font-size:10px;margin-bottom:1px}#rsl .rc .big{font-size:17px}#rsl .rc .big small{font-size:10px}#rsl .rc p{font-size:10.5px;margin-top:1px}#rsl .rc ul{font-size:11px}#rsl .rc:nth-child(n+3){display:none}#vc{padding:6px 8px;gap:4px;width:min(640px,calc(100vw - 150px));bottom:calc(6px + env(safe-area-inset-bottom))}#vc textarea{min-height:36px;max-height:52px;padding:6px 9px}#mic{width:44px;min-height:44px}}
-#vans{display:grid;gap:7px;max-height:min(42vh,340px);overflow:auto;overscroll-behavior:contain}
+#vans{display:grid;grid-auto-rows:max-content;gap:7px;max-height:min(42vh,340px);overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;-webkit-overflow-scrolling:touch}   /* rows are as tall as their card, so a long answer scrolls instead of being squeezed and clipped */
 #vans:empty{display:none}
 #vans .an{position:relative;padding:9px 34px 9px 14px;border-radius:12px;background:linear-gradient(180deg,rgba(2,16,22,.94),rgba(3,22,28,.92));border:1px solid rgba(95,227,255,.5);color:#d6f6ff;overflow:hidden;animation:rcIn .3s cubic-bezier(.2,.9,.3,1.2) both}
 #vans .an::after{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--a,#5fe3ff)}

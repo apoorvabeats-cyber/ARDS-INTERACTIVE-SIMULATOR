@@ -6,11 +6,11 @@
      suggest  : the nearest sensible meanings, when the line fits neither, so there is never a dead end.
    It is a local reader: no network, no model. It knows the patient's numbers (ctx.P), the results that have come back, what has
    been given, and the trend (ctx.hist). It mends the usual speech-recognition slips ("initiate the patient" for "intubate the patient"). */
-import { parseOrders } from "./voice-orders.js?v=20261203a";
-import { BY_ID, CATALOGUE, LABS, PANELS } from "./order-catalogue.js?v=20261203a";
-import * as CB from "./clinical-brain.js?v=20261203a";
-import { applyCorrections } from "./voice-safety.js?v=20261203a";
-import { intent, hinglish, tier, teamAnswer, questionIntent, isDeepQuestion, whoShouldSpeak } from "./voice-intent.js?v=20261203a";
+import { parseOrders } from "./voice-orders.js?v=20261203c";
+import { BY_ID, CATALOGUE, LABS, PANELS } from "./order-catalogue.js?v=20261203c";
+import * as CB from "./clinical-brain.js?v=20261203c";
+import { applyCorrections } from "./voice-safety.js?v=20261203c";
+import { intent, hinglish, tier, teamAnswer, questionIntent, isDeepQuestion, whoShouldSpeak } from "./voice-intent.js?v=20261203c";
 
 /* ---------------------------------------------------------------- 1. mending the speech */
 const REPAIRS = [
@@ -48,7 +48,7 @@ export function repair(text) {
   let t = " " + String(text || "").toLowerCase().replace(/[‘’`´]/g, "'").replace(/\b(what|how|that|it|he|she|there|where|who|when|let|here)'s\b/g, "$1 is").replace(/'s\b/g, "").replace(/[?!]/g, " | ").replace(/[,;:]/g, " | ") + " ";
   for (const [re, to] of REPAIRS) t = t.replace(re, to);
   // "initiate the patient" is "intubate the patient" misheard; "initiate meropenem" is just "start meropenem"
-  t = t.replace(/\binitiat\w*\b((?:\s+\S+){0,3})/g, (m, rest, off, whole) => (/\b(?:what does|what is|what do you mean by|define|meaning of|explain|mean by)\s*$/.test(whole.slice(Math.max(0, off - 24), off)) || /^\s*(?:mean|means|meaning|definition)\b/.test(rest) || (!rest.trim() && /^initiate$/.test(m.trim())) ? " initiate" + rest : parseOrders(rest).orders.length ? " start" + rest : " intubate" + rest));
+  t = t.replace(/\binitiat\w*\b((?:\s+\S+){0,3})/g, (m, rest, off, whole) => (/\b(?:what does|what is|what do you mean by|define|meaning of|explain|mean by)\s*$/.test(whole.slice(Math.max(0, off - 24), off)) || /^\s*(?:mean|means|meaning|definition)\b/.test(rest) || (!rest.trim() && /^initiate$/.test(m.trim())) ? " initiate" + rest : parseOrders(rest).orders.length ? " start" + rest : /^\s*(?:(?:the|this|patient|him|her|now|stat|asap|urgently|immediately|please)\b\s*)*$/.test(rest) || /^\s*(?:(?:the|this) )?patient\b/.test(rest) ? " intubate" + rest : " initiate" + rest));
   for (const [re, to] of METRICS) t = t.replace(re, to);
   return t.replace(/\s+/g, " ").trim();
 }
