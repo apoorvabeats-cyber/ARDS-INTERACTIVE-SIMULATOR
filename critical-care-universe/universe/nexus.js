@@ -16,7 +16,7 @@ import { CSS3DRenderer, CSS3DObject } from "./vendor/CSS3DRenderer.js?v=20261124
 import { buildChamber, CH } from "./mdt-chamber.js?v=20261124g";
 import { paintAvail, paintPresent, paintDiscuss, paintConsole, paintPlacard, TAB_LABEL, TAB_ORDER, patientNo } from "./mdt-screens.js?v=20261124g";
 import { paintMachine } from "./nexus-machines.js?v=20261126a";
-import { createOrders, createHud } from "./nexus-orders.js?v=20261203e";
+import { createOrders, createHud } from "./nexus-orders.js?v=20261203g";
 import { SECTIONS, buildSection, paintImage, paintEcg, hotspotAt, labsOf, sofaOf } from "./nexus-sections.js?v=20261124g";
 
 const $ = (s) => document.querySelector(s);
@@ -204,16 +204,36 @@ const nameLabel = { sp: null, key: "" };
 
 /* ================================================================ ICU devices (ventilator, IV pole, pumps) */
 const dev = createDevices(T, env);
-{ const put = (g, x, z) => { g.position.set(x, 0, z); g.rotation.y = Math.atan2(-x, -z); S.add(g); }; put(dev.vent, -3.7, -3.0); put(dev.pole, 3.7, -2.8); dev.vent.scale.setScalar(1.15); dev.pole.scale.setScalar(1.15); }     /* standing either side of his head */
+{ const put = (g, x, z) => { g.position.set(x, 0, z); g.rotation.y = Math.atan2(-x, -z); S.add(g); }; put(dev.vent, -3.7, -3.0); put(dev.pole, 3.7, -2.8); dev.vent.scale.setScalar(1.15); dev.pole.scale.setScalar(1.15); dev.vent.visible = false; }     /* standing either side of his head */
+/* the ventilator and the masks (ICU command-centre models: icu-assets/vent.glb, niv.glb, o2.glb). Like the dialysis machine they are not in the room
+   until they are ordered: a ventilator standing by would give a lung diagnosis away in a blind case.
+   Non-invasive ventilation or intubation brings the ventilator; NIV puts the full-face mask on the patient, oxygen puts on the oxygen mask. */
+const VENT_S = 1.1;
+const mach = { vent: new T.Group(), niv: new T.Group(), o2: new T.Group(), shown: {}, ready: {} };
+mach.vent.visible = false; S.add(mach.vent);
+const loadMach = (file, then) => new GLTFLoader().load(new URL("./icu-assets/" + file, import.meta.url).href, (gltf) => { gltf.scene.traverse((o) => { if (o.isMesh && o.material) { o.material.envMap = env; o.material.envMapIntensity = 0.7; } }); then(gltf.scene); }, undefined, () => {});
+{ loadMach("vent.glb", (m) => { m.scale.setScalar(VENT_S); m.position.y = 0.95 * VENT_S; mach.vent.add(m); const x = -3.9, z = -1.3; mach.vent.position.set(x, 0, z); mach.vent.rotation.y = Math.atan2(-x, 5 - z); mach.ready.vent = true; }); }
+{ const NS = 0.115; loadMach("niv.glb", (m) => { m.scale.setScalar(NS); mach.niv.add(m); mach.niv.position.set(0, 1.625, 0.2); mach.niv.visible = false; patient.add(mach.niv); mach.ready.niv = true; }); }
+{ const OS = 0.1; loadMach("o2.glb", (m) => { m.scale.setScalar(OS); mach.o2.add(m); mach.o2.position.set(0, 1.62, 0.16); mach.o2.visible = false; patient.add(mach.o2); mach.ready.o2 = true; }); }
+const ventPortWorld = (v) => mach.vent.localToWorld((v || new V()).set(-0.3 * VENT_S, 1.15 * VENT_S, 0.3 * VENT_S));
+function refreshMachines(t) {
+  const want = { vent: !!(eq.tube || eq.niv), niv: !!eq.niv, o2: !!eq.o2mask };
+  for (const k of ["vent", "niv", "o2"]) {
+    if (!mach.ready[k]) continue; const g = mach[k];
+    if (want[k] && !mach.shown[k]) { mach.shown[k] = t; g.visible = true; }
+    if (!want[k] && mach.shown[k]) { mach.shown[k] = 0; g.visible = false; }
+    if (want[k] && k === "vent") { const a = Math.min(1, (t - mach.shown[k]) / 0.7), e = 1 - Math.pow(1 - a, 3); g.scale.setScalar(0.05 + 0.95 * e); }
+  }
+}
 /* the dialysis machine (Dialysis_machine, a Meshy AI model): wheeled in beside the table once a dialysis catheter is in or dialysis is running.
    It is not there before: a machine in the room would give away a kidney diagnosis in a blind case. */
 const dial = { g: new T.Group(), led: null, ready: false, tubes: [], key: "" };
 dial.g.visible = false; S.add(dial.g);
-{ const DS = 0.82; new GLTFLoader().load(new URL("./icu-assets/dialysis.glb", import.meta.url).href, (gltf) => {
+{ const DS = 1.0; new GLTFLoader().load(new URL("./icu-assets/dialysis.glb", import.meta.url).href, (gltf) => {
     const m = gltf.scene; m.traverse((o) => { if (o.isMesh) { o.frustumCulled = true; if (o.material) { o.material.envMap = env; o.material.envMapIntensity = 0.7; } } });
     m.scale.setScalar(DS); m.position.y = 0.95 * DS; dial.g.add(m);
     dial.led = new T.Mesh(new T.SphereGeometry(0.022, 12, 8), new T.MeshBasicMaterial({ color: 0x3dff9a, toneMapped: false })); dial.led.position.set(0.0, 1.78 * DS, 0.0); dial.led.visible = false; dial.g.add(dial.led);
-    dial.g.position.set(3.55, 0, 0.8); dial.g.rotation.y = Math.atan2(-3.55, -0.8); dial.ready = true;
+    dial.g.position.set(3.9, 0, -1.3); dial.g.rotation.y = Math.atan2(-3.9, 1.3); dial.ready = true;
   }, undefined, () => {}); }
 const dialMat = [M(0xd9364a, { roughness: 0.35 }), M(0x3a7fd0, { roughness: 0.35 })];
 function refreshDial(on, running) {
@@ -221,7 +241,7 @@ function refreshDial(on, running) {
   dial.g.visible = !!on; dial.tubes.forEach((m) => { S.remove(m); m.geometry.dispose(); }); dial.tubes = [];
   if (dial.led) dial.led.visible = !!running; if (!on || !running) return;
   dial.g.updateMatrixWorld(true); patient.updateMatrixWorld(true);
-  const neck = patient.localToWorld(new V(0.06, 1.46, 0.1)), ports = [new V(0.33, 1.05, 0.22), new V(0.33, 0.88, 0.22)].map((p) => dial.g.localToWorld(p));
+  const neck = patient.localToWorld(new V(0.06, 1.46, 0.1)), ports = [new V(0.4, 1.28, 0.27), new V(0.4, 1.07, 0.27)].map((p) => dial.g.localToWorld(p));
   ports.forEach((a, k) => { const b = neck.clone().add(new V(0.03 * (k ? 1 : -1), 0, 0.02)), mid = a.clone().lerp(b, 0.5); mid.y = Math.max(a.y, b.y) + 0.25 - 0.1 * k;
     const m = new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3([a, a.clone().lerp(mid, 0.5).setY(a.y + 0.1), mid, mid.clone().lerp(b, 0.6).setY(b.y + 0.08), b]), 24, 0.008, 6), dialMat[k]); S.add(m); dial.tubes.push(m); });
 }
@@ -232,12 +252,12 @@ function setTube(k, a, b, lift, on) {
   const mid = a.clone().lerp(b, 0.5); mid.y = Math.max(a.y, b.y) + lift; const out = new V(mid.x, 0, mid.z); if (out.lengthSq() > 0.0001) mid.addScaledVector(out.normalize(), 0.35);
   const m = new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3([a, a.clone().lerp(mid, 0.5).setY(a.y + lift * 0.4), mid, mid.clone().lerp(b, 0.55).setY(b.y + lift * 0.3), b]), 24, k === "circ" ? 0.014 : 0.007, 6), tubeMat); S.add(m); tubes[k] = m;
 }
-let eq = { tube: false, oxygen: false, norepi: false, fluid: 0, abx: false, blood: false, dialysis: false, spo2: 98, rr: 16, saline: false, mannitol: false };
+let eq = { tube: false, niv: false, o2mask: false, oxygen: false, norepi: false, fluid: 0, abx: false, blood: false, dialysis: false, spo2: 98, rr: 16, saline: false, mannitol: false };
 function refreshTubes(force) {
-  const key = [turn.rotation.y.toFixed(2), eq.tube, eq.norepi, eq.fluid, eq.abx, eq.blood].join();
-  if (!force && key === tubes.ck) return; tubes.ck = key; patient.updateMatrixWorld(true); dev.vent.updateMatrixWorld(true); dev.pole.updateMatrixWorld(true);
+  const key = [turn.rotation.y.toFixed(2), eq.tube, eq.niv, eq.norepi, eq.fluid, eq.abx, eq.blood].join();
+  if (!force && key === tubes.ck) return; tubes.ck = key; patient.updateMatrixWorld(true); mach.vent.updateMatrixWorld(true); dev.pole.updateMatrixWorld(true);
   const mouth = patient.localToWorld(new V(0, 1.625, 0.09)), hand = patient.localToWorld(handTip.clone().multiplyScalar(0.92).add(new V(0, 0.02, 0.0)));
-  setTube("circ", dev.ventPort(new V()), mouth, 0.5, eq.tube);
+  setTube("circ", ventPortWorld(new V()), eq.niv ? patient.localToWorld(new V(0, 1.6, 0.27)) : mouth, 0.5, (eq.tube || eq.niv) && mach.ready.vent);
   setTube("iv", dev.polePort(new V()), hand, 0.3, eq.norepi || eq.fluid > 0 || eq.abx || eq.blood);
 }
 /* ================================================================ the patient's state, and what the screens show of it */
@@ -394,8 +414,8 @@ function tapAt(cx, cy) {
   const docs = []; remotes.forEach((r) => { if (r.doc && r.doc.group.visible) docs.push(r.doc.group); });
   const hd = ray.intersectObjects(docs, true)[0];
   if (hd) { let o = hd.object; while (o && !o.userData.sid) o = o.parent; const r = o && remotes.get(o.userData.sid); if (r) { card(`<b>Dr ${esc(r.info.name)}</b><span>${esc(specInfo(r.info.spec)[0])}${r.near ? " · at the table" : " · in the hall"}</span>`); return; } }
-  const hv = ray.intersectObjects([dev.vent, dev.pole], true)[0];
-  if (hv) { const isV = (() => { let o = hv.object; while (o) { if (o === dev.vent) return true; o = o.parent; } return false; })(); if (isV) card(`<b>Ventilator</b><span>${eq.tube ? "Connected through the endotracheal tube." : eq.oxygen ? "Standby. The patient is on oxygen." : "Standby. Intubate to connect it."}</span><div class="row"><button id="go1">Lung orders</button></div>`); else card(`<b>IV pole and pumps</b><span>${eq.norepi || eq.fluid || eq.abx || eq.blood ? "Running: " + [eq.norepi && "noradrenaline", eq.fluid && "fluid", eq.abx && "antibiotic", eq.blood && "blood"].filter(Boolean).join(", ") + "." : "Nothing is running yet."}</span><div class="row"><button id="go1">General orders</button></div>`); const b = $("#go1"); if (b) b.onclick = () => openOrders(isV ? "Lung" : "Orders"); return; }
+  const hv = ray.intersectObjects([mach.vent, dev.pole].filter((o) => o.visible), true)[0];
+  if (hv) { const isV = (() => { let o = hv.object; while (o) { if (o === mach.vent) return true; o = o.parent; } return false; })(); if (isV) card(`<b>Ventilator</b><span>${eq.tube ? "Connected through the endotracheal tube." : eq.niv ? "Connected through the full-face mask (non-invasive ventilation)." : "Standby."}</span><div class="row"><button id="go1">Lung orders</button></div>`); else card(`<b>IV pole and pumps</b><span>${eq.norepi || eq.fluid || eq.abx || eq.blood ? "Running: " + [eq.norepi && "noradrenaline", eq.fluid && "fluid", eq.abx && "antibiotic", eq.blood && "blood"].filter(Boolean).join(", ") + "." : "Nothing is running yet."}</span><div class="row"><button id="go1">General orders</button></div>`); const b = $("#go1"); if (b) b.onclick = () => openOrders(isV ? "Lung" : "Orders"); return; }
   const ho = ray.intersectObjects(organMeshes, false)[0];
   if (ho) { focusOrgan(ho.object.userData.organ); return; }
   if (ray.intersectObject(hitCyl, false)[0]) card(`<b>${SC ? "Patient " + patientNo(SC) + ", " + SC.age : "The patient"}</b><span>${SC ? (blindNow() ? "Undiagnosed. Ask, examine and investigate." : esc(SC.dx)) : "Waiting for the case."}</span><span>Tap an organ to go in close. Drag sideways on the patient to revolve the disc.</span>`);
@@ -634,7 +654,7 @@ addEventListener("keydown", (e) => { if (e.key === "Escape") { if (!$("#say").hi
 function openOrders(group) { const i = ordersTabs().findIndex((t) => t.id === group); enterScreen("orders", Math.max(0, i)); }
 
 /* ================================================================ the state from the Team room */
-const equipFrom = (p) => { const g = p.given || {}, any = (re) => Object.keys(g).some((k) => re.test(k) && g[k] > 0); return { tube: !!p.tube, oxygen: !!p.oxygen, spo2: Math.round(p.spo2), rr: p.rr, norepi: !!p.norepi, fluid: g["drug:fluids"] || 0, fluidMl: p.fluidMl || 0, abx: any(/^abx:/), blood: (g["drug:blood"] || 0) > 0 || (g["drug:mtp"] || 0) > 0, dialysis: !!p.dialysis, hdLine: !!p.hdLine, saline: (g["drug:saline3"] || 0) > 0, mannitol: (g["drug:mannitol"] || 0) > 0 }; };
+const equipFrom = (p) => { const g = p.given || {}, any = (re) => Object.keys(g).some((k) => re.test(k) && g[k] > 0); return { tube: !!p.tube, oxygen: !!p.oxygen, spo2: Math.round(p.spo2), rr: p.rr, norepi: !!p.norepi, fluid: g["drug:fluids"] || 0, fluidMl: p.fluidMl || 0, abx: any(/^abx:/), blood: (g["drug:blood"] || 0) > 0 || (g["drug:mtp"] || 0) > 0, dialysis: !!p.dialysis, hdLine: !!p.hdLine, niv: (g["proc:niv"] || 0) > 0 && !p.tube, o2mask: (g["proc:oxygen"] || 0) > 0 && !p.tube && !((g["proc:niv"] || 0) > 0) && !((g["proc:hfnc"] || 0) > 0), saline: (g["drug:saline3"] || 0) > 0, mannitol: (g["drug:mannitol"] || 0) > 0 }; };
 function apply(d) {
   mdt = { room: d.room || null, orders: d.orders || null, busy: !!d.busy, err: d.err || "", line: !!d.line };
   if (d.me) { if (d.me.name) myName = d.me.name; }
@@ -723,7 +743,7 @@ function loop(now) {
   Object.keys(organs).forEach((n) => { const o = organs[n], on = hot.has(n) || n === sel, base = 0.2; o.mesh.material.emissiveIntensity = base + (on ? 0.5 + 0.35 * Math.sin(t * 4) : 0); });
   if (shown || arrive.t > 0.2) dev.update(eq, t);
   if (nameLabel.sp) nameLabel.sp.material.opacity = clamp((Math.hypot(cam.position.x, cam.position.z) - 2.0) / 1.6, 0, 1);
-  refreshTubes(false); refreshDial(!!(eq.dialysis || eq.hdLine), !!eq.dialysis); if (dial.led && dial.led.visible) dial.led.material.color.setHex(Math.sin(t * 4) > 0 ? 0x3dff9a : 0x1a8f55);
+  refreshMachines(t); refreshTubes(false); refreshDial(!!(eq.dialysis || eq.hdLine), !!eq.dialysis); if (dial.led && dial.led.visible) dial.led.material.color.setHex(Math.sin(t * 4) > 0 ? 0x3dff9a : 0x1a8f55);
   /* the chamber: the rings revolve, the wall displays and the doctors' screens are redrawn */
   chamber.update(dt, t);
   wallLive.hr = disp.hr; wallLive.map = disp.map; wallLive.spo2 = disp.spo2; wallLive.rr = disp.rr; wallLive.temp = disp.temp; wallLive.lactate = disp.lactate; wallLive.k = disp.k; wallLive.cr = disp.cr; if (!document.hidden && !scr.on) updateWalls(t);

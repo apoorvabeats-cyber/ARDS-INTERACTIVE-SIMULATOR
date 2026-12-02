@@ -81,7 +81,6 @@ export function buildChamber(T, o) {
   mesh(new T.CylinderGeometry(R_DISC - 0.05, R_DISC - 0.05, CYL_H, 64, 1, true), new T.MeshBasicMaterial({ color: 0x8fe6ff, transparent: true, opacity: 0.045, blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide, toneMapped: false }), 0, TABLE_Y + 0.05 + CYL_H / 2, 0, hall);
   const scanM = new T.MeshBasicMaterial({ color: 0x7fe9ff, transparent: true, opacity: 0.6, blending: T.AdditiveBlending, depthWrite: false, toneMapped: false });
   const scan = tor(R_DISC - 0.06, 0.012, scanM, TABLE_Y + 0.1, hall);
-  tor(R_DISC - 0.06, 0.02, E(CW, 1.8), TABLE_Y + 0.05 + CYL_H, hall);
 
   /* ---- the three big curved displays on the far (north) wall ---- */
   const mkHero = (az, wid, pw, ph) => {
