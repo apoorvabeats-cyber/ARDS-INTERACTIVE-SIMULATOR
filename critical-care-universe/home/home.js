@@ -428,8 +428,9 @@ async function closeQuick() {
 const pP = $("#pProfile"), pS = $("#pSettings");
 function paintProfile() {
   const A = window.ccuAuth;   // signed in: the name comes from the account (never from the browser-only profile, never the email)
-  const shown = A ? (A.name || "My Account") : (prof.name || "Doctor");
-  $("#railName").textContent = shown; $("#railName").title = shown; $("#railId").textContent = A ? "Signed in" : (prof.id || "Tap to sign in");
+  const shown = A ? (A.name || "Add name") : (prof.name || "Doctor");
+  const idTxt = A ? (A.email || "Signed in") : (prof.id || "Tap to sign in");   // signed in: the account's own email, so it is clear who is signed in
+  $("#railName").textContent = shown; $("#railName").title = shown; $("#railId").textContent = idTxt; $("#railId").title = idTxt;
   $("#railAv").src = HEROES[avKey] ? heroThumb(avKey) : avKey ? avatarThumb(avKey) : new URL("./hero.jpg", import.meta.url).href;
   const who = A ? A.name : prof.name; $("#heroName").textContent = who ? "Welcome, " + who : "Welcome, Doctor"; $("#heroRole").textContent = HEROES[avKey] ? HEROES[avKey].label : avKey ? AVATARS[avKey].label : "Your doctor";
   $$(".avb", pP).forEach((b) => b.classList.toggle("on", b.dataset.k === avKey));
@@ -488,7 +489,7 @@ async function openFly(which) {
     const A = window.ccuAuth;
     $("#pfName").value = A ? A.name : prof.name; $("#pfId").value = A ? "" : prof.id; $("#pfMsg").hidden = true;
     $$("label[for=pfId], #pfId", pP).forEach((n) => { n.style.display = A ? "none" : ""; });   // signed in: no stale local login ID from another user
-    if (A) $(".sub", pP).textContent = "Your name is saved to your account. Your doctor is kept on this device.";
+    if (A) $(".sub", pP).textContent = (A.email ? "Signed in as " + A.email + ". " : "") + "Your name is saved to your account. Your doctor is kept on this device.";
     paintProfile();
   } else paintSettings();
   fly = which; el.hidden = false; $("#bProfile").classList.toggle("on", which === "profile"); $("#bSet").classList.toggle("on", which === "settings"); sfx("tick");
