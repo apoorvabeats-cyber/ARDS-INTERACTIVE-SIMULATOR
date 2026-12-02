@@ -3,8 +3,8 @@
    becomes  lab:cbc, lab:kft, lab:lft, img:cxr, abx:meropenem.
    It matches the longest known phrase first, repairs the usual speech-recognition slips (letters said one by one,
    brand names, near-misses), drops the filler, and says what it could not place. */
-import { CATALOGUE, BY_ID } from "./order-catalogue.js?v=20261203b";
-import { spokenDecimals, normaliseUnits, checkDose, derivedRate, isTreatment } from "./voice-safety.js?v=20261203b";
+import { CATALOGUE, BY_ID } from "./order-catalogue.js?v=20261203c";
+import { spokenDecimals, normaliseUnits, checkDose, derivedRate, isTreatment } from "./voice-safety.js?v=20261203c";
 
 const UNITS = "mg|mgs|mcg|mcgs|gamma|gammas|microgram|micrograms|g|gm|gms|gram|grams|ml|mls|cc|l|ltr|ltrs|lit|litre|litres|liter|liters|units?|iu|mmol|meq|mmhg|joules?|hours?|hrs?|minutes?|mins?";
 
@@ -89,6 +89,10 @@ export function tokenize(text, qs) {
 
 const SOUNDS_LIKE = new Set("proposal proposals proposed propose proposing analysis analyses analyse analyze analysing analyzing".split(" "));
 const VENT_TALK = new Set("adjustment adjustments waveform waveforms settings setting mode modes parameters asynchrony alarm alarms graphics pressures circuit associated weaning liberation dependent induced".split(" "));
+/* real clinical words that look like a treatment to a spelling check: "ejection" is not resection, "stenosis" is not a statin */
+const NOT_A_TREATMENT = new Set("ejection stenosis stenotic restenosis fraction readings reading diabetic thrombosis thrombotic antidiuretic expression expressions".split(" "));
+/* a treatment word followed by one of these is a measurement or a diagnosis, not the treatment: "oxygen delivery", "plasma exchange", "heparin-induced" */
+const NOT_WHEN_FOLLOWED = { oxygen: /^(?:delivery|consumption|extraction|content|saturation|saturations|index|cascade)$/, plasma: /^(?:exchange|volume|osmolality)$/, heparin: /^(?:induced)$/ };
 const STOP = new Set("| yet gluconate chloride sulphate sulfate hydrochloride acetate tartrate succinate gram grams gm gms mg mcg ml mls units unit litre litres liter liters bolus iv im doses tablet tablets she he they their checked sent given started please also urgent please a an the of for on in at to with and then also plus we i me us you your please kindly now stat urgent urgently immediately get do done order send start give put patient him her his hers it this that is are be ok okay sir doctor dr sister nurse as soon possible quickly fast first next after before right away request requesting ordering ordered organise organize arrange run check take make begin commence initiate administer apply set up out off again one two three four five six ten twenty thirty fifty hundred thousand million point per times every hourly hour hours minutes minute mins over dose dosage loading maintenance lets let need needs want would like can could should must have has just so yes yeah okay alright going will shall them they these those some any more another new fresh immediate emergency emergent additionally further continue keep sending giving doing getting starting putting taking making".split(" "));
 const NEG = new Set(["no", "not", "dont", "dont", "never", "cancel", "stop", "without", "avoid", "hold", "skip", "nope", "negative", "dontt"]);
 
@@ -202,6 +206,12 @@ export function parseOrders(text) {
       const win = tokens.slice(i, i + len); if (STOP.has(win[0]) || STOP.has(win[len - 1]) || NEG.has(win[0]) || win.includes("|")) continue;
       const id = fuzzyFind(win.join(" ")); if (id) found = { id, len, heard: win.join(" "), fuzzy: true };
     }
+    if (found && found.fuzzy && NOT_A_TREATMENT.has(found.heard)) { i += found.len; continue; }
+    if (found && NOT_WHEN_FOLLOWED[found.heard] && NOT_WHEN_FOLLOWED[found.heard].test(tokens[i + found.len] || "")) { i += found.len; continue; }
+    /* "after fluid resuscitation", "following intubation" say when to look again; they do not order the treatment */
+    if (found && isTreatment(found.id) && /^(?:after|following|during|post)$/.test(tokens[i - 1] || "") && !/^(?:start|give|begin|commence|order|do)$/.test(tokens[i - 2] || "")) { i += found.len; continue; }
+    /* "pulmonary artery catheter / pressure / wedge" is monitoring, not a CT pulmonary angiogram */
+    if (found && found.id === "img:ctpa" && found.heard === "pulmonary artery" && /^(?:catheter|catheters|pressure|pressures|occlusion|wedge|hypertension|flotation)$/.test(tokens[i + found.len] || "")) { i += found.len; continue; }
     /* a word that only SOUNDS like a treatment ("proposal" for propofol, "analysis" for dialysis) is never an order: it is offered as a button to tap */
     if (found && found.fuzzy && isTreatment(found.id) && SOUNDS_LIKE.has(found.heard)) { if (!clarify.some((c) => c.id === "did:" + found.id)) clarify.push({ id: "did:" + found.id, prompt: `Did you mean ${BY_ID[found.id].label}? Tap it, or say it again as an order.`, options: [{ id: found.id, label: BY_ID[found.id].label }] }); i += found.len; continue; }
     /* "ventilator adjustment", "ventilator waveforms", "ventilator-associated pneumonia" talk about the ventilator, they do not put the patient on it */

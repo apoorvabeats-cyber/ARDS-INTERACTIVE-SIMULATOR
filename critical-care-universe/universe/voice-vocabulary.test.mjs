@@ -7,18 +7,31 @@ import { understand } from "./voice-brain.js";
 import { isTreatment } from "./voice-safety.js";
 
 const read = (f) => fs.readFileSync(new URL("./voice-library/" + f, import.meta.url), "utf8");
+const FILES = ["clinical-vocabulary.txt", "clinical-questions.txt", "mdt-phrases-part2.txt", "terminology-part3.txt"];
+const isHeading = (x) => /^[A-Z][A-Z ,&\/—-]{6,}$/.test(x);
 function sentences() {
   const out = [];
-  for (const f of ["clinical-vocabulary.txt", "clinical-questions.txt"]) for (const raw of read(f).split("\n")) {
+  for (const f of FILES) for (const raw of read(f).split("\n")) {
     if (/^\s*\d+\.\s+[A-Z][A-Z ,&\/-]{6,}$/.test(raw)) continue;                        // a section heading
-    const m = raw.match(/^\s*\d+\.\s+(.{13,})$/); if (m) out.push(m[1].replace(/[“”]/g, "").trim());
+    const m = raw.match(/^\s*\d+\.\s+(.{13,})$/) || raw.match(/^\s*\*\s+(.{13,}[?.])\s*$/);   // "12. sentence" or "* sentence." (the "Additional expressions" lists)
+    if (m && !isHeading(m[1]) && /[?.]$/.test(m[1].trim())) out.push(m[1].replace(/[“”]/g, "").trim());
   }
   return out;
 }
+/* the comma-separated vocabulary paragraphs of part 3, and the "ABBR — meaning" glossary */
+function terms() {
+  const set = new Set();
+  for (const raw of read("terminology-part3.txt").split("\n")) {
+    if (/^\s*(?:\d+\.|\*|[A-Za-z0-9-]+ —)/.test(raw) || raw.length < 60 || !raw.includes(",")) continue;
+    for (const x of raw.replace(/\.$/, "").split(/,\s*/)) { const m = x.match(/^(.*?)\s*\(([^)]+)\)\s*$/); if (m) { set.add(m[1].trim()); set.add(m[2].trim()); } else set.add(x.trim()); }
+  }
+  return [...set].filter((x) => x.length > 1);
+}
+function glossary() { return read("terminology-part3.txt").split("\n").map((l) => l.match(/^([A-Za-z0-9-]+) — (.+)$/)).filter(Boolean).map((m) => [m[1], m[2]]); }
 const tx = (t) => (understand(t, {}).orders || []).filter((o) => isTreatment(o.id));
 const orders = (t) => (understand(t, {}).orders || []).map((o) => o.id);
 
-test("both libraries are read (about 380 sentences)", () => { assert.ok(sentences().length > 370, String(sentences().length)); });
+test("all four libraries are read (about 670 sentences, 550 terms, 50 abbreviations)", () => { assert.ok(sentences().length > 650, String(sentences().length)); assert.ok(terms().length > 500, String(terms().length)); assert.ok(glossary().length > 45, String(glossary().length)); });
 
 test("no sentence in the libraries throws", () => { for (const s of sentences()) assert.doesNotThrow(() => understand(s, {}), s); });
 
@@ -92,4 +105,37 @@ test("a spoken correction is read, reported and applied, and the transcript is k
 test("the new drugs go through the dose guard rails and the two-step confirmation", () => {
   const r = understand("give lidocaine 400 mg", {});
   assert.ok(r.orders[0].caution, "outside the usual range: a CHECK note at confirmation"); assert.ok(isTreatment("drug:lidocaine") && isTreatment("drug:bumetanide"));
+});
+
+test("the part 2 and part 3 sentences that used to propose a treatment are now only talk", () => {
+  for (const s of ["Repeat lactate after fluid resuscitation.", "Interpret the pulmonary artery catheter readings.", "Can we initiate a spontaneous awakening trial?", "Confirm central line position.",
+    "Verify endotracheal tube placement.", "Confirm the dialysis catheter position.", "MS: mitral stenosis or multiple sclerosis.", "EF: ejection fraction.", "check ejection fraction", "Review the patient again after the intervention."]) assert.deepEqual(tx(s), [], s);
+  assert.deepEqual(orders("Repeat lactate after fluid resuscitation."), ["lab:lactate"], "the lactate is still ordered");
+});
+test("a real order after 'after' still works, and 'initiate the patient' still means intubate", () => {
+  assert.ok(orders("start meropenem after cultures").includes("abx:meropenem"));
+  assert.ok(orders("give fluids after the line is in").includes("drug:fluids"));
+  assert.ok(orders("initiate the patient").includes("proc:intubate"));
+  assert.ok(orders("initiate meropenem").includes("abx:meropenem"));
+  assert.ok(orders("insert a central line").includes("proc:cvc"));
+});
+test("every vocabulary term, asked about or assessed, never proposes a treatment", () => {
+  const bad = [];
+  for (const w of terms()) for (const f of [(x) => `What is the ${x}?`, (x) => `Is there evidence of ${x}?`, (x) => `Evaluate for ${x}.`, (x) => `The patient has ${x}.`]) { const s = f(w); if (tx(s).length) bad.push(s + " -> " + tx(s).map((o) => o.id).join(",")); }
+  assert.deepEqual(bad, []);
+});
+test("every abbreviation in the glossary, asked about, never proposes a treatment", () => {
+  const bad = [];
+  for (const [ab, mean] of glossary()) for (const s of [`What is the ${ab}?`, `Check the ${ab}.`, `Is the ${ab} reliable?`, ...(tx(ab).length || tx(mean).length ? [] : [`${ab}: ${mean}.`])]) if (tx(s).length) bad.push(s + " -> " + tx(s).map((o) => o.id).join(","));
+  assert.deepEqual(bad, []);
+});
+test("an ambiguous abbreviation (PE, SBP, MS, SV, CI, EF) is never turned into a treatment (section 63)", () => {
+  for (const s of ["PE", "do a PE", "PE is suspected", "is it PE or pneumonia", "what is the SBP", "SBP", "MS", "what is the CI", "CI", "EF", "what is the SV", "do the SV"]) assert.deepEqual(tx(s), [], s);
+});
+test("clinical uncertainty words never turn a question into an order (section 42)", () => {
+  for (const w of ["Possibly", "Probably", "Most likely", "Less likely", "Cannot exclude", "Highly suspicious for", "Rule out", "Unlikely", "Suggestive of", "Consistent with", "In favour of", "Against the diagnosis", "Needs further evaluation", "Diagnosis remains uncertain", "Insufficient evidence", "Pending confirmation"])
+    for (const s of [`${w} sepsis`, `${w} pulmonary embolism`, `${w} cardiac tamponade`]) assert.deepEqual(tx(s), [], s);
+});
+test("conversation control and debate phrases never order anything", () => {
+  for (const s of ["Start the MDT discussion.", "Pause the discussion.", "Resume the discussion.", "Repeat the last response.", "Move to the next case.", "End the MDT discussion.", "Let us vote on the management strategy.", "Can we reach a consensus?", "I would not recommend that intervention at this stage.", "Ask the cardiologist.", "Let the nephrologist respond."]) assert.deepEqual(tx(s), [], s);
 });

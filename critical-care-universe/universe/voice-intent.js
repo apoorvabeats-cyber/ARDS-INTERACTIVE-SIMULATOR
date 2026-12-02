@@ -11,9 +11,9 @@
    Only an order reaches the order parser. Everything else is held, said back in plain words, and offered as a button.
    It also runs the meeting: "ask the intensivist", "call all specialists", "summarise the discussion", "assign tasks".
    No network, no model. The opinions of the specialists are worked out from the patient's numbers and are teaching aids, not advice. */
-import { parseOrders } from "./voice-orders.js?v=20261203b";
-import { BY_ID } from "./order-catalogue.js?v=20261203b";
-import { isInformationQuestion, isTreatment } from "./voice-safety.js?v=20261203b";
+import { parseOrders } from "./voice-orders.js?v=20261203c";
+import { BY_ID } from "./order-catalogue.js?v=20261203c";
+import { isInformationQuestion, isTreatment } from "./voice-safety.js?v=20261203c";
 
 /* ---------------------------------------------------------------- risk */
 export const HIGH_RISK = new Set(["proc:intubate", "proc:ecmo", "proc:pericard", "proc:evd", "proc:chestdrain", "proc:cardioversion", "proc:pacing", "proc:source", "proc:cath", "proc:trach", "proc:tips", "proc:balloon", "drug:alteplase", "drug:kcl", "drug:anaesthetic", "drug:mtp", "drug:adrenaline", "drug:amiodarone", "shock"]);
@@ -140,7 +140,7 @@ const RULEOUT = [
 /* A statement of findings or an assessment is a discussion point, not an order: "Patient is in diabetic ketoacidosis", "Assess fluid responsiveness",
    "Review the vasopressor requirement", "Monitor potassium during insulin therapy". Unless an order verb is said as well ("assess and start noradrenaline"),
    no treatment is proposed from it. Tests and scans in the same sentence still go through. */
-const DISCUSS = new RegExp("^(?:please |kindly |and |also |now )*(?:(?:assess|evaluate|review|monitor|calculate|reassess|discuss|identify|summari[sz]e|look for|look at|keep (?:a )?(?:close )?(?:eye|watch)|continue (?:close |to )?(?:hemodynamic |haemodynamic )?monitor\\w*|(?:patient|the patient|this patient|he|she|there (?:is|are)|no evidence|oxygen requirement|urine output|the (?:oxygen|pressor|vasopressor|fluid) requirement)\\b))|\\b(?:is|are) (?:progressively |now |still |steadily )?(?:increasing|decreasing|worsening|improving|rising|falling|developing|deteriorating)\\b");
+const DISCUSS = new RegExp("^(?:please |kindly |and |also |now )*(?:(?:assess|evaluate|review|monitor|calculate|reassess|discuss|identify|interpret|check (?:the |that |how |if |whether )?|summari[sz]e|(?:confirm|verify|check|ensure) (?:the |that |correct )?(?:[a-z-]+ ){0,4}(?:position|placement|tip|site)\\b|look for|look at|keep (?:a )?(?:close )?(?:eye|watch)|continue (?:close |to )?(?:hemodynamic |haemodynamic )?monitor\\w*|(?:patient|the patient|this patient|he|she|there (?:is|are)|no evidence|oxygen requirement|urine output|the (?:oxygen|pressor|vasopressor|fluid) requirement)\\b))|\\b(?:is|are) (?:progressively |now |still |steadily )?(?:increasing|decreasing|worsening|improving|rising|falling|developing|deteriorating)\\b");
 const ORDER_VERB = /\b(?:start|give|administer|put|begin|initiate|commence|intubate|order|prepare|set up|insert|place|infuse|increase|decrease|titrate|stop|hold|restart|resume|wean|extubate|proceed|bolus|transfuse|please do|go ahead)\b/;
 export const isDiscussion = (n) => DISCUSS.test(n) && !ORDER_VERB.test(n);
 
