@@ -11,9 +11,9 @@
    Only an order reaches the order parser. Everything else is held, said back in plain words, and offered as a button.
    It also runs the meeting: "ask the intensivist", "call all specialists", "summarise the discussion", "assign tasks".
    No network, no model. The opinions of the specialists are worked out from the patient's numbers and are teaching aids, not advice. */
-import { parseOrders } from "./voice-orders.js?v=20261202b";
-import { BY_ID } from "./order-catalogue.js?v=20261202b";
-import { isInformationQuestion, isTreatment } from "./voice-safety.js?v=20261202b";
+import { parseOrders } from "./voice-orders.js?v=20261203a";
+import { BY_ID } from "./order-catalogue.js?v=20261203a";
+import { isInformationQuestion, isTreatment } from "./voice-safety.js?v=20261203a";
 
 /* ---------------------------------------------------------------- risk */
 export const HIGH_RISK = new Set(["proc:intubate", "proc:ecmo", "proc:pericard", "proc:evd", "proc:chestdrain", "proc:cardioversion", "proc:pacing", "proc:source", "proc:cath", "proc:trach", "proc:tips", "proc:balloon", "drug:alteplase", "drug:kcl", "drug:anaesthetic", "drug:mtp", "drug:adrenaline", "drug:amiodarone", "shock"]);
@@ -137,6 +137,13 @@ const RULEOUT = [
   [/\bacs\b|infarct|\bmi\b|stemi|ischaemia of the heart/, [["img:ecg", "ECG"], ["lab:trop", "Troponin"]], "Repeat the ECG if the first is normal."],
 ];
 
+/* A statement of findings or an assessment is a discussion point, not an order: "Patient is in diabetic ketoacidosis", "Assess fluid responsiveness",
+   "Review the vasopressor requirement", "Monitor potassium during insulin therapy". Unless an order verb is said as well ("assess and start noradrenaline"),
+   no treatment is proposed from it. Tests and scans in the same sentence still go through. */
+const DISCUSS = new RegExp("^(?:please |kindly |and |also |now )*(?:(?:assess|evaluate|review|monitor|calculate|reassess|discuss|identify|summari[sz]e|look for|look at|keep (?:a )?(?:close )?(?:eye|watch)|continue (?:close |to )?(?:hemodynamic |haemodynamic )?monitor\\w*|(?:patient|the patient|this patient|he|she|there (?:is|are)|no evidence|oxygen requirement|urine output|the (?:oxygen|pressor|vasopressor|fluid) requirement)\\b))|\\b(?:is|are) (?:progressively |now |still |steadily )?(?:increasing|decreasing|worsening|improving|rising|falling|developing|deteriorating)\\b");
+const ORDER_VERB = /\b(?:start|give|administer|put|begin|initiate|commence|intubate|order|prepare|set up|insert|place|infuse|increase|decrease|titrate|stop|hold|restart|resume|wean|extubate|proceed|bolus|transfuse|please do|go ahead)\b/;
+export const isDiscussion = (n) => DISCUSS.test(n) && !ORDER_VERB.test(n);
+
 /* one sentence → its mode and what is left of it to act on */
 export function classify(sentence) {
   const raw = String(sentence || "").trim(); let n = norm(raw).trim(); const qm = /\?\s*$/.test(raw);
@@ -156,6 +163,7 @@ export function classify(sentence) {
   if (RE.consider.test(n)) return { mode: "consider", text: n };
   if (RE.recommend.test(n)) return { mode: "recommend", text: n };
   if (RE.prepare.test(n)) return { mode: "prepare", text: n };
+  if (isDiscussion(n)) return { mode: "discuss", text: n };
   return { mode: "direct", text: n, corrected };
 }
 
@@ -199,6 +207,7 @@ export function heldCard(H, c, P, n, sentence) {
     case "recommend": return { cards: [card(id, "Recorded as a recommendation", [what ? `Recommendation: ${what}.` : "Recommendation noted.", adv, "It is not an order yet. Say the order, or tap the button."], { tone: "info", actions: acts, ...say("Recorded as a recommendation. " + adv) })], negated: [] };
     case "prepare": return { cards: [card(id, "Preparing, not done yet", [what ? `Getting ready for ${what}: equipment, drugs and team.` : "Getting ready.", os.some((o) => isHigh(o.id)) ? "This is a high-risk step. It needs a confirmation to go ahead." : "Say it, or tap the button, when you want it done."], { tone: "info", actions: acts, ...say("Getting ready. Not done yet.") })], negated: [] };
     case "negative": case "prohibit": return { cards: [card(id, c.mode === "prohibit" ? "Understood: do not" : "Understood: not advised", [what ? `Not ordered: ${what}.` : "Understood. Nothing will be ordered for that.", "The team has it as a decision against."], { tone: "warn", ...say(what ? "Understood. Not " + what + "." : "Understood.") })], negated: r.orders.map((o) => o.label).concat(r.negated) };
+    case "discuss": { const tx = r.orders.filter((o) => isTreatment(o.id)); return { cards: [card(id, "Discussion point. Nothing ordered", [tx.length ? `${joinNames([...new Set(tx.map((o) => o.label))])} was mentioned, not ordered.` : "Noted as a statement.", "Say it as an order, for example ‘start …’, or tap the button, to do it."], { tone: "info", actions: actionsFor(tx.slice(0, 3), P, H), ...say("Noted. Nothing was ordered.") })], negated: [] }; }
     case "reverse": return { cards: [card("intent:reverse", "Reversal heard. Nothing changed", ["Nothing was ordered, so there is nothing to undo here.", "Say what you want now, for example ‘PEEP 8’ or ‘stop the infusion now’."], { tone: "info", ...say("Nothing was changed. Say what you want now.") })], negated: [] };
     case "reason": {
       const lines = [c.what]; let acts2 = [];
@@ -506,13 +515,14 @@ const DEFQ = /^\s*(?:what does|what do you mean|what is meant|define|meaning of|
 export function intent(H, raw, ctx) {
   const P = ctx.P || null, cards = [], orders = [], negated = [], pass = [], held = [], look = [];
   for (const s0 of sentences(raw)) for (const s of units(s0)) {
-    if (DEFQ.test(s) || (H.lexHit && H.lexHit(s))) { pass.push(s); continue; }   // a word asked about, or a glossary phrase: the lexicon answers it
+    if ((DEFQ.test(s) || (H.lexHit && H.lexHit(s))) && !isDiscussion(norm(s).trim()) && !RE.consider.test(norm(s).trim())) { pass.push(s); continue; }   // a word asked about, or a glossary phrase: the lexicon answers it
     const n = norm(s).trim(), m = meeting(H, n, P, ctx);
     if (m) { m.cards.forEach((c) => cards.push(c)); m.orders.forEach((o) => orders.push(o)); continue; }
     const c = classify(s);
     if (c.mode === "info") { look.push(s); continue; }
     if (c.mode === "direct") { pass.push(c.corrected ? c.text : s); continue; }
     if (c.mode === "question") { const r = labelsOf(s); if (!r.orders.length && !r.negated.length && !/^(?:stop|hold|withhold|discontinue|increase|reduce|decrease|titrate|start|give|switch|change|restart|resume|wean|extubate)\b/.test(n)) { pass.push(s); continue; } }   // an information question with no order in it belongs to the answers
+    if (c.mode === "discuss") { const r0 = labelsOf(s); if (!r0.orders.some((o) => isTreatment(o.id))) { pass.push(s); continue; } r0.orders.filter((o) => !isTreatment(o.id)).forEach((o) => orders.push(o)); }
     const h = heldCard(H, c, P, n, s); h.cards.forEach((x) => cards.push(x)); h.negated.forEach((x) => negated.push(x)); held.push({ mode: c.mode, text: s });
     if (c.mode !== "negative" && c.mode !== "prohibit" && c.mode !== "reverse" && c.mode !== "reason" && P) { try { const r = H.readClause(H.repair(s), ctx); if (r && r.cards) r.cards.forEach((x) => { if (!cards.some((y) => y.id === x.id)) cards.push(x); }); } catch (e) { /* the held card stands alone */ } }
   }
