@@ -3,12 +3,12 @@
                      and an arrow that sends them to the room.
      createHud():    the LCD that wakes up when something changes: vitals that go wrong on the left, abnormal results on the right,
                      normal results along the top, each with its own alarm. */
-import { parseOrders, toKind } from "./voice-orders.js?v=20261203e";
-import { understand, teamCards, questionIntent, whoShouldSpeak } from "./voice-brain.js?v=20261203e";
-import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261203e";
-import { isTreatment, confirmPrompt, pickTranscript } from "./voice-safety.js?v=20261203e";
-import { isHigh, hinglish } from "./voice-intent.js?v=20261203e";
-import { BY_ID } from "./order-catalogue.js?v=20261203e";
+import { parseOrders, toKind } from "./voice-orders.js?v=20261203g";
+import { understand, teamCards, questionIntent, whoShouldSpeak } from "./voice-brain.js?v=20261203g";
+import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261203g";
+import { isTreatment, confirmPrompt, pickTranscript } from "./voice-safety.js?v=20261203g";
+import { isHigh, hinglish } from "./voice-intent.js?v=20261203g";
+import { BY_ID } from "./order-catalogue.js?v=20261203g";
 
 const css = `
 #vc{position:fixed;z-index:7;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));width:min(760px,calc(100vw - 20px));display:grid;gap:7px;padding:10px 12px;border-radius:18px;background:linear-gradient(180deg,rgba(7,26,42,.93),rgba(3,14,24,.95));border:1px solid rgba(95,227,255,.38);box-shadow:0 0 28px rgba(95,227,255,.16),0 14px 40px rgba(0,0,0,.5);backdrop-filter:blur(10px);color:#dff6ff;font:13px/1.35 ui-sans-serif,system-ui,sans-serif}
@@ -108,6 +108,8 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
   root.innerHTML = `<div id="vans" aria-live="polite"></div><div id="vchips"></div><div id="vmeta"></div><div class="vrow"><button id="mic" type="button" aria-label="Hold to talk, or tap to start and stop">${MIC}</button><button id="vstop" type="button" aria-label="Stop listening" hidden>■</button><textarea id="vtext" rows="2" spellcheck="false" placeholder="Ask, or give an order: get an echo · start meropenem"></textarea><button id="vspk" type="button" aria-label="Speak the answers aloud" data-on="1">🔊</button><button id="vsend" type="button" aria-label="Send" disabled>➤</button></div>`;
   document.body.appendChild(root);
   const $ = (s) => root.querySelector(s), mic = $("#mic"), stopB = $("#vstop"), text = $("#vtext"), ans = $("#vans"), spk = $("#vspk"), chips = $("#vchips"), meta = $("#vmeta"), sendB = $("#vsend");
+  /* the phone keyboard pushes the page up; when it closes the page goes back where it was */
+  text.addEventListener("blur", () => { setTimeout(() => { try { window.scrollTo(0, 0); if (window.parent && window.parent !== window) window.parent.scrollTo(0, 0); } catch (e) { /* a different origin: nothing to do */ } }, 60); });
   const SR = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
   let committing = false, confirmSig = "", rec = null, wantOn = false, listening = false, locked = false, pressAt = 0, finalText = "", parsed = understand("", null), speak = true, removed = new Set(), choice = {}, volume = {}, extra = [], busyMsg = "", lastChips = "", lastMeta = "", selHeld = 0;
   const VOLS = [250, 500, 1000, 2000], vtext = (v) => (v >= 1000 ? v / 1000 + " L" : v + " mL"), needsVolume = (o) => o.id === "drug:fluids" && !(o.qty && (o.qty.ml != null || o.qty.rateMl != null)) && !volume[o.id];
