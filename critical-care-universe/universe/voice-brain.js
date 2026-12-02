@@ -6,10 +6,11 @@
      suggest  : the nearest sensible meanings, when the line fits neither, so there is never a dead end.
    It is a local reader: no network, no model. It knows the patient's numbers (ctx.P), the results that have come back, what has
    been given, and the trend (ctx.hist). It mends the usual speech-recognition slips ("initiate the patient" for "intubate the patient"). */
-import { parseOrders } from "./voice-orders.js?v=20261125a";
-import { BY_ID, CATALOGUE, LABS, PANELS } from "./order-catalogue.js?v=20261125a";
-import * as CB from "./clinical-brain.js?v=20261125a";
-import { intent, hinglish, tier, teamAnswer, questionIntent, isDeepQuestion, whoShouldSpeak } from "./voice-intent.js?v=20261125a";
+import { parseOrders } from "./voice-orders.js?v=20261202b";
+import { BY_ID, CATALOGUE, LABS, PANELS } from "./order-catalogue.js?v=20261202b";
+import * as CB from "./clinical-brain.js?v=20261202b";
+import { applyCorrections } from "./voice-safety.js?v=20261202b";
+import { intent, hinglish, tier, teamAnswer, questionIntent, isDeepQuestion, whoShouldSpeak } from "./voice-intent.js?v=20261202b";
 
 /* ---------------------------------------------------------------- 1. mending the speech */
 const REPAIRS = [
@@ -322,13 +323,17 @@ function engineHint(P, ctx) {
 
 export function understand(text, ctx) {
   ctx = ctx || {}; const P = ctx.P || null, raw = String(text || "").trim();
-  const out = { text: raw, orders: [], answers: [], unknown: [], negated: [], clarify: [], suggest: [], heard: "" };
+  const out = { text: raw, orders: [], answers: [], unknown: [], negated: [], clarify: [], suggest: [], heard: "", corrections: [], unresolved: [] };
   if (!raw) return out;
+  /* the transcript stays exactly as it was heard (out.text). A spoken correction ("not 0.1, make it 0.05") is read from it, reported, and never written over it. */
+  const C = applyCorrections(raw); out.corrections = C.corrections; out.unresolved = C.unresolved;
   /* layer 3: the meaning of each sentence. A question, a thought, a negative opinion or a what-if is answered and held; only an order goes on. */
-  const I = intent(helpers(), hinglish(raw), ctx); out.held = I.held;
+  const I = intent(helpers(), hinglish(C.text), ctx); out.held = I.held;
   I.cards.forEach((x) => { if (!out.answers.some((a) => a.id === x.id)) out.answers.push(x); }); out.negated.push(...I.negated);
   const fixed = repair(I.pass); out.heard = repair(hinglish(raw));
   const clauses = splitClauses(fixed), rest = []; let noted = false;
+  /* a question is answered from the lookups. It is never read as an order. */
+  if (I.look && P) for (const c of splitClauses(repair(I.look))) { const r = readClause(c, ctx); if (r.noted) noted = true; r.cards.forEach((x) => { if (!out.answers.some((a) => a.id === x.id)) out.answers.push(x); }); }
   for (const c of clauses) {
     if (!P) { rest.push(c); continue; }
     const r = readClause(c, ctx); if (r.noted) noted = true; r.cards.forEach((x) => { if (!out.answers.some((a) => a.id === x.id)) out.answers.push(x); });

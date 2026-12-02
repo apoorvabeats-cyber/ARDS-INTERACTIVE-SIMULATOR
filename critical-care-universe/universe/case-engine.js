@@ -114,6 +114,11 @@ function tri(spec, key) { const nm = NORMAL[key]; if (spec == null) return [nm, 
 const lerp3 = (t, s, h) => t[0] + (t[1] - t[0]) * s + (t[2] - t[0]) * h;
 
 /* ---------------------------------------------------------------- the patient, replayed */
+/* milrinone and levosimendan are inotropes in their own right. Where a case asks for "a vasopressor or inotrope" (dobutamine on its list), they meet that need.
+   They are never turned into a dobutamine order: the order, its label and its log line stay their own. */
+const INOTROPE_LIKE = { "drug:milrinone": "drug:dobut", "drug:levosimendan": "drug:dobut" };
+const meets = (nd, id) => (nd.any || []).includes(id) || (!!INOTROPE_LIKE[id] && (nd.any || []).includes(INOTROPE_LIKE[id]));
+
 export function Np(sc, actions, ms) {
   const c = CASE_BY_ID[sc.caseId] || CASES.find((x) => x.dx === sc.dx) || CASES[0], r = Math.max(0, ms | 0), Td = TD[c.diff] || 420000;
   const acts = [...(actions || [])].sort((a, b) => a.atMs - b.atMs);
@@ -160,7 +165,7 @@ export function Np(sc, actions, ms) {
   function needTime(nd) {
     if (nd.cover) { const have = new Set(); let t = null; for (const o of ord) { (COVER[o.id] || []).forEach((x) => have.add(x)); if (t == null && nd.cover.every((x) => have.has(x))) t = o.at; } return t; }
     if (nd.all) { let t = -1; for (const id of nd.all) { const o = ord.find((x) => x.id === id && x.at >= t); if (!o) return null; t = o.at; } return t; }
-    const hits = ord.filter((o) => nd.any.includes(o.id)); const need = nd.count || 1;
+    const hits = ord.filter((o) => meets(nd, o.id)); const need = nd.count || 1;
     return hits.length >= need ? hits[need - 1].at : null;
   }
   function refreshNeeds(t, a) {
@@ -199,7 +204,7 @@ export function Np(sc, actions, ms) {
 
     // the harm that comes with the wrong order
     const ch = (c.harm || {})[id] || (GLOBAL_HARM[id] && GLOBAL_HARM[id][3](vNow) ? GLOBAL_HARM[id] : null);
-    const indicated = c.needs.some((nd) => (nd.any || []).includes(id) || (nd.all || []).includes(id));
+    const indicated = c.needs.some((nd) => (nd.any || []).includes(id) || (nd.all || []).includes(id) || meets(nd, id));
     let harmed = false;
     if (ch && ch[0] > 0 && !(!(c.harm || {})[id] && indicated)) {
       const unless = ch[2];
@@ -261,6 +266,9 @@ export function Np(sc, actions, ms) {
       case "proc:pacing": case "proc:cardioversion": case "proc:balloon": case "proc:tips": case "proc:ngt": log.push({ t: T(t), text: `${who_} did ${lab}.` }); break;
       case "drug:norepi": st.norepi = true; log.push({ t: T(t), text: `${who_} started noradrenaline.` }); break;
       case "drug:vaso": st.vaso = true; log.push({ t: T(t), text: `${who_} added vasopressin.` }); break;
+      case "drug:dopamine": log.push({ t: T(t), text: `${who_} started dopamine${pl.dose ? " " + pl.dose : ""}. The room records it; the simulated patient does not model its effect yet.` }); break;
+      case "drug:milrinone": log.push({ t: T(t), text: `${who_} started milrinone${pl.dose ? " " + pl.dose : ""}. It is an inotrope and a vasodilator; the pressure can fall.` }); break;
+      case "drug:levosimendan": log.push({ t: T(t), text: `${who_} started levosimendan${pl.dose ? " " + pl.dose : ""}. It is an inotrope and a vasodilator; the pressure can fall.` }); break;
       case "drug:dobut": st.dobut = true; log.push({ t: T(t), text: `${who_} started dobutamine.` }); break;
       case "drug:adrenaline": st.norepi = true; log.push({ t: T(t), text: `${who_} started an adrenaline infusion.` }); break;
       case "drug:fluids": { const tot = fluidTotal(), what = fluidName(pl.say), amt = pl.ml ? volText(pl.ml) + " of " : "", more = pl.ml && tot > pl.ml ? ` ${volText(tot)} in total so far.` : "";

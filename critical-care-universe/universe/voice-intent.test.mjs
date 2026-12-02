@@ -41,7 +41,7 @@ test("a held sentence offers a button; a risky one needs a second tap", () => {
   const { ctx } = mk("cap", [], 90000);
   const u = understand("should we intubate", ctx), a = u.answers.find((x) => x.id.startsWith("intent:question"));
   assert.ok(a.actions.length && a.actions[0].order === "proc:intubate" && a.actions[0].confirm === true);
-  const f = understand("what if we give fluids", ctx).answers[0]; assert.equal(f.actions[0].order, "drug:fluids"); assert.ok(!f.actions[0].confirm);
+  const f = understand("what if we give fluids", ctx).answers[0]; assert.equal(f.actions[0].order, "drug:fluids"); assert.ok(f.actions[0].confirm);   // Phase 2: every treatment, not only the high-risk ones, asks for a second tap
   for (const id of ["proc:intubate", "proc:pericard", "proc:cardioversion", "drug:alteplase", "drug:kcl", "shock"]) assert.ok(isHigh(id), id);
   assert.ok(!isHigh("lab:cbc"));
 });
