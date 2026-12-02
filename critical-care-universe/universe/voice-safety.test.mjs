@@ -202,7 +202,7 @@ test("similar-sounding drugs are not swapped", () => {
   same("start vasopressin", "drug:vaso");
 });
 test("a drug is not reported under another drug's name", () => {
-  const o = one("start milrinone", "drug:dobut"); assert.equal(o.heard, "milrinone");   // the room is told what was said, not 'dobutamine'
+  const o = one("start milrinone", "drug:milrinone"); assert.equal(o.heard, "milrinone");   // the room is told what was said, and it is its own order, not 'dobutamine'
 });
 
 /* ================================================================ 7. every treatment is confirmed */
@@ -313,4 +313,67 @@ test("in the room engine, isosorbide meets the same case need as nitroglycerin (
   assert.ok(!left("drug:nitrate").includes("nit"), "nitroglycerin meets the nitrate need");
   assert.ok(!left("drug:isosorbide").includes("nit"), "isosorbide meets it too");
   assert.ok(left("drug:furosemide").includes("nit"), "another drug does not");
+});
+
+/* ================================================================ milrinone and levosimendan are not dobutamine */
+test("milrinone and levosimendan are their own drugs and never become a dobutamine order", () => {
+  const ids = (t) => parseOrders(t).orders.map((o) => o.id);
+  assert.deepEqual(ids("start milrinone"), ["drug:milrinone"]);
+  assert.deepEqual(ids("start levosimendan"), ["drug:levosimendan"]);
+  assert.deepEqual(ids("milrinone infusion 0.375 mcg/kg/min"), ["drug:milrinone"]);
+  assert.deepEqual(ids("simdax"), ["drug:levosimendan"]);
+  assert.deepEqual(ids("primacor"), ["drug:milrinone"]);
+  assert.deepEqual(ids("start dobutamine"), ["drug:dobut"]);
+  assert.deepEqual(ids("milrinone and dobutamine"), ["drug:milrinone", "drug:dobut"]);
+  for (const t of ["start milrinone", "start levosimendan", "levosimendan 0.1 mcg/kg/min", "milrinone 0.5 mcg/kg/min"]) assert.ok(!ids(t).includes("drug:dobut"), t);
+  assert.equal(BY_ID["drug:milrinone"].label, "Milrinone"); assert.equal(BY_ID["drug:levosimendan"].label, "Levosimendan");
+  assert.ok(!BY_ID["drug:dobut"] || !/milrinone|levosimendan/i.test(JSON.stringify(BY_ID["drug:dobut"])), "no milrinone/levosimendan left on the dobutamine row");
+  assert.ok(isTreatment("drug:milrinone") && isTreatment("drug:levosimendan"), "both need confirmation");
+  assert.match(confirmPrompt(parseOrders("start milrinone 0.375 mcg/kg/min").orders), /Milrinone 0\.375 mcg\/kg\/min/);
+  assert.doesNotMatch(confirmPrompt(parseOrders("start milrinone").orders), /obutamine/);
+  assert.equal(parseOrders("levosimendan 2 mg").orders[0].incomplete.code, "unit", "a wrong shape is refused, not guessed");
+  assert.equal(parseOrders("milrinone 0.375 mcg/kg/min").orders[0].incomplete, undefined);
+});
+test("in the room engine, milrinone logs as milrinone, meets a 'vasopressor or inotrope' need, and does not start dobutamine", () => {
+  const sc = Dp(1, ["intensivist", "cardiologist", "pulmonologist", "nephrologist"], { caseId: "cardiogenic", noRemember: true, recent: [] });
+  const A = (atMs, kind) => ({ atMs, userId: "u-c", name: "Dr C", specialty: "cardiologist", kind, payload: { dose: "0.375 mcg/kg/min" } });
+  const r = Np(sc, [A(20000, "drug:milrinone")], 120000), text = r.log.map((l) => l.text).join(" | ");
+  assert.match(text, /started milrinone 0\.375 mcg\/kg\/min/); assert.doesNotMatch(text, /dobutamine/i);
+  assert.ok(!r.left.some((n) => n.id === "press"), "the inotrope need is met");
+  const l = Np(sc, [A(20000, "drug:levosimendan")], 120000); assert.match(l.log.map((x) => x.text).join(" | "), /started levosimendan/);
+  assert.ok(Np(sc, [A(20000, "drug:furosemide")], 120000).left.some((n) => n.id === "press"), "another drug does not meet it");
+});
+
+/* ================================================================ potassium: a duration is a rate, never a way round the rate check */
+test("potassium with a duration is checked as the hourly rate it works out to", () => {
+  const o = (t) => parseOrders(t).orders[0];
+  const a = o("potassium 40 mmol over 4 hours");
+  assert.equal(a.incomplete, undefined); assert.equal(a.caution, undefined); assert.match(a.qtyText, /= 10 mmol\/h/);
+  const b = o("potassium 80 mmol over 1 hour");
+  assert.equal(b.incomplete.code, "range"); assert.match(b.incomplete.prompt, /80 mmol over 1 h = 80 mmol\/h/); assert.match(b.incomplete.prompt, /never above 40/);
+  assert.equal(o("potassium 40 mmol over 2 hours").caution, undefined);            // 20 mmol/h, the top of the usual range
+  assert.match(o("potassium 40 mmol over 1 hour").caution, /40 mmol over 1 h = 40 mmol\/h/);   // 40 mmol/h: allowed only with the ICU warning
+  assert.match(o("potassium 40 mmol over 1 hour").caution, /ICU, central line, continuous ECG/);
+  assert.match(o("potassium 60 mmol over 2 hours").caution, /30 mmol\/h/);
+  assert.equal(o("potassium 40 mmol over 30 minutes").incomplete.code, "range");     // 80 mmol/h
+  assert.equal(o("give potassium 80 mmol over 60 minutes").incomplete.code, "range");
+  assert.equal(o("potassium 40 mmol over half an hour").incomplete.code, "range");
+  assert.equal(o("potassium 40 mmol over four hours").incomplete, undefined);        // spoken numbers
+  assert.equal(o("potassium 20 mEq over 2 hours").incomplete, undefined);
+  assert.equal(o("potassium 40 mmol over 48 hours").incomplete, undefined);          // slow is not unsafe: asks for a check only
+  assert.ok(o("potassium 40 mmol over 48 hours").caution);
+});
+test("no wording about duration gets potassium past the rate check", () => {
+  const o = (t) => parseOrders(t).orders[0];
+  for (const t of ["potassium 80 mmol", "potassium 80 mmol quickly", "potassium 80 mmol stat", "potassium 80 mmol as a bolus", "potassium 40 mmol over 0 hours", "potassium 40 mmol over 4 hours and over 1 hour", "potassium 40 mmol in 500 ml"]) assert.equal(o(t).incomplete.code, "rate", t);
+  assert.equal(o("potassium 80 mmol in 500 ml over 1 hour").incomplete.code, "range", "a volume does not excuse the dose check");
+  assert.equal(o("potassium 120 mmol over 1 hour").incomplete.code, "range");
+  assert.equal(o("potassium 80 mmol per hour").incomplete.code, "range");
+  assert.equal(o("potassium 10 mmol per hour over 4 hours").incomplete, undefined, "a stated rate is the rate");
+  assert.equal(o("potassium 60 mmol per hour over 4 hours").incomplete.code, "range", "a stated rate is still checked when a duration is added");
+});
+test("a volume never lets a drug skip its dose check, but still excuses a plain fluid", () => {
+  assert.equal(parseOrders("vasopressin 3 units per minute in 50 ml").orders[0].incomplete.code, "range");
+  assert.equal(parseOrders("norad 5 in 50 ml").orders[0].incomplete.code, "unit");
+  assert.equal(parseOrders("give 500 ml saline over 1 hour").orders[0].incomplete, undefined);
 });

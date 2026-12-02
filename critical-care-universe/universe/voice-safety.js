@@ -137,17 +137,27 @@ const RANGES = {
   "drug:atropine": [R("mg", false, null, 0.2, 3)],
   "drug:succinylcholine": [R("mg", true, null, 0.5, 2, false)],
   "drug:rocuronium": [R("mg", true, null, 0.3, 1.5, false)],
-  "drug:kcl": [R("mmol", false, "hr", 1, 20, true, 40), R("meq", false, "hr", 1, 20, true, 40), R("mmol", false, null, 5, 80, false), R("meq", false, null, 5, 80, false)],
+  "drug:milrinone": [R("mcg", true, "min", 0.1, 1, false), R("mcg", true, null, 10, 100, false)],
+  "drug:levosimendan": [R("mcg", true, "min", 0.05, 0.3, false), R("mcg", true, null, 6, 24, false)],
+  "drug:kcl": [R("mmol", false, "hr", 1, 20, true, 40), R("meq", false, "hr", 1, 20, true, 40)],
 };
 const NOTE = { "drug:kcl": "Above 20 mmol/h is only for a life-threatening arrhythmia: ICU, central line, continuous ECG, potassium every hour." };
 /* drugs where a wrong unit is the danger: any dose shape with no rule is refused, not passed */
-const STRICT = new Set(["drug:kcl", "drug:norepi", "drug:dopamine", "drug:dobut", "drug:adrenaline", "drug:vaso", "drug:nitrate"]);
+const STRICT = new Set(["drug:kcl", "drug:milrinone", "drug:levosimendan", "drug:norepi", "drug:dopamine", "drug:dobut", "drug:adrenaline", "drug:vaso", "drug:nitrate"]);
 const PER_SAY = { min: "minute", hr: "hour", day: "day" };
 const sayShape = (r) => r.unit + (r.perKg ? "/kg" : "") + (r.per ? "/" + (r.per === "hr" ? "h" : r.per) : "");
-const SHOW_AS = { "drug:kcl": "potassium chloride", "drug:norepi": "noradrenaline", "drug:phenylephrine": "phenylephrine", "drug:insulin": "insulin", "drug:dexmedetomidine": "dexmedetomidine", "drug:heparin": "heparin", "drug:amiodarone": "amiodarone", "drug:furosemide": "furosemide", "drug:mgso4": "magnesium sulphate", "drug:adenosine": "adenosine", "drug:atropine": "atropine", "drug:succinylcholine": "succinylcholine", "drug:rocuronium": "rocuronium", "drug:dopamine": "dopamine", "drug:dobut": "dobutamine", "drug:adrenaline": "adrenaline", "drug:vaso": "vasopressin", "drug:nitrate": "nitroglycerin" };
+const SHOW_AS = { "drug:milrinone": "milrinone", "drug:levosimendan": "levosimendan", "drug:kcl": "potassium chloride", "drug:norepi": "noradrenaline", "drug:phenylephrine": "phenylephrine", "drug:insulin": "insulin", "drug:dexmedetomidine": "dexmedetomidine", "drug:heparin": "heparin", "drug:amiodarone": "amiodarone", "drug:furosemide": "furosemide", "drug:mgso4": "magnesium sulphate", "drug:adenosine": "adenosine", "drug:atropine": "atropine", "drug:succinylcholine": "succinylcholine", "drug:rocuronium": "rocuronium", "drug:dopamine": "dopamine", "drug:dobut": "dobutamine", "drug:adrenaline": "adrenaline", "drug:vaso": "vasopressin", "drug:nitrate": "nitroglycerin" };
 
 /* dose = { value, unit: "mcg"|"mg"|"g"|"units"|"gamma", perKg, per: "min"|"hr"|"day"|null } */
-export function checkDose(id, dose, bareNumber, hasOver) {
+/* A potassium amount with a duration is checked as the hourly rate it works out to: 40 mmol over 4 hours is 10 mmol/h, 80 mmol over 1 hour is 80 mmol/h.
+   A duration that cannot be worked out (not a number, or two of them) is never a way round the rate check. */
+const isMol = (d) => d && (d.unit === "mmol" || d.unit === "meq");
+const r2 = (x) => Math.round(x * 100) / 100;
+export function derivedRate(id, dose, overH) {
+  if (id !== "drug:kcl" || !isMol(dose) || dose.per || !(overH > 0)) return null;
+  const v = r2(dose.value / overH); return { value: v, unit: dose.unit, text: v + " " + dose.unit + "/h", from: dose.value + " " + dose.unit + " over " + r2(overH) + " h" };
+}
+export function checkDose(id, dose, bareNumber, overH) {
   const name = SHOW_AS[id] || "this drug";
   if (dose && dose.unit === "gamma") return { code: "gamma", prompt: `"${dose.value} gamma": did you mean ${dose.value} mcg/kg/min? Say the unit in full.` };
   if (!dose) {
@@ -155,14 +165,19 @@ export function checkDose(id, dose, bareNumber, hasOver) {
     return null;
   }
   if (INFUSION_ONLY.has(id) && !dose.per) return { code: "rate", prompt: `${name} ${dose.value} ${dose.unit}: per kg per minute, per minute or per hour? Say the rate in full.` };
-  if (id === "drug:kcl" && (dose.unit === "mmol" || dose.unit === "meq") && !dose.per && !hasOver) return { code: "rate", prompt: `${name} ${dose.value} ${dose.unit}: how fast? Say it per hour, or over how many hours.` };
+  let shown = null;
+  if (id === "drug:kcl" && isMol(dose) && !dose.per) {
+    const d = derivedRate(id, dose, overH);
+    if (!d) return { code: "rate", prompt: `${name} ${dose.value} ${dose.unit}: how fast? Say it per hour, or over how many hours (one duration, as a number).` };
+    shown = d.from + " = " + d.text; dose = { value: d.value, unit: d.unit, perKg: false, per: "hr" };
+  }
   const rules = RANGES[id];
   if (rules) {
     const hit = rules.find((r) => r.unit === dose.unit && !!r.perKg === !!dose.perKg && (r.per || null) === (dose.per || null));
     if (hit) {
       const out = dose.value < hit.lo || dose.value > hit.hi, sh = sayShape(hit), tail = NOTE[id] && dose.value > hit.hi ? " " + NOTE[id] : "";
-      if (out && hit.v && (dose.value < hit.lo || hit.cap == null || dose.value > hit.cap)) return { code: "range", prompt: `${dose.value} ${sh} is outside the usual range for ${name} (${hit.lo} to ${hit.hi} ${sh}${hit.cap ? ", never above " + hit.cap : ""}). Say a dose within that range.` };
-      if (out) return { code: "caution", caution: true, prompt: `${dose.value} ${sh} is outside the usual range for ${name} (${hit.lo} to ${hit.hi} ${sh}). Check it before confirming.${tail}` };
+      if (out && hit.v && ((dose.value < hit.lo && id !== "drug:kcl") || (dose.value > hit.hi && (hit.cap == null || dose.value > hit.cap)))) return { code: "range", prompt: `${shown || dose.value + " " + sh} is outside the usual range for ${name} (${hit.lo} to ${hit.hi} ${sh}${hit.cap ? ", never above " + hit.cap : ""}). Say a dose within that range.` };
+      if (out) return { code: "caution", caution: true, prompt: `${shown || dose.value + " " + sh} is outside the usual range for ${name} (${hit.lo} to ${hit.hi} ${sh}). Check it before confirming.${tail}` };
     } else if (STRICT.has(id)) return { code: "unit", prompt: `${name} is not given in ${dose.value} ${dose.unit}${dose.perKg ? "/kg" : ""}${dose.per ? "/" + dose.per : ""}. Usual: ${rules.filter((r) => r.v || true).map(sayShape).join(" or ")}. Say it again with one of these.` };
   }
   if (!(dose.value > 0)) return { code: "value", prompt: `The dose of ${name} was not clear. Say it again.` };

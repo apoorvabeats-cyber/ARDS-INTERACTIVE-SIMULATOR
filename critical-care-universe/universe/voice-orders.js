@@ -4,7 +4,7 @@
    It matches the longest known phrase first, repairs the usual speech-recognition slips (letters said one by one,
    brand names, near-misses), drops the filler, and says what it could not place. */
 import { CATALOGUE, BY_ID } from "./order-catalogue.js?v=20261202b";
-import { spokenDecimals, normaliseUnits, checkDose } from "./voice-safety.js?v=20261202b";
+import { spokenDecimals, normaliseUnits, checkDose, derivedRate } from "./voice-safety.js?v=20261202b";
 
 const UNITS = "mg|mgs|mcg|mcgs|gamma|gammas|microgram|micrograms|g|gm|gms|gram|grams|ml|mls|cc|l|ltr|ltrs|lit|litre|litres|liter|liters|units?|iu|mmol|meq|mmhg|joules?|hours?|hrs?|minutes?|mins?";
 
@@ -227,12 +227,13 @@ const NOT_A_DOSE_BEFORE = new Set(["bed", "room", "bay", "number", "bench", "age
 function askAboutDoses(orders, tokens) {
   orders.forEach((o, k) => {
     if (!/^(?:drug:|abx:)/.test(o.id) || !o.at) return;
-    if (o.qty && o.qty.ml != null) return;
+    if (o.qty && o.qty.ml != null && FLUIDLIKE.test(o.id)) return;      // a volume only excuses a fluid: it never lets a drug skip its dose check
     let bare = null; const [s0, e0] = o.at, prevEnd = k > 0 && orders[k - 1].at ? orders[k - 1].at[1] : 0, nextStart = k + 1 < orders.length && orders[k + 1].at ? orders[k + 1].at[0] : tokens.length;
     for (let i = e0; i < Math.min(e0 + 4, nextStart, tokens.length) && bare == null; i += 1) { if (tokens[i] === "|") break; if (/^\d+(\.\d+)?$/.test(tokens[i]) && !NOT_A_DOSE_AFTER.has(tokens[i + 1]) && !NOT_A_DOSE_BEFORE.has(tokens[i - 1])) bare = tokens[i]; }
     for (let i = s0 - 1; i >= Math.max(s0 - 2, prevEnd) && bare == null; i -= 1) { if (tokens[i] === "|") break; if (/^\d+(\.\d+)?$/.test(tokens[i]) && !NOT_A_DOSE_AFTER.has(tokens[i + 1]) && !NOT_A_DOSE_BEFORE.has(tokens[i - 1])) bare = tokens[i]; }
     if (o.dupDose) { o.incomplete = { code: "two", prompt: `Two doses were heard for ${o.label}. Which one do you want?` }; return; }
-    const chk = checkDose(o.id, o.dose || null, o.dose ? null : bare, !!(o.qty && o.qty.over));
+    const over = o.qty && o.qty.over ? (o.qty.overMany ? NaN : o.qty.overH) : null, chk = checkDose(o.id, o.dose || null, o.dose ? null : bare, over);
+    const eff = o.dose && !chk ? derivedRate(o.id, o.dose, over) : null; if (eff && o.qtyText) o.qtyText += " (= " + eff.text + ")";
     if (chk && chk.caution) o.caution = chk.prompt; else if (chk) o.incomplete = chk;
   });
 }
@@ -268,7 +269,7 @@ function attach(o, q) {
     if (o.dose) { o.dupDose = true; return; }                       // a second dose for the same drug is a question, not an overwrite
     o.dose = q.dose; t.dose = q.text; if (q.kind === "mass" && q.mg != null) t.mg = q.mg; if (q.kind === "units" && !q.perKg && !q.rate) t.units = q.value;
   }
-  else if (q.kind === "time") t.over = q.text;
+  else if (q.kind === "time") { if (t.over) t.overMany = true; else { t.over = q.text; t.overH = /^h/.test(q.unit) ? q.value : q.value / 60; } }
 }
 export function qtyText(t) {
   if (!t) return "";
