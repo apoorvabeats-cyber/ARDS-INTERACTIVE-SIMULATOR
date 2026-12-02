@@ -12,7 +12,12 @@
 // Secrets (Edge Functions > Secrets):
 //   OPENAI_API_KEY      (NEW, required)  your OpenAI key. It lives only here, as a secret. It is never sent to a browser and never logged.
 //   ALLOWED_ORIGINS     (already set for admin-beta) must include https://criticalcareuniverse.in (and any other site that uses the app)
-//   OPENAI_TRANSCRIBE_MODEL (optional)   default gpt-4o-transcribe. whisper-1 also works.
+//   ADMIN_EMAILS       (already set for admin-beta) who may use transcription while TRANSCRIBE_MODE is not "all"
+//   TRANSCRIBE_MODE    (optional) "admins" (the default) = only the administrators in ADMIN_EMAILS may transcribe, everyone else is told it is
+//                      not open yet and the app falls back to browser dictation. Set it to "all" ONLY after you have tried it yourself
+//                      and seen it work against the real OpenAI API. Any other value is treated as "admins".
+//   OPENAI_TRANSCRIBE_MODEL (optional) default gpt-4o-transcribe. "gpt-transcribe" (OpenAI's newer model) is also supported; the older
+//                      models (gpt-4o-transcribe, gpt-4o-mini-transcribe, whisper-1) are scheduled by OpenAI to shut down on 26 Feb 2027.
 // Injected by Supabase automatically (never set by hand): SUPABASE_URL and the public key (SUPABASE_PUBLISHABLE_KEYS or SUPABASE_ANON_KEY).
 //
 // Who may call it: a signed-in user whose beta_access row says "approved" (checked with the user's own token under row-level security).
@@ -43,6 +48,16 @@ const ID_SHAPE = /^[A-Za-z0-9_-]{8,64}$/;
 // Spelling hints only: they help the model write drug names and units the way the order parser reads them. They are not orders.
 const PROMPT = "ICU doctors giving orders in English with Hindi words. Drugs and units: noradrenaline, norepinephrine, adrenaline, vasopressin, dopamine, dobutamine, milrinone, levosimendan, nitroglycerin, isosorbide, phenylephrine, insulin, potassium chloride, meropenem, piperacillin tazobactam, furosemide, amiodarone, mcg/kg/min, mcg per minute, units per hour, mmol per hour, mEq, mg, grams, millilitres.";
 
+// Strict list of administrator emails. null = unreadable, and then nothing is allowed in "admins" mode (fail closed).
+const EMAIL = /^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$/;
+function parseAdmins(raw: string): string[] | null {
+  if (!raw || !raw.trim()) return null;
+  const out: string[] = [];
+  for (const p of raw.split(",").map((x) => x.trim())) { if (!p || p.length > 254 || !EMAIL.test(p)) return null; out.push(p.toLowerCase()); }
+  return out.length <= 50 ? out : null;
+}
+const PROMPT_NEW = "An ICU doctor giving treatment orders aloud, in English with some Hindi words.";
+const KEYWORDS = ["noradrenaline", "norepinephrine", "adrenaline", "vasopressin", "dopamine", "dobutamine", "milrinone", "levosimendan", "nitroglycerin", "isosorbide", "phenylephrine", "insulin", "potassium chloride", "meropenem", "piperacillin tazobactam", "furosemide", "amiodarone", "mcg/kg/min", "mmol per hour", "units per hour"];
 export type Deps = { fetch: typeof fetch; now: () => number; env: (k: string) => string };
 const real: Deps = { fetch: (...a) => fetch(...a), now: () => Date.now(), env };
 
@@ -82,7 +97,11 @@ export async function handle(req: Request, d: Deps = real): Promise<Response> {
     if (r.status === 401 || r.status === 403) return json(req, d, { ok: false, error: "unauthenticated" }, 401);
     if (!r.ok) return json(req, d, { ok: false, error: "auth_unavailable" }, 503);
     const u = await r.json(); uid = typeof u?.id === "string" ? u.id : "";
-    if (!uid || !u.email_confirmed_at && !u.confirmed_at) return json(req, d, { ok: false, error: "forbidden" }, 403);
+    if (!uid || (!u.email_confirmed_at && !u.confirmed_at)) return json(req, d, { ok: false, error: "forbidden" }, 403);
+    if (d.env("TRANSCRIBE_MODE").trim().toLowerCase() !== "all") {                       // staged roll-out: administrators only, until it has been tried for real
+      const admins = parseAdmins(d.env("ADMIN_EMAILS")), email = typeof u?.email === "string" ? u.email.toLowerCase() : "";
+      if (!admins || !email || !admins.includes(email)) { audit("refused", { reason: "not_enabled" }); return json(req, d, { ok: false, error: "not_enabled" }, 403); }
+    }
   } catch { return json(req, d, { ok: false, error: "auth_unavailable" }, 503); }
   try {
     const r = await d.fetch(url + "/rest/v1/beta_access?select=access_status&user_id=eq." + encodeURIComponent(uid) + "&limit=1", { headers: { Authorization: "Bearer " + token, apikey: pub } });
@@ -122,7 +141,10 @@ async function transcribe(req: Request, d: Deps, apiKey: string, blob: Blob, typ
   const model = d.env("OPENAI_TRANSCRIBE_MODEL") || "gpt-4o-transcribe";
   const fd = new FormData();
   fd.append("file", new File([blob], "audio." + (EXT[type] ?? "webm"), { type }));
-  fd.append("model", model); fd.append("language", "en"); fd.append("response_format", "json"); fd.append("temperature", "0"); fd.append("prompt", PROMPT);
+  fd.append("model", model);
+  if (/^gpt-transcribe/.test(model)) {                                  // the newer model: languages[] (never both), keywords[], no temperature or response_format
+    fd.append("languages[]", "en"); fd.append("prompt", PROMPT_NEW); for (const k of KEYWORDS) fd.append("keywords[]", k);
+  } else { fd.append("language", "en"); fd.append("response_format", "json"); fd.append("temperature", "0"); fd.append("prompt", PROMPT); }
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), LIMITS.openaiMs), t0 = d.now();
   try {
     const r = await d.fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: "Bearer " + apiKey }, body: fd, signal: ctl.signal });

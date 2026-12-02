@@ -34,6 +34,7 @@ export const MESSAGES = {
   unsupported_type: "This browser's audio format is not accepted. Type the order instead.",
   unauthenticated: "Your sign-in has expired. Sign in again.",
   forbidden: "This account is not approved for voice transcription.",
+  not_enabled: "Voice transcription is not open to your account yet. Browser dictation is used instead.",
   rate_limited: "Too many recordings in a minute. Wait a moment.",
   not_deployed: "Voice transcription is not switched on yet. Browser dictation is used instead.",
   server_misconfigured: "Voice transcription is not set up correctly. Browser dictation is used instead.",
@@ -42,7 +43,7 @@ export const MESSAGES = {
 };
 /* which failures are worth a Retry of the same recording, and which should fall back to the browser's own dictation */
 export const RETRYABLE = new Set(["offline", "timeout", "busy", "upstream_unavailable", "auth_unavailable", "unknown"]);
-export const FALL_BACK = new Set(["not_deployed", "server_misconfigured"]);
+export const FALL_BACK = new Set(["not_deployed", "server_misconfigured", "not_enabled"]);
 export const messageFor = (code) => MESSAGES[code] || MESSAGES.unknown;
 
 export const newId = (crypto_) => { try { const a = new Uint8Array(12); (crypto_ || globalThis.crypto).getRandomValues(a); return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join(""); } catch (e) { return String(Date.now()) + Math.random().toString(16).slice(2, 10); } };

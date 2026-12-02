@@ -3,7 +3,7 @@
    treatment) is the Phase 2 code, tested in voice-safety.test.mjs; the last test here proves a transcript goes through it and sends nothing. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pickMime, canRecord, readStoredToken, transcribeEndpoint, createTranscriber, createRecorder, messageFor, cleanTranscript, MESSAGES, REC } from "./voice-record.js";
+import { pickMime, canRecord, readStoredToken, transcribeEndpoint, createTranscriber, createRecorder, messageFor, cleanTranscript, MESSAGES, REC, FALL_BACK } from "./voice-record.js";
 import { understand } from "./voice-brain.js";
 import { confirmPrompt, isTreatment } from "./voice-safety.js";
 
@@ -136,7 +136,7 @@ test("a recording stops itself at the limit", async () => {
 });
 
 /* ---------------------------------------------------------------- the Edge Function */
-const ENV = { OPENAI_API_KEY: "sk-test-SECRET-1234", SUPABASE_URL: "https://p.supabase.co", SUPABASE_ANON_KEY: "pub", ALLOWED_ORIGINS: "https://criticalcareuniverse.in" };
+const ENV = { OPENAI_API_KEY: "sk-test-SECRET-1234", SUPABASE_URL: "https://p.supabase.co", SUPABASE_ANON_KEY: "pub", ALLOWED_ORIGINS: "https://criticalcareuniverse.in", TRANSCRIBE_MODE: "all", ADMIN_EMAILS: "d@x.in" };
 let uidN = 0;
 function world(over = {}) {
   const uid = "user-" + ++uidN, calls = [], o = { status: "approved", openai: () => new Response(JSON.stringify({ text: "start norad 0.05 mcg/kg/min" }), { status: 200 }), authStatus: 200, env: ENV, now: Date.now(), ...over };
@@ -236,4 +236,42 @@ test("a transcript is only text: it goes through the Phase 2 checks and proposes
   assert.equal(heard("potassium 80 mmol over 1 hour").orders[0].incomplete.code, "range");
   const o = heard("start milrinone 0.375 mcg/kg/min").orders; assert.ok(isTreatment(o[0].id)); assert.match(confirmPrompt(o.map((x) => ({ ...x }))), /Press ➤ again to confirm/);
   assert.equal(typeof a.orders[0].id, "string"); assert.equal("post" in a, false);
+});
+
+/* ---------------------------------------------------------------- staged roll-out and model choice */
+const openaiCalls = (w) => w.calls.filter((c) => c.u.includes("api.openai.com"));
+test("edge: staged roll-out - the default is administrators only; everyone else is refused before OpenAI", async () => {
+  for (const mode of ["", "admins", "ALL?", "true", undefined]) {
+    const w = world({ env: { ...ENV, TRANSCRIBE_MODE: mode ?? "", ADMIN_EMAILS: "someone.else@x.in" } });
+    const r = await edge.handle(post(), w.deps);
+    assert.equal(r.status, 403, String(mode)); assert.equal((await body(r)).error, "not_enabled"); assert.equal(openaiCalls(w).length, 0);
+  }
+  const ok = world({ env: { ...ENV, TRANSCRIBE_MODE: "", ADMIN_EMAILS: "Other@x.in, D@X.IN" } });
+  assert.equal((await edge.handle(post(), ok.deps)).status, 200, "an administrator may use it before the roll-out (case-insensitive)"); assert.equal(openaiCalls(ok).length, 1);
+});
+test("edge: staged roll-out fails closed when the administrator list is missing or unreadable", async () => {
+  for (const raw of ["", "   ", "not an email", "d@x.in,,", "d@x.in; e@x.in"]) {
+    const w = world({ env: { ...ENV, TRANSCRIBE_MODE: "admins", ADMIN_EMAILS: raw } });
+    const r = await edge.handle(post(), w.deps); assert.equal(r.status, 403, JSON.stringify(raw)); assert.equal(openaiCalls(w).length, 0);
+  }
+});
+test("edge: TRANSCRIBE_MODE=all opens it to approved beta users only (an unapproved user is still refused)", async () => {
+  const a = world({ env: { ...ENV, ADMIN_EMAILS: "nobody@x.in" } }); assert.equal((await edge.handle(post(), a.deps)).status, 200);
+  const b = world({ status: "pending", env: { ...ENV, ADMIN_EMAILS: "nobody@x.in" } }); assert.equal((await edge.handle(post(), b.deps)).status, 403); assert.equal(openaiCalls(b).length, 0);
+});
+test("edge: the token is validated server-side with Supabase Auth, so it works with legacy JWT verification off; a forged token never reaches OpenAI", async () => {
+  const w = world({ authStatus: 401 }); const r = await edge.handle(post({ token: "forged.forged.forged" }), w.deps);
+  assert.equal(r.status, 401); assert.equal(openaiCalls(w).length, 0);
+  const good = world(); await edge.handle(post(), good.deps);
+  const au = good.calls.find((c) => c.u.includes("/auth/v1/user")); assert.ok(au, "calls Supabase Auth getUser itself"); assert.equal(au.init.headers.Authorization, "Bearer aaa.bbb.ccc");
+  assert.ok(good.calls.findIndex((c) => c.u.includes("/auth/v1/user")) < good.calls.findIndex((c) => c.u.includes("api.openai.com")), "validated before OpenAI");
+});
+test("edge: the request to OpenAI matches the model - gpt-4o-transcribe uses language, gpt-transcribe uses languages[] (never both)", async () => {
+  const fields = async (model) => { const w = world({ env: { ...ENV, ...(model ? { OPENAI_TRANSCRIBE_MODEL: model } : {}) } }); await edge.handle(post(), w.deps); const fd = openaiCalls(w)[0].init.body; return { fd, keys: [...fd.keys()] }; };
+  const a = await fields(""); assert.equal(a.fd.get("model"), "gpt-4o-transcribe"); assert.equal(a.fd.get("language"), "en"); assert.ok(!a.keys.includes("languages[]"));
+  const b = await fields("gpt-transcribe"); assert.equal(b.fd.get("model"), "gpt-transcribe"); assert.ok(!b.keys.includes("language")); assert.equal(b.fd.get("languages[]"), "en");
+  assert.ok(b.fd.getAll("keywords[]").includes("noradrenaline")); assert.ok(!b.keys.includes("temperature")); assert.ok(!b.keys.includes("response_format"));
+});
+test("client: not_enabled falls back to browser dictation", () => {
+  assert.ok(FALL_BACK.has("not_enabled")); assert.ok(messageFor("not_enabled").length > 10);
 });
