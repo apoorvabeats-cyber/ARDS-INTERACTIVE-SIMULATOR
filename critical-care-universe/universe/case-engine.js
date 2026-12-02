@@ -116,7 +116,7 @@ const lerp3 = (t, s, h) => t[0] + (t[1] - t[0]) * s + (t[2] - t[0]) * h;
 /* ---------------------------------------------------------------- the patient, replayed */
 /* milrinone and levosimendan are inotropes in their own right. Where a case asks for "a vasopressor or inotrope" (dobutamine on its list), they meet that need.
    They are never turned into a dobutamine order: the order, its label and its log line stay their own. */
-const INOTROPE_LIKE = { "drug:milrinone": "drug:dobut", "drug:levosimendan": "drug:dobut" };
+const INOTROPE_LIKE = { "drug:milrinone": "drug:dobut", "drug:levosimendan": "drug:dobut", "drug:bumetanide": "drug:furosemide", "drug:lidocaine": "drug:amiodarone" };   // bumetanide is a loop diuretic and lidocaine an antiarrhythmic: they meet the same need and carry the same harm as furosemide and amiodarone, but are never called by those names
 const meets = (nd, id) => (nd.any || []).includes(id) || (!!INOTROPE_LIKE[id] && (nd.any || []).includes(INOTROPE_LIKE[id]));
 
 export function Np(sc, actions, ms) {
@@ -203,7 +203,7 @@ export function Np(sc, actions, ms) {
     const lab = labelOf(id), vNow = vit(t, true);
 
     // the harm that comes with the wrong order
-    const ch = (c.harm || {})[id] || (GLOBAL_HARM[id] && GLOBAL_HARM[id][3](vNow) ? GLOBAL_HARM[id] : null);
+    const ch = (c.harm || {})[id] || (c.harm || {})[INOTROPE_LIKE[id]] || (GLOBAL_HARM[id] && GLOBAL_HARM[id][3](vNow) ? GLOBAL_HARM[id] : null);
     const indicated = c.needs.some((nd) => (nd.any || []).includes(id) || (nd.all || []).includes(id) || meets(nd, id));
     let harmed = false;
     if (ch && ch[0] > 0 && !(!(c.harm || {})[id] && indicated)) {
@@ -267,6 +267,8 @@ export function Np(sc, actions, ms) {
       case "drug:norepi": st.norepi = true; log.push({ t: T(t), text: `${who_} started noradrenaline.` }); break;
       case "drug:vaso": st.vaso = true; log.push({ t: T(t), text: `${who_} added vasopressin.` }); break;
       case "drug:dopamine": log.push({ t: T(t), text: `${who_} started dopamine${pl.dose ? " " + pl.dose : ""}. The room records it; the simulated patient does not model its effect yet.` }); break;
+      case "drug:bumetanide": log.push({ t: T(t), text: `${who_} gave bumetanide${pl.dose ? " " + pl.dose : ""}. It is a loop diuretic, used like furosemide.` }); break;
+      case "drug:lidocaine": log.push({ t: T(t), text: `${who_} gave lidocaine${pl.dose ? " " + pl.dose : ""}. It is an antiarrhythmic, used like amiodarone in this room.` }); break;
       case "drug:milrinone": log.push({ t: T(t), text: `${who_} started milrinone${pl.dose ? " " + pl.dose : ""}. It is an inotrope and a vasodilator; the pressure can fall.` }); break;
       case "drug:levosimendan": log.push({ t: T(t), text: `${who_} started levosimendan${pl.dose ? " " + pl.dose : ""}. It is an inotrope and a vasodilator; the pressure can fall.` }); break;
       case "drug:dobut": st.dobut = true; log.push({ t: T(t), text: `${who_} started dobutamine.` }); break;

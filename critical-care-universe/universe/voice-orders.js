@@ -3,8 +3,8 @@
    becomes  lab:cbc, lab:kft, lab:lft, img:cxr, abx:meropenem.
    It matches the longest known phrase first, repairs the usual speech-recognition slips (letters said one by one,
    brand names, near-misses), drops the filler, and says what it could not place. */
-import { CATALOGUE, BY_ID } from "./order-catalogue.js?v=20261202b";
-import { spokenDecimals, normaliseUnits, checkDose, derivedRate } from "./voice-safety.js?v=20261202b";
+import { CATALOGUE, BY_ID } from "./order-catalogue.js?v=20261203a";
+import { spokenDecimals, normaliseUnits, checkDose, derivedRate, isTreatment } from "./voice-safety.js?v=20261203a";
 
 const UNITS = "mg|mgs|mcg|mcgs|gamma|gammas|microgram|micrograms|g|gm|gms|gram|grams|ml|mls|cc|l|ltr|ltrs|lit|litre|litres|liter|liters|units?|iu|mmol|meq|mmhg|joules?|hours?|hrs?|minutes?|mins?";
 
@@ -87,6 +87,8 @@ export function tokenize(text, qs) {
   return out;
 }
 
+const SOUNDS_LIKE = new Set("proposal proposals proposed propose proposing analysis analyses analyse analyze analysing analyzing".split(" "));
+const VENT_TALK = new Set("adjustment adjustments waveform waveforms settings setting mode modes parameters asynchrony alarm alarms graphics pressures circuit associated weaning liberation dependent induced".split(" "));
 const STOP = new Set("| yet gluconate chloride sulphate sulfate hydrochloride acetate tartrate succinate gram grams gm gms mg mcg ml mls units unit litre litres liter liters bolus iv im doses tablet tablets she he they their checked sent given started please also urgent please a an the of for on in at to with and then also plus we i me us you your please kindly now stat urgent urgently immediately get do done order send start give put patient him her his hers it this that is are be ok okay sir doctor dr sister nurse as soon possible quickly fast first next after before right away request requesting ordering ordered organise organize arrange run check take make begin commence initiate administer apply set up out off again one two three four five six ten twenty thirty fifty hundred thousand million point per times every hourly hour hours minutes minute mins over dose dosage loading maintenance lets let need needs want would like can could should must have has just so yes yeah okay alright going will shall them they these those some any more another new fresh immediate emergency emergent additionally further continue keep sending giving doing getting starting putting taking making".split(" "));
 const NEG = new Set(["no", "not", "dont", "dont", "never", "cancel", "stop", "without", "avoid", "hold", "skip", "nope", "negative", "dontt"]);
 
@@ -200,6 +202,10 @@ export function parseOrders(text) {
       const win = tokens.slice(i, i + len); if (STOP.has(win[0]) || STOP.has(win[len - 1]) || NEG.has(win[0]) || win.includes("|")) continue;
       const id = fuzzyFind(win.join(" ")); if (id) found = { id, len, heard: win.join(" "), fuzzy: true };
     }
+    /* a word that only SOUNDS like a treatment ("proposal" for propofol, "analysis" for dialysis) is never an order: it is offered as a button to tap */
+    if (found && found.fuzzy && isTreatment(found.id) && SOUNDS_LIKE.has(found.heard)) { if (!clarify.some((c) => c.id === "did:" + found.id)) clarify.push({ id: "did:" + found.id, prompt: `Did you mean ${BY_ID[found.id].label}? Tap it, or say it again as an order.`, options: [{ id: found.id, label: BY_ID[found.id].label }] }); i += found.len; continue; }
+    /* "ventilator adjustment", "ventilator waveforms", "ventilator-associated pneumonia" talk about the ventilator, they do not put the patient on it */
+    if (found && found.id === "proc:intubate" && VENT_TALK.has(tokens[i + found.len])) { i += found.len; continue; }
     if (found && found.id.startsWith("lab:") && (tokens[i - 1] === "for" || (tokens[i - 1] === "the" && tokens[i - 2] === "for"))) { i += found.len; continue; }
     if (found && found.id === "lab:lyte" && found.heard === "potassium" && potassiumIsGiven(tokens, i, found.len, qs)) found.id = "drug:kcl";
     if (found) {

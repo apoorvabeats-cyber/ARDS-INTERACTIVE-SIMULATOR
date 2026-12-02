@@ -95,7 +95,7 @@ export function isInformationQuestion(sentence) {
   if (/^(?:why|what|how|when|where|who|whom|which|whose)\b/.test(n)) return true;
   if (/^(?:is|are|am|was|were|can|could|would|will|may|might|shall|should)\b/.test(n)) return true;
   if (new RegExp(`^(?:has|have|had)\\s+${SUBJ}\\b`).test(n)) return true;
-  if (new RegExp(`^(?:do|does|did)\\s+(?:you|we|he|she|it|they|i|this|that|there)\\b`).test(n) && !/^do (?:not|n't)/.test(n)) return true;
+  if (new RegExp(`^(?:do|does|did)\\s+(?:you|we|he|she|it|they|i|this|that|there|everyone|anyone|the|patient|my|his|her|our)\\b`).test(n) && !/^do (?:not|n't)/.test(n) && !/^do the (?:ecg|abg|echo|x ?ray|cxr|scan|ct)\\b/.test(n)) return true;
   if (/^(?:tell me|explain|any idea|any thoughts)\b/.test(n)) return true;
   return false;
 }
@@ -132,6 +132,8 @@ const RANGES = {
   "drug:heparin": [R("units", true, "hr", 5, 30, false), R("units", true, null, 20, 100)],
   "drug:amiodarone": [R("mg", false, null, 50, 450), R("mg", false, "min", 0.25, 1, false)],
   "drug:furosemide": [R("mg", false, null, 10, 250), R("mg", false, "hr", 1, 40, false)],
+  "drug:bumetanide": [R("mg", false, null, 0.5, 10, false)],
+  "drug:lidocaine": [R("mg", false, null, 50, 150, false), R("mg", false, "min", 1, 4, false)],
   "drug:mgso4": [R("g", false, null, 0.5, 8)],
   "drug:adenosine": [R("mg", false, null, 3, 18)],
   "drug:atropine": [R("mg", false, null, 0.2, 3)],

@@ -3,12 +3,12 @@
                      and an arrow that sends them to the room.
      createHud():    the LCD that wakes up when something changes: vitals that go wrong on the left, abnormal results on the right,
                      normal results along the top, each with its own alarm. */
-import { parseOrders, toKind } from "./voice-orders.js?v=20261202b";
-import { understand, teamCards, questionIntent, whoShouldSpeak } from "./voice-brain.js?v=20261202b";
-import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261202b";
-import { isTreatment, confirmPrompt, pickTranscript } from "./voice-safety.js?v=20261202b";
-import { isHigh, hinglish } from "./voice-intent.js?v=20261202b";
-import { BY_ID } from "./order-catalogue.js?v=20261202b";
+import { parseOrders, toKind } from "./voice-orders.js?v=20261203a";
+import { understand, teamCards, questionIntent, whoShouldSpeak } from "./voice-brain.js?v=20261203a";
+import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261203a";
+import { isTreatment, confirmPrompt, pickTranscript } from "./voice-safety.js?v=20261203a";
+import { isHigh, hinglish } from "./voice-intent.js?v=20261203a";
+import { BY_ID } from "./order-catalogue.js?v=20261203a";
 
 const css = `
 #vc{position:fixed;z-index:7;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));width:min(760px,calc(100vw - 20px));display:grid;gap:7px;padding:10px 12px;border-radius:18px;background:linear-gradient(180deg,rgba(7,26,42,.93),rgba(3,14,24,.95));border:1px solid rgba(95,227,255,.38);box-shadow:0 0 28px rgba(95,227,255,.16),0 14px 40px rgba(0,0,0,.5);backdrop-filter:blur(10px);color:#dff6ff;font:13px/1.35 ui-sans-serif,system-ui,sans-serif}
@@ -125,7 +125,7 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
     const bits = [];
     if (parsed.suggest.length && !orders.length && !parsed.answers.length) chHtml += `<span class="lead">Did you mean</span>` + parsed.suggest.map((x, i) => `<span class="ch sg" data-sg="${i}">${esc(x.label)}</span>`).join("");
     if (parsed.unknown.length && (orders.length || parsed.answers.length)) bits.push(`Also heard: <b>${esc(parsed.unknown.join(" ").slice(0, 80))}</b>`);
-    if (parsed.held && parsed.held.length) bits.push(`Not an order: ${esc([...new Set(parsed.held.map((h) => ({ question: "a question", consider: "a thought", recommend: "a recommendation", hypo: "a what-if", prepare: "preparation", negative: "a negative opinion", prohibit: "a prohibition", reverse: "a reversal", reason: "reasoning" })[h.mode] || h.mode))].join(", "))}`);
+    if (parsed.held && parsed.held.length) bits.push(`Not an order: ${esc([...new Set(parsed.held.map((h) => ({ question: "a question", consider: "a thought", recommend: "a recommendation", hypo: "a what-if", prepare: "preparation", negative: "a negative opinion", prohibit: "a prohibition", reverse: "a reversal", reason: "reasoning", discuss: "a discussion point" })[h.mode] || h.mode))].join(", "))}`);
     if (parsed.corrections && parsed.corrections.length) bits.push(`Heard a correction: ${esc(parsed.corrections.map((c) => c.from + " → " + c.to).join(", "))}. Your words are unchanged.`);
     if (parsed.unresolved && parsed.unresolved.length) bits.push(esc(parsed.unresolved.join(" ")));
     if (parsed.negated.length) bits.push(`Left out as you said no: ${esc(parsed.negated.join(", "))}`);
