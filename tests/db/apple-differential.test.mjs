@@ -6,11 +6,12 @@ import * as official from '@apple/app-store-server-library';
 import * as jsrsasign from 'jsrsasign';
 import { makePureAppleLib } from '../../supabase/functions/_shared/applepure.mjs';
 import { X509Certificate } from 'node:crypto';
-import { makeAppleVerifier, chooseAppleLib, probeX509, AppleVerifyError } from '../../supabase/functions/_shared/applejws.mjs';
+import { AppleVerifyError } from '../../supabase/functions/_shared/appleerror.mjs';
+import { makeAppleVerifier, chooseAppleLib, probeX509 } from '../../supabase/functions/_shared/applejws.mjs';
 import { makePki, txPayload, notificationPayload, renewalPayload, BUNDLE, APP_ID } from './apple-pki.mjs';
 
 const pure = makePureAppleLib(jsrsasign), DAY = 864e5;
-const build = (lib, pki, o = {}) => makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID, environments: ['Sandbox', 'Production'], rootsDer: [pki.rootDer], trustedSha256: [pki.rootSha256], onlineChecks: false, ...o });
+const build = (lib, pki, o = {}) => makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID, environments: ['Sandbox', 'Production'], rootsDer: [pki.rootDer], trustedSha256: [pki.rootSha256], onlineChecks: false, jsr: jsrsasign, ...o });
 const outcome = async (fn) => { try { const r = await fn(); return 'ok:' + (r.tx?.transactionId ?? r.renewal?.originalTransactionId ?? r.notificationType); } catch (e) { return 'err:' + (e.code ?? e.message) + (e.retryable ? ':retryable' : ''); } };
 // A damaged certificate or an unreadable signed date is refused by both; which of the two refusal codes (bad_certificate / signature_or_chain_invalid) is reported can differ (OpenSSL and jsrsasign
 // notice damage at different moments; the official library skips the date check when signedDate is unreadable, the pure verifier refuses). ACCEPT vs REFUSE never differs.

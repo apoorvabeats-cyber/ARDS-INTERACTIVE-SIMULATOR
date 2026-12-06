@@ -39,6 +39,26 @@ await ocspCase('OCSP: revoked intermediate refused', 'inter', { code: 'certifica
 { const sv = createServer((q, r) => { q.resume(); r.writeHead(500); r.end('boom'); }); await new Promise((r) => sv.listen(0, '127.0.0.1', r)); closers.push(() => new Promise((r) => sv.close(r)));
   const pki = makePki({ ocsp: `http://127.0.0.1:${sv.address().port}/` }); add({ name: 'OCSP: HTTP 500 is retryable', ...mk(pki), online: true, expect: { code: 'verification_unavailable', retryable: true } }); }
 
+
+// 3. certificate-status FRESHNESS (answers built by tests/db/mkocsp.py, served over HTTP): the same policy must hold under Deno, for every backend
+const pyOcspCase = async (name, leafOpts, expect) => {
+  const [pl, pi] = await freePorts(2); const pki = makePki({ ocspLeaf: `http://127.0.0.1:${pl}/`, ocspInter: `http://127.0.0.1:${pi}/` });
+  const answer = (which, o) => execFileSync('python3', ['-W', 'ignore', join(HERE, '../db/mkocsp.py'), JSON.stringify({ dir: pki.dir, which, ...o })], { maxBuffer: 1 << 24 });
+  const serve = async (port, body) => { const sv = createServer((q, r) => { q.resume(); q.on('end', () => { r.writeHead(200, { 'Content-Type': 'application/ocsp-response' }); r.end(body); }); }); await new Promise((r) => sv.listen(port, '127.0.0.1', r)); closers.push(() => new Promise((r) => { sv.closeAllConnections?.(); sv.close(r); })); };
+  await serve(pl, answer('leaf', leafOpts)); await serve(pi, answer('inter', {}));
+  add({ name, ...mk(pki), online: true, expect });
+};
+await pyOcspCase('OCSP freshness: fresh answer accepted', {}, { ok: true });
+await pyOcspCase('OCSP freshness: 2-day-old answer refused', { thisUpdate: -172800, nextUpdate: -86400 }, { code: 'certificate_status_failed' });
+await pyOcspCase('OCSP freshness: nextUpdate passed 10 minutes ago refused', { thisUpdate: -3600, nextUpdate: -600 }, { code: 'certificate_status_failed' });
+await pyOcspCase('OCSP freshness: future-dated answer refused', { thisUpdate: 3600, nextUpdate: 90000 }, { code: 'certificate_status_failed' });
+await pyOcspCase('OCSP freshness: answer without nextUpdate refused', { noNext: true }, { code: 'certificate_status_failed' });
+
+// 4. chain policy and strict base64url, under Deno
+{ const p = makePki({ interBase: 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,digitalSignature' }); add({ name: 'intermediate without keyCertSign refused', ...mk(p), online: false, expect: { code: 'signature_or_chain_invalid' } }); }
+{ const p = makePki({ leafBase: 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,digitalSignature' }); add({ name: 'leaf that is a CA refused', ...mk(p), online: false, expect: { code: 'signature_or_chain_invalid' } }); }
+{ const [h, pl, s] = good.sign(txPayload({ id: '2000000000000078' })).split('.'); add({ name: 'signature in the standard alphabet with padding refused', ...mk(good), tx: [h, pl, Buffer.from(s, 'base64url').toString('base64')].join('.'), only: 'tx', online: false, expect: { code: 'signature_or_chain_invalid' } }); }
+
 const dir = mkdtempSync(join(tmpdir(), 'apple-deno-')), fixtures = join(dir, 'fixtures.json');
 writeFileSync(fixtures, JSON.stringify({ bundle: BUNDLE, appId: APP_ID, cases, testChainJws: good.sign(txPayload()) }));
 const env = { ...process.env, FIXTURES: fixtures, DENO_CERT: process.env.DENO_CERT || (existsSync(join(homedir(), '.ccr/ca-bundle.crt')) ? join(homedir(), '.ccr/ca-bundle.crt') : '') };

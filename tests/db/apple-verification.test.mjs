@@ -9,7 +9,8 @@ import * as jsrsasign from 'jsrsasign';
 import { makePureAppleLib } from '../../supabase/functions/_shared/applepure.mjs';
 // APPLE_LIB=pure runs this whole file against the pure-JS implementation used where the official library cannot run (Supabase's hosted Deno 2.1.4)
 const lib = process.env.APPLE_LIB === 'pure' ? makePureAppleLib(jsrsasign) : official;
-import { makeAppleVerifier, AppleVerifyError, APPLE_ROOT_CA_G3_DER_B64, APPLE_ROOT_CA_G3_SHA256, sha256Colon } from '../../supabase/functions/_shared/applejws.mjs';
+import { AppleVerifyError } from '../../supabase/functions/_shared/appleerror.mjs';
+import { makeAppleVerifier, APPLE_ROOT_CA_G3_DER_B64, APPLE_ROOT_CA_G3_SHA256, sha256Colon } from '../../supabase/functions/_shared/applejws.mjs';
 import { makeAppleApi } from '../../supabase/functions/_shared/appleapi.mjs';
 import { freshDb, stopServer } from './harness.mjs';
 import { fakeStores, wireStore } from './support.mjs';
@@ -18,7 +19,7 @@ after(stopServer);
 
 const DAY = 864e5;
 const PKI = makePki();                                                    // the good chain, shared (key generation is slow)
-const verifierFor = (pki, o = {}) => makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID, environments: ['Sandbox', 'Production'], rootsDer: [pki.rootDer], trustedSha256: [pki.rootSha256], onlineChecks: false, ...o });
+const verifierFor = (pki, o = {}) => makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID, environments: ['Sandbox', 'Production'], rootsDer: [pki.rootDer], trustedSha256: [pki.rootSha256], onlineChecks: false, jsr: jsrsasign, ...o });
 const rejects = async (p, code) => { await assert.rejects(p, (e) => { assert.ok(e instanceof AppleVerifyError, 'an AppleVerifyError: ' + e); if (code) assert.equal(e.code, code); return true; }); };
 
 // ---------------------------------------------------------------- A. the verifier itself
@@ -101,11 +102,11 @@ test('A9. a malformed chain is rejected: wrong length, a missing Apple marker ex
 test('A10. the trusted root is pinned: Apple\'s own root matches the fingerprint, anything else is refused when the verifier is built', async () => {
   const real = Uint8Array.from(atob(APPLE_ROOT_CA_G3_DER_B64), (c) => c.charCodeAt(0));
   assert.equal(await sha256Colon(real), APPLE_ROOT_CA_G3_SHA256, 'the embedded Apple Root CA - G3 has the pinned fingerprint');
-  const v = await makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID });                // defaults: Apple's root, online checks on, Production ONLY
+  const v = await makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID, jsr: jsrsasign });                // defaults: Apple's root, online checks on, Production ONLY
   assert.deepEqual(v.environments, ['Production']);
-  await rejects(makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID, rootsDer: [PKI.rootDer] }), 'untrusted_root_certificate');            // a root that is not the pinned one
+  await rejects(makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID, rootsDer: [PKI.rootDer], jsr: jsrsasign }), 'untrusted_root_certificate');            // a root that is not the pinned one
   const bad = real.slice(); bad[bad.length - 5] ^= 1;
-  await rejects(makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID, rootsDer: [bad] }), 'untrusted_root_certificate');                      // a corrupted copy of Apple's root
+  await rejects(makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID, rootsDer: [bad], jsr: jsrsasign }), 'untrusted_root_certificate');                      // a corrupted copy of Apple's root
   await rejects(makeAppleVerifier({ lib, appAppleId: APP_ID }), 'not_configured:bundle_id');
   // data signed by our TEST chain is not accepted by a verifier built the production way
   await rejects(v.transaction(PKI.sign(txPayload())), 'signature_or_chain_invalid');
@@ -308,7 +309,7 @@ test('C3. a REVOKED intermediate certificate is rejected', async () => {
 });
 test('C4. a responder that answers with an HTTP error is RETRYABLE; one that answers with garbage (HTTP 200) is rejected, never accepted', async () => {
   const [pl, pi] = await freePorts(2); const mk = (status, body) => new Promise((r) => { const s = createHttp((req, res) => { req.resume(); res.writeHead(status, { 'Content-Type': 'application/ocsp-response' }); res.end(body); }); s.listen(0, '127.0.0.1', () => r(s)); });
-  for (const [status, body, retry] of [[500, 'boom', true], [200, '<html>maintenance</html>', false], [200, Buffer.from([0x30, 0x03, 0x0a, 0x01, 0x02]), false]]) {      // 500 | an HTML page | a valid-looking OCSP "tryLater" (status 2) with no body
+  for (const [status, body, retry] of [[500, 'boom', true], [200, '<html>maintenance</html>', false], [200, Buffer.from([0x30, 0x03, 0x0a, 0x01, 0x02]), true], [200, Buffer.from([0x30, 0x03, 0x0a, 0x01, 0x03]), true], [200, Buffer.from([0x30, 0x03, 0x0a, 0x01, 0x06]), false]]) {      // 500 | an HTML page | OCSP responder statuses internalError and tryLater (the verdict is not available yet: retryable) | unauthorized (a definite refusal)
     const sv = await mk(status, body), u = `http://127.0.0.1:${sv.address().port}/`;
     try {
       const pki = makePki({ ocsp: u }); const v = await verifierFor(pki, { onlineChecks: true });

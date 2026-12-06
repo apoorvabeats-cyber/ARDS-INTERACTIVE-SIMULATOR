@@ -80,6 +80,7 @@ export function appleVerifier() {
       lib, bundleId: env("APPLE_BUNDLE_ID"), appAppleId: env("APPLE_APP_ID") || undefined,
       environments: policy,
       onlineChecks: env("APPLE_ONLINE_CHECKS") !== "false",           // revocation (OCSP) on by default; only an explicit "false" turns it off
+      jsr: jsrsasign,                                                  // the chain / certificate-status guard (applechain.mjs) runs for either backend
     });
   })().catch((e) => { verifierP = null; throw e; });
   return verifierP;

@@ -24,9 +24,9 @@ export function makePki(opts = {}) {
   const aiaOf = (u) => (u ? `authorityInfoAccess=OCSP;URI:${u}\n` : '');
   const aiaInter = aiaOf(opts.ocspInter ?? opts.ocsp), aiaLeaf = aiaOf(opts.ocspLeaf ?? opts.ocsp);        // the intermediate's status is answered by the ROOT's responder, the leaf's by the INTERMEDIATE's
   writeFileSync(join(dir, 'ca.cnf'), `[ca]\ndefault_ca=d\n[d]\ndatabase=index.txt\nnew_certs_dir=.\nserial=serial\ndefault_md=sha256\npolicy=p\nunique_subject=no\n[p]\ncommonName=supplied\n` +
-    `[ext_inter]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n${aiaInter}${opts.interMarker === false ? '' : '1.2.840.113635.100.6.2.1=DER:0500\n'}` +
+    `[ext_inter]\n${opts.interBase ?? 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign'}\n${aiaInter}${opts.interMarker === false ? '' : '1.2.840.113635.100.6.2.1=DER:0500\n'}` +
     `[ext_ocsp]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=OCSPSigning\n` +
-    `[ext_leaf]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n${aiaLeaf}${opts.leafMarker === false ? '' : '1.2.840.113635.100.6.11.1=DER:0500\n'}`);
+    `[ext_leaf]\n${opts.leafBase ?? 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature'}\n${aiaLeaf}${opts.leafMarker === false ? '' : '1.2.840.113635.100.6.11.1=DER:0500\n'}`);
   writeFileSync(join(dir, 'index.txt'), ''); writeFileSync(join(dir, 'serial'), '1000\n');
   ossl(dir, 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1', '-nodes', '-keyout', 'root.key', '-out', 'root.pem', '-subj', '/CN=Test Root CA (not Apple)/O=Test', '-days', '3650',
     '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign');
@@ -54,6 +54,7 @@ export function makePki(opts = {}) {
       const child = spawn('openssl', ['ocsp', '-index', 'index.txt', '-port', String(port), '-CA', issuer + '.pem', '-rsigner', signer + '.pem', '-rkey', signer + '.key', '-ndays', String(o.ndays ?? 1)], { cwd: dir, stdio: 'ignore' });
       return { close: () => new Promise((r) => { child.once('exit', r); child.kill('SIGKILL'); }), ready: () => new Promise((r) => setTimeout(r, 400)) };
     },
+    leafKey,
     rootDer: new Uint8Array(root), rootSha256: colon(root),
     x5c: [leaf.toString('base64'), inter.toString('base64'), root.toString('base64')],
     /** Signs payload as an App Store JWS. o.x5c overrides the chain in the header; o.key signs with another key; o.alg overrides the header's alg. */

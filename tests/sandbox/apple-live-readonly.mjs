@@ -2,11 +2,11 @@
 //   node tests/sandbox/apple-live-readonly.mjs
 // It downloads Apple Root CA - G3 and the Apple WWDR intermediate that signs App Store data (public certificates), and checks, with the SAME code the Edge Functions run:
 //   1. the root's SHA-256 equals the fingerprint pinned in applejws.mjs;  2. the intermediate is signed by that root and carries Apple's marker extension;
-//   3. Apple's OCSP responder (the URL inside each certificate) answers "good" for the intermediate, through the pure-JS verifier (the one Supabase's hosted Deno 2.1.4 uses) and, where Node supports it, the official library.
+//   3. Apple's OCSP responder (the URL inside each certificate) answers "good" for the intermediate, with the SAME freshness policy the verifier applies (applechain.mjs), which runs for both backends.
 // Prints a PASS/FAIL line per check and exits non-zero on a failure. A network that cannot reach apple.com prints SKIPPED (exit 2), never PASS.
 import * as jsrsasign from 'jsrsasign';
 import { createHash, X509Certificate } from 'node:crypto';
-import { makePureAppleLib } from '../../supabase/functions/_shared/applepure.mjs';
+import { makeChainGuard } from '../../supabase/functions/_shared/applechain.mjs';
 import { APPLE_ROOT_CA_G3_SHA256, sha256Colon } from '../../supabase/functions/_shared/applejws.mjs';
 
 const ROOT = process.env.APPLE_ROOT_URL || 'https://www.apple.com/certificateauthority/AppleRootCA-G3.cer';
@@ -22,9 +22,11 @@ line(ic.verify(rc.publicKey) && ic.checkIssued(rc), 'intermediate is signed by t
 const ij = new jsrsasign.X509(); ij.readCertHex(Buffer.from(inter).toString('hex'));
 line(ij.getExtInfo('1.2.840.113635.100.6.2.1') !== undefined, 'intermediate carries Apple\'s marker extension 1.2.840.113635.100.6.2.1');
 line(new Date(ic.validTo) > new Date() && new Date(ic.validFrom) < new Date(), 'intermediate is within its validity', ic.validFrom + ' .. ' + ic.validTo);
-const pure = makePureAppleLib(jsrsasign);
-const v = new pure.SignedDataVerifier([root], true, pure.Environment.SANDBOX, 'com.example.probe', undefined);
-try { await v.checkCertificateStatus(inter, root); line(true, 'Apple\'s OCSP responder says the intermediate is good (pure-JS verifier)'); }
-catch (e) { line(false, 'OCSP check of the intermediate (pure-JS verifier)', 'status=' + pure.VerificationStatus[e.status] + ' ' + (e.cause?.message ?? '')); }
+// The same chain-policy expectations the verifier enforces: the intermediate may sign certificates (CA + keyCertSign). If this FAILS against Apple's real intermediate, the policy in applechain.mjs is stricter than Apple's PKI: do not go live.
+try { const bc = ij.getExtBasicConstraints(), ku = ij.getExtKeyUsage(); const names = ku?.names ?? ku?.array ?? []; line(bc?.cA === true && names.includes('keyCertSign'), 'intermediate is a CA with keyCertSign (policy F3)', 'keyUsage=' + JSON.stringify(names)); }
+catch (e) { line(false, 'intermediate basicConstraints / keyUsage readable', e.message); }
+const guard = makeChainGuard(jsrsasign, { roots: [root], online: true });
+try { const r = await guard.checkStatus(inter, root); line(true, 'Apple\'s OCSP responder says the intermediate is good, fresh and correctly signed', 'nextUpdate=' + new Date(r.nextUpdateMs).toISOString()); }
+catch (e) { line(false, 'OCSP check of the intermediate', 'code=' + e.code + (e.reason ? ' reason=' + e.reason : '') + (e.retryable ? ' (retryable)' : '')); }
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

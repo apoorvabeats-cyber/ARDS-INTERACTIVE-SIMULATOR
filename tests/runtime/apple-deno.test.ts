@@ -8,7 +8,8 @@ import nodeAssert from "node:assert/strict";            // (jsr.io is not needed
 const assert = (v: unknown, m?: string) => nodeAssert.ok(v, m);
 const assertEquals = (a: unknown, b: unknown) => nodeAssert.deepEqual(a, b);
 async function assertRejects(fn: () => Promise<unknown>, cls?: unknown, code?: string) { let err: unknown = null; try { await fn(); } catch (e) { err = e; } if (!err) throw new Error("expected a rejection"); if (code) nodeAssert.equal((err as AppleVerifyError).code, code); return err; }
-import { makeAppleVerifier, chooseAppleLib, probeX509, AppleVerifyError, APPLE_ROOT_CA_G3_DER_B64, APPLE_ROOT_CA_G3_SHA256, sha256Colon } from "../../supabase/functions/_shared/applejws.mjs";
+import { AppleVerifyError } from "../../supabase/functions/_shared/appleerror.mjs";
+import { makeAppleVerifier, chooseAppleLib, probeX509, APPLE_ROOT_CA_G3_DER_B64, APPLE_ROOT_CA_G3_SHA256, sha256Colon } from "../../supabase/functions/_shared/applejws.mjs";
 import { makeAppleApi } from "../../supabase/functions/_shared/appleapi.mjs";
 import { makePureAppleLib } from "../../supabase/functions/_shared/applepure.mjs";
 
@@ -38,7 +39,7 @@ Deno.test("probe: reports exactly whether this runtime can run the official libr
 
 for (const c of fx.cases) {
   Deno.test("apple verification in Deno: " + c.name, async () => {
-    const v = await makeAppleVerifier({ lib, bundleId: fx.bundle, appAppleId: fx.appId, environments: c.environments ?? ["Sandbox", "Production"], rootsDer: [unb64(c.rootDerB64)], trustedSha256: [c.rootSha256], onlineChecks: c.online });
+    const v = await makeAppleVerifier({ lib, bundleId: fx.bundle, appAppleId: fx.appId, environments: c.environments ?? ["Sandbox", "Production"], rootsDer: [unb64(c.rootDerB64)], trustedSha256: [c.rootSha256], onlineChecks: c.online, jsr: jsrsasign });
     const runs = c.only === "tx" ? [() => v.transaction(c.tx)] : [() => v.transaction(c.tx), () => v.notification(c.note)];     // "only tx": the fixture's notification is valid, just the transaction is wrong
     for (const run of runs) {
       if (c.expect.ok) { assert(await run()); continue; }
@@ -52,12 +53,12 @@ for (const c of fx.cases) {
 Deno.test("pinning: Apple Root CA G3 as embedded parses in Deno and matches Apple's published fingerprint", async () => {
   assertEquals(await sha256Colon(unb64(APPLE_ROOT_CA_G3_DER_B64)), APPLE_ROOT_CA_G3_SHA256);
   assertEquals(APPLE_ROOT_CA_G3_SHA256, "63:34:3A:BF:B8:9A:6A:03:EB:B5:7E:9B:3F:5F:A7:BE:7C:4F:5C:75:6F:30:17:B3:A8:C4:88:C3:65:3E:91:79");
-  const v = await makeAppleVerifier({ lib, bundleId: fx.bundle, appAppleId: fx.appId });          // the production defaults: Apple's root, revocation checks ON, Production ONLY
+  const v = await makeAppleVerifier({ lib, bundleId: fx.bundle, appAppleId: fx.appId, jsr: jsrsasign });          // the production defaults: Apple's root, revocation checks ON, Production ONLY
   assertEquals(v.environments, ["Production"]);
   const err = await assertRejects(() => v.transaction(fx.testChainJws)) as AppleVerifyError;       // data signed by the test chain must not be accepted by the production-pinned verifier
   assertEquals(err.code, "signature_or_chain_invalid"); assertEquals(!!err.retryable, false);
   const bad = unb64(APPLE_ROOT_CA_G3_DER_B64); bad[bad.length - 5] ^= 1;
-  await assertRejects(() => makeAppleVerifier({ lib, bundleId: fx.bundle, appAppleId: fx.appId, rootsDer: [bad] }), AppleVerifyError, "untrusted_root_certificate");
+  await assertRejects(() => makeAppleVerifier({ lib, bundleId: fx.bundle, appAppleId: fx.appId, rootsDer: [bad], jsr: jsrsasign }), AppleVerifyError, "untrusted_root_certificate");
 });
 
 Deno.test("storeio.ts (the real wiring, with npm:@supabase/supabase-js and Deno.env) builds the verifier and refuses unverifiable data", async () => {

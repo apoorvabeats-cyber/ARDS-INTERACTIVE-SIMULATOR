@@ -1290,184 +1290,19 @@ async function notify(userId: string, kind: "success" | "failed" | "reversal" | 
   const [s, b] = T[kind]; await sendMail(to, s, `<p>${b}</p><p>Critical Care Universe</p>`);
 }
 
-// ===== _shared/applejws.mjs =====
-// Apple App Store signed data (JWS): cryptographic verification. Pure JavaScript with the official library injected, so the Edge Functions and the tests run the SAME code.
-//
-// What Apple documents, and what this module does about each point (the verification itself is Apple's official library, @apple/app-store-server-library, SignedDataVerifier):
-//   * the JWS header carries an x5c chain (leaf, intermediate, root). The chain must be exactly that length, must lead to a root WE trust (Apple Root CA - G3, pinned below), the leaf and
-//     intermediate must carry Apple's marker extensions, every certificate must be valid at the checked time, and the JWS signature must verify with the leaf's key;
-//   * bundleId must be ours; appAppleId must be ours in Production; the environment must be the one the verifier was built for (the library skips signature checks for the Xcode and
-//     LocalTesting environments, so those are refused here and no verifier is ever built for them);
-//   * with online checks on (the production default) certificate revocation is checked with OCSP and expiry is judged NOW; with them off, expiry is judged at the payload's signedDate.
-//     An OCSP failure is a RETRYABLE error: it is never treated as "valid".
-// A decoded payload is never used before this check passes. Our own checks on top: transaction id and original transaction id must be the ones asked for.
-//
-// Apple Root CA - G3 (DER, base64). Its SHA-256 fingerprint is pinned below and checked at startup, so a swapped certificate is refused. The fingerprint is the value Apple publishes at
-// https://www.apple.com/certificateauthority/ and was cross-checked against the copy in the open-source "app-store-server-api" package; the DER bytes themselves were not downloaded from apple.com.
-const APPLE_ROOT_CA_G3_SHA256 = "63:34:3A:BF:B8:9A:6A:03:EB:B5:7E:9B:3F:5F:A7:BE:7C:4F:5C:75:6F:30:17:B3:A8:C4:88:C3:65:3E:91:79";
-const APPLE_ROOT_CA_G3_DER_B64 =
-  "MIICQzCCAcmgAwIBAgIILcX8iNLFS5UwCgYIKoZIzj0EAwMwZzEbMBkGA1UEAwwSQXBwbGUgUm9v" +
-  "dCBDQSAtIEczMSYwJAYDVQQLDB1BcHBsZSBDZXJ0aWZpY2F0aW9uIEF1dGhvcml0eTETMBEGA1UE" +
-  "CgwKQXBwbGUgSW5jLjELMAkGA1UEBhMCVVMwHhcNMTQwNDMwMTgxOTA2WhcNMzkwNDMwMTgxOTA2" +
-  "WjBnMRswGQYDVQQDDBJBcHBsZSBSb290IENBIC0gRzMxJjAkBgNVBAsMHUFwcGxlIENlcnRpZmlj" +
-  "YXRpb24gQXV0aG9yaXR5MRMwEQYDVQQKDApBcHBsZSBJbmMuMQswCQYDVQQGEwJVUzB2MBAGByqG" +
-  "SM49AgEGBSuBBAAiA2IABJjpLz1AcqTtkyJygRMc3RCV8cWjTnHcFBbZDuWmBSp3ZHtfTjjTuxxE" +
-  "tX/1H7YyYl3J6YRbTzBPEVoA/VhYDKX1DyxNB0cTddqXl5dvMVztK517IDvYuVTZXpmkOlEKMaNC" +
-  "MEAwHQYDVR0OBBYEFLuw3qFYM4iapIqZ3r6966/ayySrMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0P" +
-  "AQH/BAQDAgEGMAoGCCqGSM49BAMDA2gAMGUCMQCD6cHEFl4aXTQY2e3v9GwOAEZLuN+yRhHFD/3m" +
-  "eoyhpmvOwgPUnPWTxnS4at+qIxUCMG1mihDK1A3UT82NQz60imOlM27jbdoXt2QfyFMm+YhidDkL" +
-  "F1vLUagM6BgD56KyKA==";
-
+// ===== _shared/appleerror.mjs =====
+// The one error type of the Apple verification code (applejws.mjs, applechain.mjs). retryable = the verdict could not be reached (a certificate-status responder was unreachable, Apple was down):
+// the caller answers 5xx so the sender tries again, and NOTHING is granted meanwhile.
 class AppleVerifyError extends Error {
   constructor(code, { retryable = false, cause } = {}) { super(code); this.name = "AppleVerifyError"; this.code = code; this.retryable = retryable; if (cause) this.cause = cause; }
 }
-const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-async function sha256Colon(bytes) {
-  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return [...d].map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(":");
-}
-const LABEL = { VERIFICATION_FAILURE: "signature_or_chain_invalid", INVALID_APP_IDENTIFIER: "wrong_app", INVALID_ENVIRONMENT: "wrong_environment", INVALID_CHAIN_LENGTH: "bad_chain_length", INVALID_CERTIFICATE: "bad_certificate", FAILURE: "certificate_status_failed" };
 
-/**
- * Can the official library run in THIS runtime? It needs several node:crypto X509Certificate members that Deno 2.1.4 (the version Supabase's hosted Edge Runtime is compatible with)
- * does not implement; there every verification would fail closed. Returns { ok, missing } and never throws. X509Certificate: the class from node:crypto. der: a certificate to try it on.
- */
-function probeX509(X509Certificate, der) {
-  const missing = [];
-  let cert;
-  try { cert = new X509Certificate(der); } catch { return { ok: false, missing: ["constructor"] }; }
-  const attempt = (name, fn) => { try { const r = fn(); if (r === undefined) missing.push(name); } catch { missing.push(name); } };
-  attempt("raw", () => cert.raw); attempt("toString", () => cert.toString()); attempt("infoAccess", () => cert.infoAccess ?? ""); attempt("publicKey", () => cert.publicKey);
-  attempt("verify", () => cert.verify(cert.publicKey));                       // the root is self-signed: this is true
-  attempt("checkIssued", () => cert.checkIssued(cert));
-  return { ok: missing.length === 0, missing };
-}
+// ===== _shared/applex509.mjs =====
+// Shared X.509 / ASN.1 building blocks for the pure-JavaScript Apple verification (applepure.mjs) and the revocation and chain-policy guard that runs for BOTH backends (applechain.mjs).
+// Parsing is jsrsasign; signature checks are WebCrypto where the runtime has the curve, jsrsasign otherwise. Nothing here makes a trust decision on its own.
 
-/**
- * Picks the implementation to verify with: Apple's official library when this runtime can run it, otherwise the pure-JS equivalent (applepure.mjs). Neither usable -> the function says
- * "not configured" (503) and verifies nothing; it never skips a check. Returns { lib, backend, missing }.
- */
-function chooseAppleLib({ official, pure, X509Certificate, der }) {
-  const probe = probeX509(X509Certificate, der);
-  if (probe.ok && official) return { lib: official, backend: "official", missing: [] };
-  if (pure) return { lib: pure, backend: "pure", missing: probe.missing };
-  throw new AppleVerifyError("not_configured:runtime_unsupported:" + probe.missing.join("+"));
-}
-
-/**
- * Which Apple environments this deployment accepts, decided by the DATABASE's store mode and checked against the APPLE_ENVIRONMENTS setting. The setting can only confirm the policy, never widen it.
- *   production (default; also what a missing / unreadable mode means): exactly "Production". A list with Sandbox in it stops the function (not configured): Sandbox never silently grants in production.
- *   staging: exactly "Sandbox".
- * Unset means the mode's own value. Unknown names, empty lists and Xcode / LocalTesting are refused. Returns the list to hand to makeAppleVerifier, or throws AppleVerifyError("not_configured:...").
- */
-function appleEnvironmentPolicy(raw, mode) {
-  const want = mode === "staging" ? "Sandbox" : "Production";
-  const list = String(raw ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-  if (!list.length) return [want];
-  for (const n of list) if (n !== "Production" && n !== "Sandbox") throw new AppleVerifyError("not_configured:environment_invalid");
-  const set = [...new Set(list)];
-  if (set.length !== 1 || set[0] !== want) throw new AppleVerifyError("not_configured:environment_policy_" + (mode === "staging" ? "staging" : "production"));
-  return set;
-}
-
-/**
- * lib: { SignedDataVerifier, VerificationException, VerificationStatus, Environment } from @apple/app-store-server-library.
- * environments: any of "Production", "Sandbox". Production needs appAppleId.
- * rootsDer / trustedSha256: the trusted root(s). The defaults are Apple Root CA - G3 and its pinned fingerprint; tests pass their own test root.
- */
-async function makeAppleVerifier({ lib, bundleId, appAppleId = /** @type {string | number | undefined} */ (undefined), environments = ["Production"], rootsDer = /** @type {Uint8Array[] | undefined} */ (undefined), trustedSha256 = [APPLE_ROOT_CA_G3_SHA256], onlineChecks = true }) {
-  if (!bundleId) throw new AppleVerifyError("not_configured:bundle_id");
-  const roots = rootsDer ?? [fromB64(APPLE_ROOT_CA_G3_DER_B64)];
-  for (const r of roots) if (!trustedSha256.includes(await sha256Colon(r))) throw new AppleVerifyError("untrusted_root_certificate");          // a swapped or corrupted root stops the function
-  const verifiers = [];
-  for (const name of environments) {
-    if (name !== "Production" && name !== "Sandbox") throw new AppleVerifyError("environment_not_allowed:" + name);                          // Xcode / LocalTesting skip signature checks: never allowed
-    if (name === "Production" && (appAppleId === undefined || appAppleId === null || appAppleId === "")) throw new AppleVerifyError("not_configured:app_apple_id");
-    verifiers.push({ name, sdv: new lib.SignedDataVerifier(roots, !!onlineChecks, name === "Production" ? lib.Environment.PRODUCTION : lib.Environment.SANDBOX, bundleId, name === "Production" ? Number(appAppleId) : undefined) });
-  }
-  if (!verifiers.length) throw new AppleVerifyError("not_configured:environments");
-
-  const asError = (e) => {
-    if (e instanceof AppleVerifyError) return e;
-    const status = e && typeof e.status === "number" ? lib.VerificationStatus[e.status] : null;
-    if (status === "RETRYABLE_VERIFICATION_FAILURE") return new AppleVerifyError("verification_unavailable", { retryable: true, cause: e });      // OCSP unreachable: try again later, never trust
-    return new AppleVerifyError(LABEL[status] ?? "verification_failed", { cause: e });
-  };
-  const weight = (c) => (c === "wrong_environment" || c === "wrong_app" ? 1 : 2);                                                                // report the most telling failure when every environment says no
-  async function each(fn) {
-    let worst = null;
-    for (const v of verifiers) {
-      try { return { value: await fn(v.sdv), env: v.name, sdv: v.sdv }; }
-      catch (e) { const err = asError(e); if (err.retryable) throw err; if (!worst || weight(err.code) > weight(worst.code)) worst = err; }
-    }
-    throw worst;
-  }
-  const idOk = (s) => typeof s === "string" || typeof s === "number" ? String(s).length > 0 : false;
-  const checkTx = (tx) => { if (!tx || !idOk(tx.transactionId) || !idOk(tx.originalTransactionId)) throw new AppleVerifyError("transaction_ids_missing"); return tx; };
-
-  return {
-    environments: verifiers.map((v) => v.name),
-    /** A signed transaction (from Apple's API, or inside a notification). Returns { tx, env }. */
-    async transaction(jws, { transactionId, originalTransactionId } = {}) {
-      if (typeof jws !== "string" || jws.split(".").length !== 3) throw new AppleVerifyError("malformed");
-      const r = await each((s) => s.verifyAndDecodeTransaction(jws));
-      checkTx(r.value);
-      if (transactionId !== undefined && String(r.value.transactionId) !== String(transactionId)) throw new AppleVerifyError("transaction_id_mismatch");
-      if (originalTransactionId !== undefined && String(r.value.originalTransactionId) !== String(originalTransactionId)) throw new AppleVerifyError("original_transaction_id_mismatch");
-      return { tx: r.value, env: r.env };
-    },
-    async renewal(jws, { originalTransactionId } = {}) {
-      if (typeof jws !== "string" || jws.split(".").length !== 3) throw new AppleVerifyError("malformed");
-      const r = await each((s) => s.verifyAndDecodeRenewalInfo(jws));
-      if (originalTransactionId !== undefined && r.value.originalTransactionId !== undefined && String(r.value.originalTransactionId) !== String(originalTransactionId)) throw new AppleVerifyError("original_transaction_id_mismatch");
-      return { renewal: r.value, env: r.env };
-    },
-    /** App Store Server Notification V2: the outer signedPayload AND the signed transaction / renewal inside it are each verified, by the verifier of the environment that accepted the outer one. */
-    async notification(signedPayload) {
-      if (typeof signedPayload !== "string" || signedPayload.split(".").length !== 3) throw new AppleVerifyError("malformed");
-      const o = await each((s) => s.verifyAndDecodeNotification(signedPayload));
-      const n = o.value;
-      if (!n.notificationUUID || !n.notificationType) throw new AppleVerifyError("malformed");
-      let tx = null, renewal = null;
-      try {
-        if (n.data && n.data.signedTransactionInfo) tx = checkTx(await o.sdv.verifyAndDecodeTransaction(n.data.signedTransactionInfo));
-        if (n.data && n.data.signedRenewalInfo) renewal = await o.sdv.verifyAndDecodeRenewalInfo(n.data.signedRenewalInfo);
-      } catch (e) { throw asError(e); }
-      if (tx && renewal && renewal.originalTransactionId !== undefined && String(renewal.originalTransactionId) !== String(tx.originalTransactionId)) throw new AppleVerifyError("original_transaction_id_mismatch");
-      return { notificationUUID: String(n.notificationUUID), notificationType: n.notificationType, subtype: n.subtype ?? null, signedDateMs: Number(n.signedDate), environment: o.env, tx, renewal };
-    },
-  };
-}
-
-// ===== _shared/applepure.mjs =====
-// A drop-in replacement for the part of @apple/app-store-server-library that this project uses (SignedDataVerifier), for runtimes where Node's X509Certificate is incomplete.
-//
-// WHY THIS EXISTS. Supabase's hosted Edge Runtime is compatible with Deno 2.1.4. There, node:crypto's X509Certificate does not implement raw, toString, verify, infoAccess or checkIssued,
-// and Apple's library needs all of them: on Deno 2.1.4 EVERY verification fails (tests/runtime). This module does the same checks with jsrsasign (pure JavaScript) and the standard
-// fetch API only. It is selected by storeio.ts only when the official library cannot run (a startup probe), and tests/db/apple-differential.test.mjs runs both implementations over the same
-// signed data and the same real OCSP responders to show that they agree.
-//
-// WHAT IS CHECKED (the same as Apple's library):
-//   * the JWS header carries exactly three certificates (leaf, intermediate, root); the signature is ES256; the JWS signature verifies with the leaf's key
-//   * the intermediate is signed by one of OUR trusted roots (the caller pins Apple Root CA G3), the leaf by the intermediate; the intermediate is a CA;
-//     Apple's marker extensions are present (leaf 1.2.840.113635.100.6.11.1, intermediate 1.2.840.113635.100.6.2.1)
-//   * every certificate is within its validity (at the signing time, or now when online checks are on); the root is the trusted one, never the one the sender supplied
-//   * with online checks: an OCSP answer for the leaf and for the intermediate must be "good", signed by the issuer or by a delegated responder with the OCSP-signing purpose,
-//     fresh, and for the right certificate. An unreachable responder or an HTTP error is RETRYABLE (never "valid")
-//   * the bundle id, app id (Production) and environment of the payload must be ours
-// Not supported, on purpose: Xcode / local-testing environments (their data is not signed by Apple).
-
-const MAX_SKEW = 60000, CACHE_MS = 15 * 60 * 1000, CACHE_MAX = 32, OCSP_TIMEOUT_MS = 15000;
-const LEAF_MARKER = "1.2.840.113635.100.6.11.1", INTER_MARKER = "1.2.840.113635.100.6.2.1";
-
-const VerificationStatus = { OK: 0, VERIFICATION_FAILURE: 1, RETRYABLE_VERIFICATION_FAILURE: 2, INVALID_APP_IDENTIFIER: 3, INVALID_ENVIRONMENT: 4, INVALID_CHAIN_LENGTH: 5, INVALID_CERTIFICATE: 6, FAILURE: 7 };
-for (const [k, v] of Object.entries({ ...VerificationStatus })) VerificationStatus[v] = k;                 // numeric and named lookups, like a TypeScript enum
-const Environment = { SANDBOX: "Sandbox", PRODUCTION: "Production", XCODE: "Xcode", LOCAL_TESTING: "LocalTesting" };
-class VerificationException extends Error {
-  constructor(status, cause) { super("verification:" + VerificationStatus[status]); this.status = status; this.cause = cause; }
-}
-const fail = (status, cause) => new VerificationException(VerificationStatus[status], cause);
-
+const LEAF_MARKER = "1.2.840.113635.100.6.11.1", INTER_MARKER = "1.2.840.113635.100.6.2.1";     // Apple's marker extensions on the signing leaf and the intermediate
+const MAX_SKEW = 60000;                      // ONE clock-skew policy for every time check (certificate validity, OCSP thisUpdate / nextUpdate): 60 seconds each way
 const bytesToHex = (u8) => Array.from(u8, (b) => b.toString(16).padStart(2, "0")).join("");
 const b64uBytes = (s) => { const b = atob(String(s).replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(String(s).length / 4) * 4, "=")); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
 const b64uJson = (s) => JSON.parse(new TextDecoder().decode(b64uBytes(s)));
@@ -1492,8 +1327,18 @@ const derSigToRaw = (hex, size) => {                                            
   return out;
 };
 
-/** jsr: the jsrsasign module (npm:jsrsasign@11). Returns { SignedDataVerifier, VerificationException, VerificationStatus, Environment } shaped like the official library. */
-function makePureAppleLib(jsrModule) {
+const B64URL_CHARS = /^[A-Za-z0-9_-]+$/;
+const toB64url = (u8) => { let s = ""; for (const c of u8) s += String.fromCharCode(c); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+/** Strict base64url (RFC 4648 section 5, no padding, canonical): the URL-safe alphabet only, no "=", a length that can occur, and no non-zero unused bits. Returns the bytes, or null. */
+function strictBase64url(s) {
+  if (typeof s !== "string" || !s.length || s.length > 4096 || !B64URL_CHARS.test(s) || s.length % 4 === 1) return null;
+  let bytes;
+  try { bytes = Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "=")), (c) => c.charCodeAt(0)); } catch { return null; }
+  return toB64url(bytes) === s ? bytes : null;                                   // non-canonical encodings of the same bytes do not round-trip
+}
+
+/** jsrModule: the jsrsasign module (npm:jsrsasign@11). */
+function makeX509Kit(jsrModule) {
   const jsr = jsrModule.default ?? jsrModule, { X509, KJUR, ASN1HEX, hextopem } = jsr;
   // A certificate that is not well-formed X.509 DER is INVALID_CERTIFICATE (the official library, through OpenSSL's ASN.1 templates, does the same); jsrsasign alone accepts some damaged ones
   // until first use. This checks the universal structure of Certificate / TBSCertificate / Name / Validity / SubjectPublicKeyInfo / Extensions, and the string types of names.
@@ -1559,7 +1404,7 @@ function makePureAppleLib(jsrModule) {
   /** A JWS (JOSE) ES256 signature is raw r||s over "header.payload"; the key must be a P-256 key. */
   const verifyEs256 = async (spkiHex, parts) => {
     const curve = curveOf(spkiHex); if (!curve || curve[0] !== "P-256") return false;
-    const sig = b64uBytes(parts[2]); if (sig.length !== 64) return false;
+    const sig = strictBase64url(parts[2]); if (!sig || sig.length !== 64) return false;                            // strict base64url: the standard alphabet, padding and non-canonical bits are refused                            // strict base64url: the standard alphabet, padding and non-canonical bits are refused
     const key = await crypto.subtle.importKey("spki", hexBytes(spkiHex), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
     return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, sig, new TextEncoder().encode(parts[0] + "." + parts[1]));
   };
@@ -1567,14 +1412,377 @@ function makePureAppleLib(jsrModule) {
   const signedBy = async (cert, issuer) => { try { if (cert.getIssuerHex() !== issuer.getSubjectHex()) return false; const c = certSig(cert); return (await sigVerify(spkiHexOf(issuer), c.alg, c.tbs, c.sig)) === true; } catch { return false; } };
   const within = (cert, at) => { const nb = parseTime(cert.getNotBefore()).getTime(), na = parseTime(cert.getNotAfter()).getTime(); return nb <= at.getTime() + MAX_SKEW && na >= at.getTime() - MAX_SKEW; };
   const marker = (cert, oid) => { try { return cert.getExtInfo(oid) !== undefined; } catch { return false; } };
-  const isCa = (cert) => { try { return cert.getExtBasicConstraints()?.cA === true; } catch { return false; } };
+  /** keyUsage as a list of names ("keyCertSign", "digitalSignature", ...), or null when the extension is absent. A damaged extension throws (the caller refuses). */
+  const keyUsage = (cert) => { const e = cert.getExtKeyUsage?.(); if (!e) return null; const names = e.names ?? e.array ?? []; return Array.isArray(names) ? names : String(names).split(","); };
+  const basicConstraints = (cert) => cert.getExtBasicConstraints?.() ?? null;
+  /** A CA certificate, strictly: basicConstraints cA=TRUE AND keyUsage present and containing keyCertSign (RFC 5280 4.2.1.3 requires it for a certificate that signs certificates; the official library enforces it too). */
+  const isCa = (cert) => { try { if (basicConstraints(cert)?.cA !== true) return false; const ku = keyUsage(cert); return !!ku && ku.includes("keyCertSign"); } catch { return false; } };
+  return { jsr, X509, KJUR, ASN1HEX, hextopem, hexBytes, kids, certOk, certFromHex, b64Bytes, spkiHexOf, curveOf, sigVerify, verifyEs256, certSig, signedBy, within, marker, isCa, keyUsage, basicConstraints };
+}
+
+// ===== _shared/applechain.mjs =====
+// What runs for EVERY Apple verification, whichever backend (Apple's official library or the pure-JS equivalent) checked the chain and the signature:
+//   1. the signature segment must be strict base64url (no standard alphabet, no padding, no stray characters, canonical bits);
+//   2. the chain policy: exactly leaf, intermediate, pinned root; the intermediate is a CA that may sign certificates (basicConstraints CA, keyUsage keyCertSign); the leaf is not a CA and, when it
+//      has a keyUsage, may sign (digitalSignature); each certificate is issued by the next; validity is judged NOW (when revocation checks are on);
+//   3. certificate status (OCSP) for the leaf and the intermediate, with ONE freshness policy (OCSP_POLICY), independent of how either backend treats freshness internally.
+// The libraries are built with their own online checks OFF, so this module is the only place revocation is decided: the same code, the same clock, the same answers on both backends.
+//
+// The decision is: access is never granted unless the status of both certificates is established "good" by a fresh, correctly signed, correctly addressed answer from an authorised responder.
+// Unreachable responder / HTTP error / timeout: RETRYABLE (nothing granted, the sender retries). Everything else that is not "good" now: a definite refusal.
+
+
+
+/** The single policy. skewMs: tolerated clock difference, each way, for every time comparison. cacheMaxMs: the longest a "good" verdict is reused (a revoked certificate is therefore noticed within this
+ *  time plus the responder's own update lag, never instantly). maxBodyBytes: an OCSP answer larger than this is refused unparsed. timeoutMs: per request. */
+const OCSP_POLICY = Object.freeze({ skewMs: MAX_SKEW, timeoutMs: 10_000, maxBodyBytes: 64 * 1024, cacheMaxMs: 5 * 60 * 1000, cacheEntries: 32 });
+
+/** Is this OCSP answer current? thisUpdate may be at most skew in the future; nextUpdate is REQUIRED and may be at most skew in the past; nextUpdate must not precede thisUpdate. Boundaries are inclusive. */
+function ocspFreshness({ thisUpdateMs, nextUpdateMs, nowMs, skewMs = OCSP_POLICY.skewMs }) {
+  if (!Number.isFinite(thisUpdateMs)) return { ok: false, reason: "this_update_unreadable" };
+  if (nextUpdateMs === undefined || nextUpdateMs === null) return { ok: false, reason: "next_update_missing" };
+  if (!Number.isFinite(nextUpdateMs)) return { ok: false, reason: "next_update_unreadable" };
+  if (nextUpdateMs < thisUpdateMs) return { ok: false, reason: "next_update_before_this_update" };
+  if (thisUpdateMs > nowMs + skewMs) return { ok: false, reason: "future_dated" };
+  if (nextUpdateMs < nowMs - skewMs) return { ok: false, reason: "expired" };
+  return { ok: true };
+}
+
+const bad = (code, cause) => new AppleVerifyError(code, { cause });
+const retry = (cause) => new AppleVerifyError("verification_unavailable", { retryable: true, cause });
+const statusFail = (reason) => { const e = new AppleVerifyError("certificate_status_failed"); e.reason = reason; return e; };        // reason: a non-sensitive diagnostic word, never certificate or token contents
+
+/**
+ * jsrModule: jsrsasign. roots: the pinned trusted root certificates (DER). online: check certificate status and judge validity now. fetchFn / now: injectable for tests.
+ * Returns { check(jws), clearCache(), cacheSize() }. check() resolves when the JWS's chain passes policy and (when online) both certificates are good; it throws AppleVerifyError otherwise.
+ */
+function makeChainGuard(jsrModule, { roots, online = true, fetchFn = (...a) => fetch(...a), now = () => Date.now(), policy = OCSP_POLICY } = {}) {
+  const k = makeX509Kit(jsrModule), { KJUR, ASN1HEX, hextopem, certFromHex, b64Bytes, spkiHexOf, sigVerify, signedBy, within, marker, isCa, keyUsage, basicConstraints } = k;
+  const rootCerts = (roots ?? []).map((d) => certFromHex(bytesToHex(d)));
+  if (!rootCerts.length) throw new AppleVerifyError("not_configured:roots");
+  const cache = new Map(), structureOk = new Set();
+
+  const parseChain = (jws) => {
+    const parts = String(jws).split(".");
+    if (parts.length !== 3) throw bad("malformed");
+    let header; try { header = b64uJson(parts[0]); } catch (e) { throw bad("signature_or_chain_invalid", e); }
+    const x5c = header && typeof header === "object" ? header.x5c : null;
+    if (!Array.isArray(x5c) || x5c.length !== 3 || !x5c.every((c) => typeof c === "string")) throw bad("bad_chain_length");
+    let der; try { der = x5c.map((c) => b64Bytes(c)); } catch (e) { throw bad("bad_certificate", e); }
+    let leaf, inter, root; try { [leaf, inter, root] = der.map((d) => certFromHex(bytesToHex(d))); } catch (e) { throw bad("bad_certificate", e); }
+    return { parts, leaf, inter, root };
+  };
+
+  async function policyCheck({ leaf, inter, root }) {
+    const trusted = rootCerts.find((r) => r.hex === root.hex);                                       // the chain's own root must BE a pinned one: no other structure is accepted
+    if (!trusted) throw bad("signature_or_chain_invalid");
+    const sk = leaf.hex + inter.hex + root.hex;
+    if (!structureOk.has(sk)) {                                                                        // structure is a fact about three immutable certificates: checked once, remembered (never time-dependent)
+      if (!(await signedBy(inter, trusted)) || !(await signedBy(leaf, inter))) throw bad("signature_or_chain_invalid");
+      if (!isCa(inter) || !marker(inter, INTER_MARKER) || !marker(leaf, LEAF_MARKER)) throw bad("signature_or_chain_invalid");
+      let leafBc, leafKu; try { leafBc = basicConstraints(leaf); leafKu = keyUsage(leaf); } catch (e) { throw bad("bad_certificate", e); }
+      if (leafBc?.cA === true) throw bad("signature_or_chain_invalid");                                  // an end-entity signing certificate must not be a CA
+      if (leafKu && !leafKu.includes("digitalSignature")) throw bad("signature_or_chain_invalid");
+      structureOk.add(sk); if (structureOk.size > policy.cacheEntries) structureOk.delete(structureOk.values().next().value);
+    }
+    if (online) for (const c of [leaf, inter, trusted]) if (!within(c, new Date(now()))) throw bad("bad_certificate");
+    return trusted;
+  }
+
+  /** The certificate status of `cert`, issued by `issuer`, from the responder in the certificate's own AIA. Resolves { thisUpdateMs, nextUpdateMs } when good and fresh. */
+  async function ocsp(cert, issuer) {
+    let url; try { url = cert.getExtAIAInfo()?.ocsp?.[0]; } catch { url = undefined; }
+    if (!url || !/^https?:\/\//i.test(url)) throw bad("bad_certificate");
+    const pem = (c) => hextopem(c.hex, "CERTIFICATE");
+    const req = new KJUR.asn1.ocsp.OCSPRequest({ reqList: [{ issuerCert: pem(issuer), subjectCert: pem(cert), alg: "sha256" }] });
+    let body;
+    try {
+      const r = await fetchFn(url, { method: "POST", headers: { "Content-Type": "application/ocsp-request" }, body: Uint8Array.from(req.getEncodedHex().match(/../g), (h) => parseInt(h, 16)), signal: AbortSignal.timeout(policy.timeoutMs) });
+      if (!r.ok) { try { await r.body?.cancel(); } catch { /* released either way */ } throw retry(); }                  // HTTP error: unavailable, retryable
+      const declared = Number(r.headers?.get?.("content-length"));
+      if (Number.isFinite(declared) && declared > policy.maxBodyBytes) { try { await r.body?.cancel(); } catch { /* released */ } throw statusFail("response_too_large"); }
+      body = await readCapped(r, policy.maxBodyBytes);
+    } catch (e) { throw e instanceof AppleVerifyError ? e : retry(e); }                                       // network error, timeout, abort: retryable, never "valid"
+    let parsed, hex;
+    try { hex = bytesToHex(body); parsed = new KJUR.asn1.ocsp.OCSPParser().getOCSPResponse(hex); } catch { throw statusFail("malformed"); }
+    if (parsed.resstatus === 2 || parsed.resstatus === 3) throw retry();                                          // responder says internalError / tryLater
+    if (!parsed || (parsed.resstatus !== undefined && parsed.resstatus !== 0) || !Array.isArray(parsed.array)) throw statusFail("not_successful");
+    // who signed the answer: the issuer itself, or a certificate supplied with it (matched by key hash or name) that the issuer authorised
+    let candidates; try { candidates = [issuer, ...(parsed.certs ?? []).map(certFromHex)]; } catch { throw statusFail("malformed"); }
+    let signer = null;
+    if (parsed.respid?.key) { for (const c of candidates) if ((await sha1Hex(c.getSPKIValue())) === parsed.respid.key) signer = c; }
+    else if (parsed.respid?.name) { for (const c of candidates) if (c.getSubject().str === parsed.respid.name.str) signer = c; }
+    if (!signer) throw statusFail("responder_unknown");
+    if (signer.hex !== issuer.hex) {
+      if (!(await signedBy(signer, issuer))) throw statusFail("responder_not_authorised");
+      let eku; try { eku = signer.getExtExtKeyUsage()?.array ?? []; } catch { eku = []; }
+      if (!eku.includes("ocspSigning")) throw statusFail("responder_not_authorised");
+      if (!within(signer, new Date(now()))) throw statusFail("responder_certificate_expired");
+    }
+    const alg = String(parsed.alg ?? "");
+    if (!/^SHA(256|384|512)with(ECDSA|RSA)$/i.test(alg)) throw statusFail("signature_algorithm");
+    let sigOk = false;
+    try { sigOk = (await sigVerify(spkiHexOf(signer), alg, ASN1HEX.getTLVbyList(hex, 0, [1, 0, 1, 0, 0]), parsed.sighex)) === true; } catch { sigOk = false; }
+    if (!sigOk) throw statusFail("signature_invalid");
+    const want = new KJUR.asn1.ocsp.CertID().getParamByCerts(pem(issuer), pem(cert), "sha256");
+    let result = null;
+    for (const one of parsed.array) {
+      const id = one.certid;
+      if (!(id && id.alg === want.alg && id.issname === want.issname && id.isskey === want.isskey && id.sbjsn === want.sbjsn)) continue;           // another certificate's answer (serial or issuer differs)
+      const thisUpdateMs = parseTime(one.thisupdate).getTime(), nextUpdateMs = one.nextupdate ? parseTime(one.nextupdate).getTime() : undefined;
+      if (one.status?.status !== "good") throw statusFail(one.status?.status === "revoked" ? "revoked" : "unknown");
+      const f = ocspFreshness({ thisUpdateMs, nextUpdateMs, nowMs: now(), skewMs: policy.skewMs });
+      if (!f.ok) throw statusFail(f.reason);
+      result = { thisUpdateMs, nextUpdateMs };
+    }
+    if (!result) throw statusFail("no_matching_response");
+    return result;
+  }
+
+  return {
+    async check(jws) {
+      const { parts, leaf, inter, root } = parseChain(jws);
+      if (strictBase64url(parts[2]) === null) throw bad("signature_or_chain_invalid");                    // F4: also enforced here so both backends refuse exactly the same encodings
+      const trusted = await policyCheck({ leaf, inter, root });
+      if (!online) return;
+      const key = leaf.hex + inter.hex, hit = cache.get(key);
+      if (hit && hit.until > now()) return;
+      cache.delete(key);
+      // both answers are awaited (no request is left running); a definite refusal outranks "try again later"
+      const rs = await Promise.allSettled([ocsp(leaf, inter), ocsp(inter, trusted)]);
+      const errs = rs.filter((r) => r.status === "rejected").map((r) => r.reason);
+      if (errs.length) { const hard = errs.find((e) => !(e instanceof AppleVerifyError) || !e.retryable); throw hard instanceof AppleVerifyError ? hard : hard ? bad("certificate_status_failed", hard) : errs[0]; }
+      // a good verdict is reused only until the EARLIEST of: the cache limit, the end of either response's validity, either certificate's end of validity. Failures and unknowns are never cached.
+      const ends = [now() + policy.cacheMaxMs, rs[0].value.nextUpdateMs, rs[1].value.nextUpdateMs, parseTime(leaf.getNotAfter()).getTime(), parseTime(inter.getNotAfter()).getTime()];
+      const until = Math.min(...ends);
+      if (until > now()) {
+        cache.set(key, { until });
+        if (cache.size > policy.cacheEntries) for (const [kk, v] of cache) { if (v.until <= now() || cache.size > policy.cacheEntries) cache.delete(kk); }
+      }
+    },
+    /** For sandbox / runtime checks: is this certificate (DER) good, fresh and correctly answered, according to the responder in its own AIA extension? Resolves { thisUpdateMs, nextUpdateMs } or throws. */
+    async checkStatus(certDer, issuerDer) { return ocsp(certFromHex(bytesToHex(certDer)), certFromHex(bytesToHex(issuerDer))); },
+    clearCache() { cache.clear(); },
+    cacheSize() { return cache.size; },
+  };
+}
+
+/** Reads a response body, refusing (fail closed) as soon as it passes `max` bytes. */
+async function readCapped(r, max) {
+  if (!r.body || typeof r.body.getReader !== "function") {
+    const buf = new Uint8Array(await r.arrayBuffer()); if (buf.length > max) throw statusFail("response_too_large"); return buf;
+  }
+  const reader = r.body.getReader(), chunks = []; let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read(); if (done) break;
+    total += value.length;
+    if (total > max) { try { await reader.cancel(); } catch { /* released */ } throw statusFail("response_too_large"); }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total); let p = 0; for (const c of chunks) { out.set(c, p); p += c.length; }
+  return out;
+}
+
+// ===== _shared/applejws.mjs =====
+// Apple App Store signed data (JWS): cryptographic verification. Pure JavaScript with the official library injected, so the Edge Functions and the tests run the SAME code.
+//
+// What Apple documents, and what this module does about each point (the verification itself is Apple's official library, @apple/app-store-server-library, SignedDataVerifier):
+//   * the JWS header carries an x5c chain (leaf, intermediate, root). The chain must be exactly that length, must lead to a root WE trust (Apple Root CA - G3, pinned below), the leaf and
+//     intermediate must carry Apple's marker extensions, every certificate must be valid at the checked time, and the JWS signature must verify with the leaf's key;
+//   * bundleId must be ours; appAppleId must be ours in Production; the environment must be the one the verifier was built for (the library skips signature checks for the Xcode and
+//     LocalTesting environments, so those are refused here and no verifier is ever built for them);
+//   * with online checks on (the production default) certificate revocation is checked with OCSP and expiry is judged NOW; with them off, expiry is judged at the payload's signedDate.
+//     An OCSP failure is a RETRYABLE error: it is never treated as "valid".
+// A decoded payload is never used before this check passes. Our own checks on top: transaction id and original transaction id must be the ones asked for.
+//
+// Apple Root CA - G3 (DER, base64). Its SHA-256 fingerprint is pinned below and checked at startup, so a swapped certificate is refused. The fingerprint is the value Apple publishes at
+// https://www.apple.com/certificateauthority/ and was cross-checked against the copy in the open-source "app-store-server-api" package; the DER bytes themselves were not downloaded from apple.com.
+const APPLE_ROOT_CA_G3_SHA256 = "63:34:3A:BF:B8:9A:6A:03:EB:B5:7E:9B:3F:5F:A7:BE:7C:4F:5C:75:6F:30:17:B3:A8:C4:88:C3:65:3E:91:79";
+const APPLE_ROOT_CA_G3_DER_B64 =
+  "MIICQzCCAcmgAwIBAgIILcX8iNLFS5UwCgYIKoZIzj0EAwMwZzEbMBkGA1UEAwwSQXBwbGUgUm9v" +
+  "dCBDQSAtIEczMSYwJAYDVQQLDB1BcHBsZSBDZXJ0aWZpY2F0aW9uIEF1dGhvcml0eTETMBEGA1UE" +
+  "CgwKQXBwbGUgSW5jLjELMAkGA1UEBhMCVVMwHhcNMTQwNDMwMTgxOTA2WhcNMzkwNDMwMTgxOTA2" +
+  "WjBnMRswGQYDVQQDDBJBcHBsZSBSb290IENBIC0gRzMxJjAkBgNVBAsMHUFwcGxlIENlcnRpZmlj" +
+  "YXRpb24gQXV0aG9yaXR5MRMwEQYDVQQKDApBcHBsZSBJbmMuMQswCQYDVQQGEwJVUzB2MBAGByqG" +
+  "SM49AgEGBSuBBAAiA2IABJjpLz1AcqTtkyJygRMc3RCV8cWjTnHcFBbZDuWmBSp3ZHtfTjjTuxxE" +
+  "tX/1H7YyYl3J6YRbTzBPEVoA/VhYDKX1DyxNB0cTddqXl5dvMVztK517IDvYuVTZXpmkOlEKMaNC" +
+  "MEAwHQYDVR0OBBYEFLuw3qFYM4iapIqZ3r6966/ayySrMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0P" +
+  "AQH/BAQDAgEGMAoGCCqGSM49BAMDA2gAMGUCMQCD6cHEFl4aXTQY2e3v9GwOAEZLuN+yRhHFD/3m" +
+  "eoyhpmvOwgPUnPWTxnS4at+qIxUCMG1mihDK1A3UT82NQz60imOlM27jbdoXt2QfyFMm+YhidDkL" +
+  "F1vLUagM6BgD56KyKA==";
+
+
+
+
+const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function sha256Colon(bytes) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return [...d].map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(":");
+}
+const LABEL = { VERIFICATION_FAILURE: "signature_or_chain_invalid", INVALID_APP_IDENTIFIER: "wrong_app", INVALID_ENVIRONMENT: "wrong_environment", INVALID_CHAIN_LENGTH: "bad_chain_length", INVALID_CERTIFICATE: "bad_certificate", FAILURE: "certificate_status_failed" };
+
+/**
+ * Can the official library run in THIS runtime? It needs several node:crypto X509Certificate members that Deno 2.1.4 (the version Supabase's hosted Edge Runtime is compatible with)
+ * does not implement; there every verification would fail closed. Returns { ok, missing } and never throws. X509Certificate: the class from node:crypto. der: a certificate to try it on.
+ */
+function probeX509(X509Certificate, der) {
+  const missing = [];
+  let cert;
+  try { cert = new X509Certificate(der); } catch { return { ok: false, missing: ["constructor"] }; }
+  const attempt = (name, fn) => { try { const r = fn(); if (r === undefined) missing.push(name); } catch { missing.push(name); } };
+  attempt("raw", () => cert.raw); attempt("toString", () => cert.toString()); attempt("infoAccess", () => cert.infoAccess ?? ""); attempt("publicKey", () => cert.publicKey);
+  attempt("verify", () => cert.verify(cert.publicKey));                       // the root is self-signed: this is true
+  attempt("checkIssued", () => cert.checkIssued(cert));
+  return { ok: missing.length === 0, missing };
+}
+
+/**
+ * Picks the implementation to verify with: Apple's official library when this runtime can run it, otherwise the pure-JS equivalent (applepure.mjs). Neither usable -> the function says
+ * "not configured" (503) and verifies nothing; it never skips a check. Returns { lib, backend, missing }.
+ */
+function chooseAppleLib({ official, pure, X509Certificate, der }) {
+  const probe = probeX509(X509Certificate, der);
+  if (probe.ok && official) return { lib: official, backend: "official", missing: [] };
+  if (pure) return { lib: pure, backend: "pure", missing: probe.missing };
+  throw new AppleVerifyError("not_configured:runtime_unsupported:" + probe.missing.join("+"));
+}
+
+/**
+ * Which Apple environments this deployment accepts, decided by the DATABASE's store mode and checked against the APPLE_ENVIRONMENTS setting. The setting can only confirm the policy, never widen it.
+ *   production (default; also what a missing / unreadable mode means): exactly "Production". A list with Sandbox in it stops the function (not configured): Sandbox never silently grants in production.
+ *   staging: exactly "Sandbox".
+ * Unset means the mode's own value. Unknown names, empty lists and Xcode / LocalTesting are refused. Returns the list to hand to makeAppleVerifier, or throws AppleVerifyError("not_configured:...").
+ */
+function appleEnvironmentPolicy(raw, mode) {
+  const want = mode === "staging" ? "Sandbox" : "Production";
+  const list = String(raw ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!list.length) return [want];
+  for (const n of list) if (n !== "Production" && n !== "Sandbox") throw new AppleVerifyError("not_configured:environment_invalid");
+  const set = [...new Set(list)];
+  if (set.length !== 1 || set[0] !== want) throw new AppleVerifyError("not_configured:environment_policy_" + (mode === "staging" ? "staging" : "production"));
+  return set;
+}
+
+/**
+ * lib: { SignedDataVerifier, VerificationException, VerificationStatus, Environment } from @apple/app-store-server-library.
+ * environments: any of "Production", "Sandbox". Production needs appAppleId.
+ * rootsDer / trustedSha256: the trusted root(s). The defaults are Apple Root CA - G3 and its pinned fingerprint; tests pass their own test root.
+ */
+async function makeAppleVerifier({ lib, bundleId, appAppleId = /** @type {string | number | undefined} */ (undefined), environments = ["Production"], rootsDer = /** @type {Uint8Array[] | undefined} */ (undefined), trustedSha256 = [APPLE_ROOT_CA_G3_SHA256], onlineChecks = true, jsr = /** @type {any} */ (undefined), fetchFn = /** @type {any} */ (undefined), now = /** @type {any} */ (undefined), policy = /** @type {any} */ (undefined) }) {
+  if (!bundleId) throw new AppleVerifyError("not_configured:bundle_id");
+  if (!jsr) throw new AppleVerifyError("not_configured:chain_guard");                                                                          // the chain and certificate-status guard (applechain.mjs) always runs: no jsrsasign, no verification
+  const roots = rootsDer ?? [fromB64(APPLE_ROOT_CA_G3_DER_B64)];
+  for (const r of roots) if (!trustedSha256.includes(await sha256Colon(r))) throw new AppleVerifyError("untrusted_root_certificate");          // a swapped or corrupted root stops the function
+  // Both backends are built with their OWN online checks OFF. Certificate status (OCSP), its freshness, chain policy and strict base64url are decided by this guard, once, for either backend.
+  const guard = makeChainGuard(jsr, { roots, online: !!onlineChecks, ...(fetchFn ? { fetchFn } : {}), ...(now ? { now } : {}), ...(policy ? { policy } : {}) });
+  const verifiers = [];
+  for (const name of environments) {
+    if (name !== "Production" && name !== "Sandbox") throw new AppleVerifyError("environment_not_allowed:" + name);                          // Xcode / LocalTesting skip signature checks: never allowed
+    if (name === "Production" && (appAppleId === undefined || appAppleId === null || appAppleId === "")) throw new AppleVerifyError("not_configured:app_apple_id");
+    verifiers.push({ name, sdv: new lib.SignedDataVerifier(roots, false, name === "Production" ? lib.Environment.PRODUCTION : lib.Environment.SANDBOX, bundleId, name === "Production" ? Number(appAppleId) : undefined) });
+  }
+  if (!verifiers.length) throw new AppleVerifyError("not_configured:environments");
+
+  const asError = (e) => {
+    if (e instanceof AppleVerifyError) return e;
+    const status = e && typeof e.status === "number" ? lib.VerificationStatus[e.status] : null;
+    if (status === "RETRYABLE_VERIFICATION_FAILURE") return new AppleVerifyError("verification_unavailable", { retryable: true, cause: e });      // OCSP unreachable: try again later, never trust
+    return new AppleVerifyError(LABEL[status] ?? "verification_failed", { cause: e });
+  };
+  const weight = (c) => (c === "wrong_environment" || c === "wrong_app" ? 1 : 2);                                                                // report the most telling failure when every environment says no
+  const strictSignature = (jws) => { if (typeof jws !== "string" || jws.split(".").length !== 3 || strictBase64url(jws.split(".")[2]) === null) throw new AppleVerifyError(typeof jws === "string" && jws.split(".").length === 3 ? "signature_or_chain_invalid" : "malformed"); };
+  async function each(fn, jws) {
+    strictSignature(jws);                                                                                                                  // F4: the signature segment must be strict base64url, for either backend
+    let worst = null;
+    for (const v of verifiers) {
+      let r;
+      try { r = { value: await fn(v.sdv), env: v.name, sdv: v.sdv }; }
+      catch (e) { const err = asError(e); if (err.retryable) throw err; if (!worst || weight(err.code) > weight(worst.code)) worst = err; continue; }
+      await guard.check(jws);                                                                                                              // chain policy + certificate status, after the backend accepted: a forged value never causes a network call
+      return r;
+    }
+    throw worst;
+  }
+  const idOk = (s) => typeof s === "string" || typeof s === "number" ? String(s).length > 0 : false;
+  const checkTx = (tx) => { if (!tx || !idOk(tx.transactionId) || !idOk(tx.originalTransactionId)) throw new AppleVerifyError("transaction_ids_missing"); return tx; };
+
+  return {
+    environments: verifiers.map((v) => v.name),
+    guard,                                                                                                                                  // exposed for tests (clearCache, cacheSize)
+    /** A signed transaction (from Apple's API, or inside a notification). Returns { tx, env }. */
+    async transaction(jws, { transactionId, originalTransactionId } = {}) {
+      if (typeof jws !== "string" || jws.split(".").length !== 3) throw new AppleVerifyError("malformed");
+      const r = await each((s) => s.verifyAndDecodeTransaction(jws), jws);
+      checkTx(r.value);
+      if (transactionId !== undefined && String(r.value.transactionId) !== String(transactionId)) throw new AppleVerifyError("transaction_id_mismatch");
+      if (originalTransactionId !== undefined && String(r.value.originalTransactionId) !== String(originalTransactionId)) throw new AppleVerifyError("original_transaction_id_mismatch");
+      return { tx: r.value, env: r.env };
+    },
+    async renewal(jws, { originalTransactionId } = {}) {
+      if (typeof jws !== "string" || jws.split(".").length !== 3) throw new AppleVerifyError("malformed");
+      const r = await each((s) => s.verifyAndDecodeRenewalInfo(jws), jws);
+      if (originalTransactionId !== undefined && r.value.originalTransactionId !== undefined && String(r.value.originalTransactionId) !== String(originalTransactionId)) throw new AppleVerifyError("original_transaction_id_mismatch");
+      return { renewal: r.value, env: r.env };
+    },
+    /** App Store Server Notification V2: the outer signedPayload AND the signed transaction / renewal inside it are each verified, by the verifier of the environment that accepted the outer one. */
+    async notification(signedPayload) {
+      if (typeof signedPayload !== "string" || signedPayload.split(".").length !== 3) throw new AppleVerifyError("malformed");
+      const o = await each((s) => s.verifyAndDecodeNotification(signedPayload), signedPayload);
+      const n = o.value;
+      if (!n.notificationUUID || !n.notificationType) throw new AppleVerifyError("malformed");
+      let tx = null, renewal = null;
+      try {
+        if (n.data && n.data.signedTransactionInfo) { strictSignature(n.data.signedTransactionInfo); tx = checkTx(await o.sdv.verifyAndDecodeTransaction(n.data.signedTransactionInfo)); await guard.check(n.data.signedTransactionInfo); }
+        if (n.data && n.data.signedRenewalInfo) { strictSignature(n.data.signedRenewalInfo); renewal = await o.sdv.verifyAndDecodeRenewalInfo(n.data.signedRenewalInfo); await guard.check(n.data.signedRenewalInfo); }
+      } catch (e) { throw asError(e); }
+      if (tx && renewal && renewal.originalTransactionId !== undefined && String(renewal.originalTransactionId) !== String(tx.originalTransactionId)) throw new AppleVerifyError("original_transaction_id_mismatch");
+      return { notificationUUID: String(n.notificationUUID), notificationType: n.notificationType, subtype: n.subtype ?? null, signedDateMs: Number(n.signedDate), environment: o.env, tx, renewal };
+    },
+  };
+}
+
+// ===== _shared/applepure.mjs =====
+// A drop-in replacement for the part of @apple/app-store-server-library that this project uses (SignedDataVerifier), for runtimes where Node's X509Certificate is incomplete.
+//
+// WHY THIS EXISTS. Supabase's hosted Edge Runtime is compatible with Deno 2.1.4. There, node:crypto's X509Certificate does not implement raw, toString, verify, infoAccess or checkIssued,
+// and Apple's library needs all of them: on Deno 2.1.4 EVERY verification fails (tests/runtime). This module does the same checks with jsrsasign (pure JavaScript) and the standard
+// fetch API only. It is selected by storeio.ts only when the official library cannot run (a startup probe), and tests/db/apple-differential.test.mjs runs both implementations over the same
+// signed data and the same real OCSP responders to show that they agree.
+//
+// WHAT IS CHECKED (the same as Apple's library):
+//   * the JWS header carries exactly three certificates (leaf, intermediate, root); the signature is ES256; the JWS signature verifies with the leaf's key
+//   * the intermediate is signed by one of OUR trusted roots (the caller pins Apple Root CA G3), the leaf by the intermediate; the intermediate is a CA;
+//     Apple's marker extensions are present (leaf 1.2.840.113635.100.6.11.1, intermediate 1.2.840.113635.100.6.2.1)
+//   * every certificate is within its validity (at the signing time, or now when online checks are on); the root is the trusted one, never the one the sender supplied
+//   * with online checks: an OCSP answer for the leaf and for the intermediate must be "good", signed by the issuer or by a delegated responder with the OCSP-signing purpose,
+//     fresh, and for the right certificate. An unreachable responder or an HTTP error is RETRYABLE (never "valid")
+//   * the bundle id, app id (Production) and environment of the payload must be ours
+// Not supported, on purpose: Xcode / local-testing environments (their data is not signed by Apple).
+
+
+
+
+const VerificationStatus = { OK: 0, VERIFICATION_FAILURE: 1, RETRYABLE_VERIFICATION_FAILURE: 2, INVALID_APP_IDENTIFIER: 3, INVALID_ENVIRONMENT: 4, INVALID_CHAIN_LENGTH: 5, INVALID_CERTIFICATE: 6, FAILURE: 7 };
+for (const [k, v] of Object.entries({ ...VerificationStatus })) VerificationStatus[v] = k;                 // numeric and named lookups, like a TypeScript enum
+const Environment = { SANDBOX: "Sandbox", PRODUCTION: "Production", XCODE: "Xcode", LOCAL_TESTING: "LocalTesting" };
+class VerificationException extends Error {
+  constructor(status, cause) { super("verification:" + VerificationStatus[status]); this.status = status; this.cause = cause; }
+}
+const fail = (status, cause) => new VerificationException(VerificationStatus[status], cause);
+
+/** jsr: the jsrsasign module (npm:jsrsasign@11). Returns { SignedDataVerifier, VerificationException, VerificationStatus, Environment } shaped like the official library. */
+function makePureAppleLib(jsrModule) {
+  const { certFromHex, b64Bytes, spkiHexOf, verifyEs256, signedBy, within, marker, isCa } = makeX509Kit(jsrModule);
 
   class SignedDataVerifier {
     constructor(rootsDer, enableOnlineChecks, environment, bundleId, appAppleId) {
       if (environment !== Environment.PRODUCTION && environment !== Environment.SANDBOX) throw new Error("environment not supported");
       if (environment === Environment.PRODUCTION && appAppleId === undefined) throw new Error("appAppleId is required when the environment is Production");
+      // Revocation is NOT checked here: makeAppleVerifier (applejws.mjs) runs the same certificate-status guard (applechain.mjs) after EITHER backend, so freshness is decided in one place.
+      // A caller that asks this class for online checks would silently get none: refuse instead.
+      if (enableOnlineChecks) throw new Error("online certificate-status checks are done by the chain guard, not by this class");
       this.roots = rootsDer.map((d) => certFromHex(bytesToHex(d)));
-      this.online = !!enableOnlineChecks; this.environment = environment; this.bundleId = bundleId; this.appAppleId = appAppleId; this.cache = new Map();
+      this.environment = environment; this.bundleId = bundleId; this.appAppleId = appAppleId;
     }
 
     async verifyAndDecodeTransaction(jws) {
@@ -1611,7 +1819,7 @@ function makePureAppleLib(jsrModule) {
         leaf = certFromHex(bytesToHex(b64Bytes(chain[0]))); inter = certFromHex(bytesToHex(b64Bytes(chain[1])));
       } catch (e) { throw fail("INVALID_CERTIFICATE", e); }
       try {
-        const at = this.online ? new Date() : (payload.signedDate === undefined ? new Date() : new Date(payload.signedDate));
+        const at = payload.signedDate === undefined ? new Date() : new Date(payload.signedDate);                      // validity is judged at the signing time here; the chain guard judges it NOW
         const leafKey = await this.verifyChain(leaf, inter, at);
         if (header.alg !== "ES256" || (await verifyEs256(leafKey, parts)) !== true) throw fail("VERIFICATION_FAILURE");
         return payload;
@@ -1619,63 +1827,11 @@ function makePureAppleLib(jsrModule) {
     }
 
     async verifyChain(leaf, inter, at) {
-      const key = leaf.hex + inter.hex;
-      if (this.online) { const hit = this.cache.get(key); if (hit && hit.until > Date.now()) return hit.pub; }
       let root = null; for (const r of this.roots) if (await signedBy(inter, r)) { root = r; break; }
       if (!root || !(await signedBy(leaf, inter)) || !isCa(inter) || !marker(leaf, LEAF_MARKER) || !marker(inter, INTER_MARKER)) throw fail("VERIFICATION_FAILURE");
       for (const c of [leaf, inter, root]) if (!within(c, at)) throw fail("INVALID_CERTIFICATE");
-      if (this.online) {                                                                                                  // both answers are awaited (no request left running); a definite refusal outranks "try again later"
-        const rs = await Promise.allSettled([this.ocsp(leaf, inter), this.ocsp(inter, root)]);
-        const bad = rs.filter((r) => r.status === "rejected").map((r) => r.reason);
-        const hard = bad.find((e) => !(e instanceof VerificationException) || e.status !== VerificationStatus.RETRYABLE_VERIFICATION_FAILURE);
-        if (hard || bad.length) throw hard ?? bad[0];
-      }
       const pub = spkiHexOf(leaf);
-      if (this.online) { this.cache.set(key, { pub, until: Date.now() + CACHE_MS }); if (this.cache.size > CACHE_MAX) for (const [k, v] of this.cache) if (v.until < Date.now()) this.cache.delete(k); }
       return pub;
-    }
-
-    /** For runtime and sandbox checks: is the certificate (DER) "good" according to the OCSP responder in its own AIA extension? Resolves when good; throws a VerificationException otherwise. */
-    async checkCertificateStatus(certDer, issuerDer) { return this.ocsp(certFromHex(bytesToHex(certDer)), certFromHex(bytesToHex(issuerDer))); }
-
-    /** Is `cert` still good, according to the responder named in its own Authority Information Access extension? */
-    async ocsp(cert, issuer) {
-      let url; try { url = cert.getExtAIAInfo()?.ocsp?.[0]; } catch { url = undefined; }
-      if (!url || !/^https?:\/\//i.test(url)) throw fail("INVALID_CERTIFICATE");
-      const pem = (c) => hextopem(c.hex, "CERTIFICATE");
-      const req = new KJUR.asn1.ocsp.OCSPRequest({ reqList: [{ issuerCert: pem(issuer), subjectCert: pem(cert), alg: "sha256" }] });
-      let body;
-      try {
-        const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/ocsp-request" }, body: Uint8Array.from(req.getEncodedHex().match(/../g), (h) => parseInt(h, 16)), signal: AbortSignal.timeout(OCSP_TIMEOUT_MS) });
-        if (!r.ok) { try { await r.body?.cancel(); } catch { /* the connection is released either way */ } throw fail("RETRYABLE_VERIFICATION_FAILURE"); }     // release the connection: a leaked response body holds a socket
-        body = new Uint8Array(await r.arrayBuffer());
-      } catch (e) { throw e instanceof VerificationException ? e : fail("RETRYABLE_VERIFICATION_FAILURE", e); }     // network error, timeout: try again later, never "valid"
-      const hex = bytesToHex(body), parsed = new KJUR.asn1.ocsp.OCSPParser().getOCSPResponse(hex);
-      // who signed the answer: the issuer itself, or a certificate it supplied (matched by key hash or name)
-      const candidates = [issuer, ...(parsed.certs ?? []).map(certFromHex)];
-      let signer = null;
-      if (parsed.respid?.key) { for (const c of candidates) if ((await sha1Hex(c.getSPKIValue())) === parsed.respid.key) signer = c; }
-      else if (parsed.respid?.name) { for (const c of candidates) if (c.getSubject().str === parsed.respid.name.str) signer = c; }
-      if (!signer) throw fail("FAILURE");
-      if (signer.hex !== issuer.hex) {                                                                           // a delegated responder: issued by the issuer, with the OCSP-signing purpose, currently valid
-        if (!(await signedBy(signer, issuer))) throw fail("INVALID_CERTIFICATE");
-        let eku; try { eku = signer.getExtExtKeyUsage()?.array ?? []; } catch { eku = []; }
-        if (!eku.includes("ocspSigning")) throw fail("INVALID_CERTIFICATE");
-        if (!within(signer, new Date())) throw fail("INVALID_CERTIFICATE");
-      }
-      const alg = String(parsed.alg ?? "");
-      if (!/^SHA(256|384|512)with(ECDSA|RSA)$/i.test(alg)) throw fail("FAILURE");
-      const tbs = ASN1HEX.getTLVbyList(hex, 0, [1, 0, 1, 0, 0]);
-      let sigOk = false; try { sigOk = (await sigVerify(spkiHexOf(signer), alg, tbs, parsed.sighex)) === true; } catch { sigOk = false; }
-      if (!sigOk) throw fail("FAILURE");
-      const want = new KJUR.asn1.ocsp.CertID().getParamByCerts(pem(issuer), pem(cert), "sha256");
-      for (const one of parsed.array ?? []) {
-        const id = one.certid; if (!(id && id.alg === want.alg && id.issname === want.issname && id.isskey === want.isskey && id.sbjsn === want.sbjsn)) continue;
-        const issued = parseTime(one.thisupdate).getTime(), next = parseTime(one.nextupdate).getTime(), now = Date.now();
-        if (one.status?.status !== "good" || !(issued - MAX_SKEW <= now) || !(next >= now - MAX_SKEW)) throw fail("FAILURE");     // revoked, unknown, not yet valid, or stale (also when a date cannot be read)
-        return;
-      }
-      throw fail("FAILURE");
     }
   }
   return { SignedDataVerifier, VerificationException, VerificationStatus, Environment };
@@ -1806,6 +1962,7 @@ function appleVerifier() {
       lib, bundleId: env("APPLE_BUNDLE_ID"), appAppleId: env("APPLE_APP_ID") || undefined,
       environments: policy,
       onlineChecks: env("APPLE_ONLINE_CHECKS") !== "false",           // revocation (OCSP) on by default; only an explicit "false" turns it off
+      jsr: jsrsasign,                                                  // the chain / certificate-status guard (applechain.mjs) runs for either backend
     });
   })().catch((e) => { verifierP = null; throw e; });
   return verifierP;

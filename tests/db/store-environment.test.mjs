@@ -8,7 +8,8 @@ import { freshDb, stopServer } from './harness.mjs';
 import { fakeStores, wireStore } from './support.mjs';
 import { claimEvent, EventInFlight } from '../../supabase/functions/_shared/payflow.mjs';
 import { resolveEntitlement, paidState, entitlementEnvs } from '../../supabase/functions/_shared/entitlement.mjs';
-import { appleEnvironmentPolicy, AppleVerifyError } from '../../supabase/functions/_shared/applejws.mjs';
+import { appleEnvironmentPolicy } from '../../supabase/functions/_shared/applejws.mjs';
+import { AppleVerifyError } from '../../supabase/functions/_shared/appleerror.mjs';
 import { googleEnvironment, appleEnvironment } from '../../supabase/functions/_shared/stores.mjs';
 after(stopServer);
 

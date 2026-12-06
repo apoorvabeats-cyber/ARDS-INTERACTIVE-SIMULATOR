@@ -2,7 +2,7 @@
 //   get(path) -> { ok, status, data, env }     the HTTP call (our own credentials, TLS); env is the host that answered ("Production" | "Sandbox")
 //   verifier                                    makeAppleVerifier(...) from applejws.mjs
 // Nothing from a response is used unless its JWS passed verification AND names the transaction we asked about.
-import { AppleVerifyError } from "./applejws.mjs";
+import { AppleVerifyError } from "./appleerror.mjs";
 
 export function makeAppleApi({ get, verifier }) {
   const sameEnv = (host, jwsEnv) => { if (host && host !== jwsEnv) throw new AppleVerifyError("wrong_environment"); };      // the host that answered and the signed environment must agree
