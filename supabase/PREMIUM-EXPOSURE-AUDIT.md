@@ -8,7 +8,7 @@ Every tracked file is classified by a deny-by-default policy (`supabase/premium/
 |---|---|---|
 | premium | 897 | 401.8 |
 | public-required | 57 | 8.3 |
-| repo-internal | 238 | n/a |
+| repo-internal | 245 | n/a |
 
 Premium files by type:
 
