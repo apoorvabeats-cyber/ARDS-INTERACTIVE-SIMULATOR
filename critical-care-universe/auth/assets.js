@@ -28,7 +28,7 @@
         var A = access(); if (!A || !A.call) return Promise.reject(Object.assign(new Error("not_signed_in"), { code: "not_signed_in" }));
         return A.call("get-asset-url", { path: path }).then(function (r) {
           var u = r.data && r.data.urls && r.data.urls[path];
-          if (r.ok && u) { cache[path] = { url: u, until: Date.now() + 240000 }; return u; }
+          if (r.ok && u) { cache[path] = { url: u, until: Date.now() + 25000 }; return u; }
           if (r.status === 404) return publicUrl;                                  /* not moved yet, or the function is not deployed: keep working */
           if (r.status === 402 || r.status === 403) denied(r.status);
           var code = (r.data && r.data.error) || (r.network ? "network" : "unavailable");

@@ -49,6 +49,26 @@ export async function startWorld(db) {
     } catch (e) { return json(res, 400, { message: String(e.message).slice(0, 200), code: e.code || 'XX000' }); }
   }
 
+  /** A private bucket like Supabase's: objects exist only if put there; links are issued per object with an expiry; nothing is readable without a valid, unexpired link. Records what was asked (never a token). */
+  st.objects = new Map(); st.signLog = []; st.links = new Map();
+  async function storage(req, res, url, body) {
+    const p = url.pathname.replace(/^\/storage\/v1/, '');
+    let m;
+    if ((m = p.match(/^\/object\/sign\/([^/]+)\/(.+)$/)) && req.method === 'POST') {
+      const [, bucket, key] = m, expiresIn = JSON.parse(body || '{}').expiresIn, auth = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      st.signLog.push({ bucket, key: decodeURIComponent(key), expiresIn, serviceKey: auth === st.serviceKey });
+      if (!st.serviceKey || auth !== st.serviceKey) return json(res, 400, { statusCode: '403', error: 'Unauthorized', message: 'new row violates row-level security policy' });
+      if (!st.objects.has(bucket + '/' + decodeURIComponent(key))) return json(res, 400, { statusCode: '404', error: 'not_found', message: 'Object not found' });
+      const tok = 'lnk' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); st.links.set(tok, { bucket, key: decodeURIComponent(key), until: Date.now() + (Number(expiresIn) || 0) * 1000 });
+      return json(res, 200, { signedURL: `/object/sign/${bucket}/${key}?token=${tok}` });
+    }
+    if ((m = p.match(/^\/object\/sign\/([^/]+)\/(.+)$/)) && req.method === 'GET') {
+      const l = st.links.get(url.searchParams.get('token') || ''), [, bucket, key] = m;
+      if (!l || l.bucket !== bucket || l.key !== decodeURIComponent(key) || l.until < Date.now()) return json(res, 400, { statusCode: '400', error: 'InvalidJWT', message: 'invalid or expired link' });
+      res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(st.objects.get(bucket + '/' + l.key));
+    }
+    return json(res, 404, { message: 'unsupported storage call' });
+  }
   async function provider(req, res, url, body) {
     const [, , host, ...rest] = url.pathname.split('/');            // /providers/<host>/<path...>
     const path = '/' + rest.join('/');
@@ -74,6 +94,7 @@ export async function startWorld(db) {
     try {
       const url = new URL(req.url, 'http://x'), body = await readBody(req);
       if (url.pathname.startsWith('/providers/')) return await provider(req, res, url, body);
+      if (url.pathname.startsWith('/storage/v1/')) return await storage(req, res, url, body);
       return await supabase(req, res, url, body);
     } catch (e) { json(res, 500, { message: String(e.message).slice(0, 200) }); }
   });

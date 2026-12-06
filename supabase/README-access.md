@@ -123,7 +123,7 @@ GitHub Pages cannot protect files; the page guards only hide pages. Two reports 
 
 What is wired: the 15 procedure videos in the Living Command video wall. When one is played the page asks `get-asset-url` for a 5-minute signed link. The server checks entitlement first: paid and beta accounts get links; a trial account gets links only while the trial is started, running, has time left, and has beaten within the last minute; everyone else gets `402 subscription_required` (or `403 trial_not_running`) and the subscribe screen. If the file is not in the bucket yet, or the function is not deployed, the page uses the public copy, so nothing breaks while the move is unfinished.
 
-**What is not protected yet:** until you upload the files AND delete the public copies, every file is still downloadable by anyone who knows its address. Wiring a file does not make it private. See `ACCESS-PUBLIC-ASSETS.md` for the exact list (352 premium files outside the wired set, about 220 MB).
+**What is not protected yet:** premium files are still public on `main` until the migration in `PREMIUM-MIGRATION-PLAN.md` is carried out (upload, verify, remove public copies, deploy). The recalculated exposure is **897 premium files, 401.8 MB** (`PREMIUM-EXPOSURE-AUDIT.md`; the earlier figure of 352 files undercounted). The access gateway (`PREMIUM-CONTENT-ARCHITECTURE.md`) is implemented and tested locally; live protection is not verified (`PREMIUM-LIVE-VERIFICATION.md`). Files already in public git history stay public unless history is rewritten, which needs explicit approval.
 
 To do the move:
 1. Supabase > SQL Editor: run `supabase/sql/ccu-premium-bucket.sql` (creates the private bucket).

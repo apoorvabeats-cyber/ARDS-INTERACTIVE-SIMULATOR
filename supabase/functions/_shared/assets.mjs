@@ -13,3 +13,12 @@ export function assetAccess(ent, trialRow, now) {
   }
   return { ok: false, status: 402, error: "subscription_required" };
 }
+
+/** Request paths (repository paths) the function accepts: no traversal, no empty or dot segments, no backslash, a bounded length. */
+export const ASSET_PATH_OK = (p) => typeof p === "string" && p.length > 0 && p.length <= 200 && /^[A-Za-z0-9][A-Za-z0-9 /_.\-]*$/.test(p) && !p.includes("..") && !p.includes("//") && !p.split("/").some((s) => s === "" || s === "." || s.startsWith(".")) && !/\s$/.test(p);
+
+/** The private-bucket key for a repository path. Safe characters stay as they are; anything else (a space) becomes ~XX (hex), so every key is plain and unambiguous. */
+export const assetKey = (p) => String(p).replace(/[^A-Za-z0-9/_.\-]/g, (c) => "~" + c.charCodeAt(0).toString(16).padStart(2, "0"));
+
+/** How long a signed link lives: short (the person is re-checked each time one is issued), never below 30 s or above 300 s. */
+export const assetTtl = (raw) => { const n = Number(raw); return Number.isFinite(n) ? Math.min(300, Math.max(30, Math.round(n))) : 60; };

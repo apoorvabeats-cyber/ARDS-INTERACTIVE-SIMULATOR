@@ -297,6 +297,109 @@ for (const [label, bin] of bins) describe('bundles under Deno ' + label, { concu
   });
 
   // ------------------------------------------------------------ what the processes printed
+  // ------------------------------------------------------------ get-asset-url (the server half of premium content protection)
+  describe('get-asset-url: the entitlement check that stands in front of every premium file', () => {
+    let ga, nU = 0; const K = 'ccu-premium', future = (d) => new Date(Date.now() + d * 864e5).toISOString();
+    const put = (path, key) => world.objects.set(K + '/' + (key ?? path), 'PREMIUM:' + path);
+    const mk = async () => { const id = await db.user('asset.user' + (++nU) + '.' + stamp() + '@patients.example'); return { id, tok: world.login(id) }; };
+    const exhaustTrial = (id) => db.q(`insert into user_trials (user_id, trial_status, seconds_used) values ($1,'expired',900)`, [id]);
+    const pay = (id, o = {}) => db.q(`insert into user_subscriptions (user_id, account_ref, platform, purchase_reference, subscription_status, verification_status, expiry_date, auto_renew_status, mandate_status) values ($1,$1,'web',$2,'active','verified',$3,$4,$5)`, [id, 'sub_' + stamp(), o.expiry ?? future(10), o.auto ?? true, o.mandate ?? 'active']);
+    const beta = (id, status) => db.q(`insert into beta_access (user_id, email, access_status) values ($1,$2,$3)`, [id, 'b' + stamp() + '@patients.example', status]);
+    const ask = (token, paths, extra = {}) => ga.post({ paths: [].concat(paths), ...extra }, { token });
+    const fetchLink = async (u) => { const r = await fetch(world.origin + u); return { status: r.status, text: await r.text() }; };
+    before(async () => {
+      world.serviceKey = SECRETS.service; put('ABG_Photo_Interpreter_Simulator.html'); put('sim/engine.js'); put('models/body.glb'); put('critical-care-universe/universe/videos/9ae30927.mp4'); put('xrays/aneurysm.jpg');
+      put('Hypoxic Patient v22.html', 'Hypoxic~20Patient~20v22.html'); world.objects.set('receipts/private.pdf', 'SECRET OTHER BUCKET'); world.objects.set(K + '/users/other-person/notes.txt', 'other person');
+      ga = await start('get-asset-url', {});
+    });
+    const noBytes = () => assert.equal(world.signLog.length, 0, 'an unentitled caller must never cause a link to be signed');
+    const fresh = () => { world.signLog.length = 0; };
+
+    test('anonymous: no token, a forged token, or garbage: refused, nothing signed', async () => {
+      fresh();
+      for (const tok of [undefined, 'forged-token', '']) { const r = await ask(tok, 'sim/engine.js'); assert.ok([401, 403].includes(r.status), 'status ' + r.status); assert.ok(!JSON.stringify(r.body).includes('http') && !r.body.urls); }
+      noBytes();
+    });
+    test('signed in without any entitlement (trial used up): 402, nothing signed', async () => {
+      fresh(); const u = await mk(); await exhaustTrial(u.id); const r = await ask(u.tok, ['sim/engine.js', 'models/body.glb']); assert.equal(r.status, 402); assert.equal(r.body.error, 'subscription_required'); noBytes();
+    });
+    test('active paid subscriber: gets links, each only for the requested file, with a short lifetime', async () => {
+      fresh(); const u = await mk(); await pay(u.id); const r = await ask(u.tok, ['sim/engine.js', 'models/body.glb']);
+      assert.equal(r.status, 200); assert.deepEqual(Object.keys(r.body.urls).sort(), ['models/body.glb', 'sim/engine.js']); assert.ok(r.body.expiresInSeconds <= 120 && r.body.expiresInSeconds >= 30);
+      assert.deepEqual(world.signLog.map((x) => [x.bucket, x.key, x.expiresIn]).sort(), [[K, 'models/body.glb', r.body.expiresInSeconds], [K, 'sim/engine.js', r.body.expiresInSeconds]].sort());
+      assert.equal((await fetchLink(new URL(r.body.urls['sim/engine.js']).pathname + new URL(r.body.urls['sim/engine.js']).search)).text, 'PREMIUM:sim/engine.js');
+    });
+    test('the signed link belongs to ONE file: it does not open any other file, nor a file in another folder, and it is not guessable', async () => {
+      const u = await mk(); await pay(u.id); const r = await ask(u.tok, 'sim/engine.js'), l = new URL(r.body.urls['sim/engine.js']); const tok = l.searchParams.get('token');
+      const other = await fetchLink('/storage/v1/object/sign/' + K + '/models/body.glb?token=' + tok); assert.equal(other.status, 400); assert.ok(!other.text.includes('PREMIUM'));
+      const nobody = await fetchLink('/storage/v1/object/sign/' + K + '/sim/engine.js?token=' + tok.slice(0, -1) + 'x'); assert.equal(nobody.status, 400);
+    });
+    test('a link past its expiry, replayed, is refused by storage; asking again re-checks the account', async () => {
+      const u = await mk(); await pay(u.id); const r = await ask(u.tok, 'sim/engine.js'), l = new URL(r.body.urls['sim/engine.js']); const tok = l.searchParams.get('token');
+      world.links.get(tok).until = Date.now() - 1; const replay = await fetchLink(l.pathname.replace('/storage/v1', '/storage/v1') + l.search); assert.equal(replay.status, 400); assert.ok(!replay.text.includes('PREMIUM'));
+      await db.q(`update user_subscriptions set expiry_date = $2 where user_id=$1`, [u.id, new Date(Date.now() - 1000).toISOString()]); await exhaustTrial(u.id);
+      fresh(); const again = await ask(u.tok, 'sim/engine.js'); assert.equal(again.status, 402); noBytes();
+    });
+    test('cancelled subscription with paid time remaining still gets access; the moment the paid time ends it stops', async () => {
+      const u = await mk(); await pay(u.id, { auto: false, mandate: 'cancelled' }); assert.equal((await ask(u.tok, 'sim/engine.js')).status, 200);
+      await db.q(`update user_subscriptions set expiry_date=$2 where user_id=$1`, [u.id, new Date(Date.now() - 1000).toISOString()]); await exhaustTrial(u.id); fresh(); assert.equal((await ask(u.tok, 'sim/engine.js')).status, 402); noBytes();
+    });
+    test('expired subscriber: 402, nothing signed', async () => { fresh(); const u = await mk(); await pay(u.id, { expiry: new Date(Date.now() - 864e5).toISOString() }); await exhaustTrial(u.id); const r = await ask(u.tok, 'sim/engine.js'); assert.equal(r.status, 402); noBytes(); });
+    test('beta: an approved account gets links; once the approval is revoked (or never given) it does not', async () => {
+      const u = await mk(); await beta(u.id, 'approved'); assert.equal((await ask(u.tok, 'sim/engine.js')).status, 200);
+      await db.q(`update beta_access set access_status='rejected' where user_id=$1`, [u.id]); await exhaustTrial(u.id); fresh(); const r = await ask(u.tok, 'sim/engine.js'); assert.equal(r.status, 402); noBytes();
+      const p = await mk(); await beta(p.id, 'pending'); await exhaustTrial(p.id); fresh(); assert.equal((await ask(p.tok, 'sim/engine.js')).status, 402); noBytes();
+    });
+    test('beta programme closed by the administrator: approved accounts lose file access too', async () => {
+      const u = await mk(); await beta(u.id, 'approved'); assert.equal((await ask(u.tok, 'sim/engine.js')).status, 200);
+      await db.q(`update ccu_config set beta_access_mode='closed' where id=1`); await exhaustTrial(u.id); fresh();
+      try { assert.equal((await ask(u.tok, 'sim/engine.js')).status, 402); noBytes(); } finally { await db.q(`update ccu_config set beta_access_mode='open' where id=1`); }
+    });
+    test('free trial: only while it is started AND running with a recent heartbeat AND time is left', async () => {
+      const u = await mk(); await db.q(`insert into user_trials (user_id, trial_status, trial_started_at, seconds_used, active_session_id, last_heartbeat_at) values ($1,'running',now(),100,'sess-1',now())`, [u.id]); assert.equal((await ask(u.tok, 'sim/engine.js')).status, 200);
+      await db.q(`update user_trials set last_heartbeat_at = now() - interval '10 minutes' where user_id=$1`, [u.id]); fresh(); assert.equal((await ask(u.tok, 'sim/engine.js')).status, 403); noBytes();
+      await db.q(`update user_trials set trial_status='paused' where user_id=$1`, [u.id]); assert.equal((await ask(u.tok, 'sim/engine.js')).status, 403); noBytes();
+      const nS = await mk(); fresh(); assert.equal((await ask(nS.tok, 'sim/engine.js')).status, 403, 'a trial that was never started by a tap on Home'); noBytes();
+      await db.q(`update user_trials set trial_status='running', seconds_used=900, last_heartbeat_at=now() where user_id=$1`, [u.id]); assert.equal((await ask(u.tok, 'sim/engine.js')).status, 402, 'expired trial'); noBytes();
+    });
+    test('priority paid > beta > trial > none: a paid account is served even if the beta is revoked and the trial is used up', async () => {
+      const u = await mk(); await pay(u.id); await beta(u.id, 'rejected'); await exhaustTrial(u.id); assert.equal((await ask(u.tok, 'sim/engine.js')).status, 200);
+    });
+    test('the link lifetime setting is clamped: an enormous setting cannot make links long-lived, a tiny one cannot make them useless', async () => {
+      const u = await mk(); await pay(u.id);
+      for (const [setting, lo, hi] of [['999999', 300, 300], ['1', 30, 30], ['garbage', 60, 60]]) {
+        const h = await start('get-asset-url', { PREMIUM_URL_TTL: setting }); const r = await h.post({ path: 'sim/engine.js' }, { token: u.tok });
+        assert.equal(r.status, 200); assert.ok(r.body.expiresInSeconds >= lo && r.body.expiresInSeconds <= hi, setting + ' -> ' + r.body.expiresInSeconds); assert.equal(world.signLog.at(-1).expiresIn, r.body.expiresInSeconds);
+      }
+    });
+    test('bad paths are refused before anything is signed: traversal, absolute, backslash, dot-files, empty segments, odd characters, too many, wrong types', async () => {
+      const u = await mk(); await pay(u.id); fresh();
+      for (const bad of ['../secret', 'a/../b', '/etc/passwd', 'a//b', 'a\\b', '.env', 'a/.git/config', 'a/./b', 'a b/', 'x?y', 'x#y', 'x%2e%2e/y', '', ' lead', 'tab\there', 'a'.repeat(201), 'ünï.html']) assert.equal((await ask(u.tok, bad)).status, 400, JSON.stringify(bad));
+      assert.equal((await ga.post({ paths: Array.from({ length: 21 }, (_, i) => 'sim/f' + i + '.js') }, { token: u.tok })).status, 400);
+      assert.equal((await ga.post({ paths: [] }, { token: u.tok })).status, 400); assert.equal((await ga.post({ path: 5 }, { token: u.tok })).status, 400); assert.equal((await ga.post({ paths: [{ a: 1 }] }, { token: u.tok })).status, 400);
+      noBytes();
+    });
+    test('the bucket cannot be chosen by the caller, and other people\'s folders are not a path to guess: only the premium bucket is ever asked', async () => {
+      const u = await mk(); await pay(u.id); fresh();
+      const r = await ask(u.tok, 'sim/engine.js', { bucket: 'receipts', Bucket: 'receipts', bucketId: 'receipts' }); assert.equal(r.status, 200); assert.ok(world.signLog.every((x) => x.bucket === K));
+      const other = await ask(u.tok, 'receipts/private.pdf'); assert.equal(other.status, 404, 'not in the premium bucket'); assert.ok(!other.body.urls);
+      assert.ok(world.signLog.every((x) => x.bucket === K));
+    });
+    test('a file that is not in private storage is "not found" (so the gateway can tell "not moved yet"); a batch with one missing file still serves the rest', async () => {
+      const u = await mk(); await pay(u.id);
+      const none = await ask(u.tok, 'sim/does-not-exist.js'); assert.equal(none.status, 404); assert.equal(none.body.error, 'not_found');
+      const mixed = await ask(u.tok, ['sim/engine.js', 'sim/does-not-exist.js']); assert.equal(mixed.status, 200); assert.deepEqual(Object.keys(mixed.body.urls), ['sim/engine.js']); assert.deepEqual(mixed.body.missing, ['sim/does-not-exist.js']);
+    });
+    test('a repository path with a space maps to a plain storage key', async () => {
+      const u = await mk(); await pay(u.id); const r = await ask(u.tok, 'Hypoxic Patient v22.html'); assert.equal(r.status, 200); assert.ok(world.signLog.some((x) => x.key === 'Hypoxic~20Patient~20v22.html'));
+    });
+    test('responses are never cacheable, never carry a service key, and the log has no tokens or links', async () => {
+      const u = await mk(); await pay(u.id); const raw = await fetch(`http://127.0.0.1:${ga.port}/`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + u.tok, origin: 'https://app.example.test' }, body: JSON.stringify({ path: 'sim/engine.js' }) });
+      assert.match(raw.headers.get('cache-control') || '', /no-store/); const t = await raw.text(); assert.ok(!t.includes(SECRETS.service));
+      const logs = ga.logs.join(''); assert.ok(!logs.includes(SECRETS.service) && !logs.includes(u.tok) && !/token=lnk/.test(logs) && !/@patients\.example/.test(logs), 'no secret, token, link or e-mail in the function log');
+    });
+  });
+
   describe('logs', () => {
     test('no generated credential, purchase token, private-key text, bearer token or webhook secret appears in anything any bundle printed', () => {
       const all = hosts.flatMap((h) => h.logs).join('');

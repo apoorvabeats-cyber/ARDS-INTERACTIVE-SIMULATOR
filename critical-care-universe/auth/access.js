@@ -407,6 +407,11 @@
     }
   };
   A.entitle = entitle;
+  /* The signed-in session, for the premium content gateway (auth/gateway.js). The token never leaves this site's own pages and worker. */
+  A.credentials = async function () {
+    try { if (!S.sb || !S.cfg) return null; var g = await S.sb.auth.getSession(), t = g.data && g.data.session && g.data.session.access_token; if (!t) return null;
+      return { token: t, functionsUrl: String(S.cfg.supabaseUrl).replace(/\/$/, "") + "/functions/v1", anonKey: S.cfg.supabaseAnonKey }; } catch (e) { return null; }
+  };
   A.call = function (name, body) { return fn(name, body || {}); };      /* signed-in call to an Edge Function, for auth/assets.js */
   /** Used by guard.js on a module page that was opened by a Home tap: wait (at most ~6 s) for the server to report the trial as started.
       The marker only decides whether to wait; the server's answer decides whether the page may open. */

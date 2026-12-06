@@ -178,7 +178,7 @@ test("a trial that has not started never gets premium file links or free use of 
   const fn = read(join(FN, "get-asset-url/index.ts")), as = read(join(FN, "_shared/assets.mjs"));
   assert.match(fn, /serve\(/); assert.ok(!/servePublic/.test(fn));
   assert.match(fn, /assetAccess\(/); assert.match(as, /trialLive\(/);
-  assert.match(fn, /createSignedUrl\(p, TTL\)/); assert.match(fn, /const TTL = 300;/);
+  assert.match(fn, /createSignedUrl\(assetKey\(p\), ttl\)/); assert.match(fn, /assetTtl\(env\("PREMIUM_URL_TTL"\)\)/); assert.ok(!/const TTL = 300/.test(fn), "links are no longer valid for 5 minutes");
 });
 test("the premium bucket is private and has no browser policy", () => {
   const sql = read(join(ROOT, "supabase/sql/ccu-premium-bucket.sql"));

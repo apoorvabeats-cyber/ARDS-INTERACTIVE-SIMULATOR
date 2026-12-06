@@ -219,14 +219,20 @@
         } catch (e) { return null; }
       }
     };
-    var s = document.createElement("script");
-    s.src = APP_SRC;                                 /* identical script the page used to load directly */
-    document.body.appendChild(s);
+    var load = function () {
+      var s = document.createElement("script");
+      s.src = APP_SRC;                               /* identical script the page used to load directly */
+      document.body.appendChild(s);
+    };
+    /* The app's scripts come through the premium content gateway: on a first visit wait (a few seconds at most) until it controls this page. */
+    var gw = window.ccuGateway && window.ccuGateway.controlled ? window.ccuGateway.controlled() : Promise.resolve(false);
+    gw.then(load, load);
     watchTimer = setInterval(function () { recheck(true); }, WATCH_MS);
     document.addEventListener("visibilitychange", function () { if (!document.hidden) recheck(true); });
   }
 
   async function signOut() {
+    try { if (window.ccuGateway) window.ccuGateway.signedOut(); } catch (e) {}
     try { if (ACCESS) await ACCESS.pause(); } catch (e) {}        /* stop the free-trial clock before the session goes away */
     try { await sb.auth.signOut({ scope: "local" }); } catch (e) {}
     goBase();

@@ -27,7 +27,7 @@
 
   (async function () {
     try {
-      await load(AUTH + "config.js"); await load(AUTH + "vendor/supabase.js"); await load(AUTH + "access.js"); await load(AUTH + "assets.js");
+      await load(AUTH + "config.js"); await load(AUTH + "vendor/supabase.js"); await load(AUTH + "access.js"); await load(AUTH + "assets.js"); await load(AUTH + "gateway.js");
       var cfg = window.CCU_AUTH_CONFIG || {}; cfg.appRoot = ROOT;
       if (!cfg.supabaseUrl || !cfg.supabaseAnonKey || !window.supabase) return problem("This page could not check your access.");
       var sb = window.supabase.createClient(String(cfg.supabaseUrl).replace(/\/$/, ""), cfg.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: "ccu-beta-auth" } });
