@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex,nofollow">
 <link rel="icon" type="image/png" sizes="32x32" href="../brand/icons/favicon-32-v2.png">
 <link rel="apple-touch-icon" sizes="180x180" href="../brand/icons/icon-180-v2.png">
-<title>Beta access admin · Critical Care Universe</title>
+<title>Admin · Critical Care Universe</title>
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;min-height:100%;background:#05070c;color:#f3efe6;font:15px/1.45 Figtree,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -50,6 +50,20 @@ button:disabled{opacity:.5;cursor:progress}
 .lnk{background:none;border:0;color:#7fd4e6;text-decoration:underline;min-height:36px;padding:0 4px;font-weight:600}
 @media(max-width:560px){.u{grid-template-columns:1fr}.act button{flex:1}}
 #login{max-width:400px;margin:9vh auto 0}
+.wrap{max-width:980px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:9px;margin:0 0 14px}
+.tile{padding:11px 12px;border-radius:12px;background:rgba(4,9,15,.55);border:1px solid rgba(190,220,250,.16)}
+.tile b{display:block;font-size:22px;letter-spacing:.01em}.tile span{font-size:11.5px;color:#8fc9d8;letter-spacing:.1em;text-transform:uppercase}
+h2{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:#8fc9d8;margin:16px 0 8px}
+select,textarea{width:100%;min-height:46px;padding:10px 13px;border-radius:11px;border:1px solid rgba(190,220,250,.28);background:rgba(4,9,15,.7);color:#f3efe6;font:500 15px Figtree,sans-serif;outline:0}
+textarea{min-height:96px;resize:vertical}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 12px}
+.ck{display:flex;gap:10px;align-items:center;min-height:42px}.ck input{width:22px;min-height:22px;height:22px}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}.tbl th{text-align:left;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:#8fc9d8;padding:6px 8px;border-bottom:1px solid rgba(190,220,250,.2)}
+.tbl td{padding:8px;border-bottom:1px solid rgba(190,220,250,.1);vertical-align:top;word-break:break-word}.tblw{overflow-x:auto}
+.st.captured,.st.active{background:rgba(60,220,150,.15);color:#7be0a8;border:1px solid rgba(90,230,170,.5)}.st.failed,.st.expired{background:rgba(255,92,92,.14);color:#ff9a9a;border:1px solid rgba(255,120,120,.5)}.st.refunded,.st.partially_refunded,.st.created,.st.paused,.st.running{background:rgba(255,207,92,.15);color:#ffcf5c;border:1px solid rgba(255,207,92,.5)}
+.main{margin:0 0 12px}.note{font-size:12.5px;color:#8a94a0;margin:8px 0 0}
+
 </style>
 </head>
 <body>
@@ -70,12 +84,23 @@ button:disabled{opacity:.5;cursor:progress}
 
   <div id="dash" hidden>
     <div class="top">
-      <div><h1>Beta access</h1><p class="sub" style="margin:0">Approve or reject people who asked to join.</p></div>
+      <div><h1>Admin</h1><p class="sub" style="margin:0">Beta, free trials, subscriptions and payments.</p></div>
       <div style="text-align:right"><div class="who" id="me"></div><button class="lnk" id="so" type="button">Sign out</button></div>
     </div>
     <div style="height:12px"></div>
     <div class="msg err" id="dmsg" hidden role="alert"></div>
-    <div class="card">
+    <div class="msg info" id="dok" hidden role="status"></div>
+    <div class="tabs main" id="sections">
+      <button type="button" data-s="overview" class="on">Overview</button>
+      <button type="button" data-s="beta">Beta doctors</button>
+      <button type="button" data-s="program">Beta programme</button>
+      <button type="button" data-s="trials">Free trials</button>
+      <button type="button" data-s="money">Payments</button>
+    </div>
+
+    <section class="card" id="s-overview"><div class="tiles" id="tiles"></div><h2>Upcoming renewals</h2><div class="tblw" id="renewals"></div></section>
+
+    <section class="card" id="s-beta" hidden>
       <div class="bar">
         <div class="tabs" id="tabs">
           <button type="button" data-f="pending" class="on">Pending</button>
@@ -88,7 +113,41 @@ button:disabled{opacity:.5;cursor:progress}
         <button type="button" id="rf">Refresh</button>
       </div>
       <div class="list" id="list" aria-live="polite"></div>
-    </div>
+      <p class="note">Approval records are never deleted when the beta is switched off. You cannot change your own access here.</p>
+    </section>
+
+    <section class="card" id="s-program" hidden>
+      <h2 style="margin-top:0">Beta programme</h2>
+      <div class="grid">
+        <div class="f"><label>Programme</label><div class="ck"><input type="checkbox" id="pa"><span id="paT">Beta is ON</span></div></div>
+        <div class="f"><label for="pm">Who gets beta access</label><select id="pm"><option value="open">Open: every approved doctor</option><option value="selected">Selected: approved and chosen doctors only</option><option value="closed">Closed: nobody</option></select></div>
+        <div class="f"><label for="ps">Start date</label><input id="ps" type="datetime-local"></div>
+        <div class="f"><label for="pe">End date</label><input id="pe" type="datetime-local"></div>
+        <div class="f"><label for="pc">Scheduled closure (server time)</label><input id="pc" type="datetime-local"></div>
+      </div>
+      <div class="f"><label for="pn">Closure announcement ([date] becomes the closure date)</label><textarea id="pn" maxlength="1000"></textarea></div>
+      <div class="bar"><button class="pri" id="psave" type="button" style="width:auto;padding:0 22px">Save beta settings</button><button type="button" id="preact">Reactivate beta (open, no end date)</button></div>
+      <h2>Subscription price</h2>
+      <div class="grid"><div class="f"><label for="pp">CCU Monthly, rupees per month</label><input id="pp" type="number" min="1" step="1" inputmode="numeric"></div></div>
+      <button type="button" id="ppsave">Save price</button>
+      <p class="note">The price is read from here at checkout. The Razorpay plan used for automatic renewal must be created with the same amount.</p>
+    </section>
+
+    <section class="card" id="s-trials" hidden><div class="tblw" id="trialsTbl"></div><p class="note">Seconds are counted by the server. This list shows the most recently active accounts.</p></section>
+
+    <section class="card" id="s-money" hidden>
+      <div class="grid">
+        <div class="f"><label for="te">User email</label><input id="te" type="search" autocapitalize="off"></div>
+        <div class="f"><label for="tt">Transaction or order id</label><input id="tt" type="search" autocapitalize="off"></div>
+        <div class="f"><label for="tf">From</label><input id="tf" type="date"></div>
+        <div class="f"><label for="tto">To</label><input id="tto" type="date"></div>
+        <div class="f"><label for="ta">Amount (rupees)</label><input id="ta" type="number" min="0" step="1" inputmode="numeric"></div>
+        <div class="f"><label for="tst">Status</label><select id="tst"><option value="">Any</option><option>captured</option><option>failed</option><option>created</option><option>refunded</option><option>partially_refunded</option></select></div>
+      </div>
+      <button class="pri" id="tsearch" type="button" style="width:auto;padding:0 22px">Search</button>
+      <div class="tblw" id="txTbl" style="margin-top:12px"></div>
+      <p class="note">Card details are never stored: only the last four digits and network. Refunds go back through the original payment channel; store purchases are refunded in Google Play or App Store Connect.</p>
+    </section>
   </div>
 
   <div id="fatal" class="card" hidden style="margin-top:10vh"></div>
@@ -99,10 +158,11 @@ button:disabled{opacity:.5;cursor:progress}
 <script>
 (function () {
   "use strict";
-  /* Security: this page only holds the PUBLIC url + anon key. Every approve/reject goes to the Edge Function, which re-checks
-     the caller's token and the ADMIN_EMAILS allow-list on the server. Hiding this page proves nothing; the server decides. */
+  /* Security: this page only holds the PUBLIC url + anon key. Every action goes to an Edge Function, which re-checks the caller's token and
+     the ADMIN_EMAILS allow-list on the server. Hiding this page proves nothing; the server decides. */
   var C = window.CCU_AUTH_CONFIG || {}, $ = function (id) { return document.getElementById(id); };
-  var users = [], filter = "pending", sb;
+  var users = [], filter = "pending", sb, cfg = null, me = "", section = "overview";
+  var DEFAULT_NOTE = "Thank you for being part of the Critical Care Universe beta programme. Your feedback has helped us improve the platform. Beta access will conclude on [date]. Continued access after this date will require an active subscription.";
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function fatal(t) { $("login").hidden = $("dash").hidden = true; var f = $("fatal"); f.hidden = false; f.innerHTML = "<h1>Not configured</h1><p class='sub'>" + esc(t) + "</p>"; }
   if (!C.supabaseUrl || /PASTE_YOUR/.test(C.supabaseUrl + C.supabaseAnonKey) || !window.supabase) { fatal("Fill in critical-care-universe/auth/config.js first."); return; }
@@ -112,7 +172,7 @@ button:disabled{opacity:.5;cursor:progress}
   async function call(body) {
     var g = await sb.auth.getSession(), s = g.data && g.data.session;
     if (!s) throw { status: 401 };
-    var r = await fetch(C.supabaseUrl.replace(/\/$/, "") + "/functions/v1/" + (C.adminFunction || "admin-beta"), {
+    var r = await fetch(C.supabaseUrl.replace(/\/$/, "") + "/functions/v1/" + (C.accessAdminFunction || "admin-access"), {
       method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + s.access_token, "apikey": C.supabaseAnonKey }, body: JSON.stringify(body)
     });
     var j = {}; try { j = await r.json(); } catch (e) {}
@@ -121,25 +181,78 @@ button:disabled{opacity:.5;cursor:progress}
   }
   function showLogin(msg) { $("dash").hidden = true; $("login").hidden = false; var m = $("lmsg"); m.hidden = !msg; m.textContent = msg || ""; }
   function dmsg(t) { var m = $("dmsg"); m.hidden = !t; m.textContent = t || ""; }
-  function fmt(d) { try { return new Date(d).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); } catch (e) { return d; } }
+  function dok(t) { var m = $("dok"); m.hidden = !t; m.textContent = t || ""; }
+  function fmt(d) { if (!d) return ""; try { return new Date(d).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); } catch (e) { return d; } }
+  function inr(paise) { var r = (paise || 0) / 100; return "\u20b9" + (r % 1 ? r.toFixed(2) : r.toLocaleString("en-IN")); }
+  function mmss(n) { n = Math.max(0, n | 0); return Math.floor(n / 60) + ":" + ("0" + (n % 60)).slice(-2); }
+  function toLocal(iso) { if (!iso) return ""; var d = new Date(iso); if (isNaN(d)) return ""; var o = d.getTimezoneOffset() * 60000; return new Date(d.getTime() - o).toISOString().slice(0, 16); }
+  function fromLocal(v) { return v ? new Date(v).toISOString() : null; }
+  function failMsg(e, what) { return e.status === 403 ? "Not allowed: your account is not an administrator." : e.data && e.data.error === "cannot_change_own_access" ? "You cannot change your own access. Ask another administrator." : "Could not " + what + ". Check that the admin-access function is deployed."; }
+  function emailOf(id) { for (var i = 0; i < users.length; i++) if (users[i].user_id === id) return users[i].email; return id ? id.slice(0, 8) + "\u2026" : ""; }
+  function table(heads, rows) { return rows.length ? '<table class="tbl"><thead><tr>' + heads.map(function (h) { return "<th>" + esc(h) + "</th>"; }).join("") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table>" : '<div class="empty">Nothing to show.</div>'; }
 
-  function paint() {
+  /* ---- sections ---- */
+  async function loadUsers() { var j = await call({ action: "list_users" }); users = j.users || []; me = (j.me || "").toLowerCase(); $("me").textContent = j.me || ""; return j; }
+  function paintBeta() {
     var q = $("q").value.trim().toLowerCase();
     var rows = users.filter(function (u) { return (filter === "all" || u.access_status === filter) && (!q || (u.email || "").toLowerCase().indexOf(q) >= 0); });
     var counts = { pending: 0, approved: 0, rejected: 0 }; users.forEach(function (u) { counts[u.access_status] = (counts[u.access_status] || 0) + 1; });
     Array.prototype.forEach.call($("tabs").children, function (b) { var f = b.getAttribute("data-f"); b.classList.toggle("on", f === filter); b.innerHTML = b.textContent.replace(/\s*\(\d+\)$/, "") + '<span class="cnt">(' + (f === "all" ? users.length : counts[f] || 0) + ")</span>"; });
     $("list").innerHTML = rows.length ? rows.map(function (u) {
-      return '<div class="u" data-id="' + esc(u.user_id) + '"><div><span class="em">' + esc(u.email) + '</span><span class="st ' + esc(u.access_status) + '">' + esc(u.access_status) + '</span><div class="dt">Signed up ' + esc(fmt(u.created_at)) + '</div></div>' +
-        '<div class="act">' + (u.access_status !== "approved" ? '<button class="ok" data-s="approved" type="button">Approve</button>' : "") + (u.access_status !== "rejected" ? '<button class="no" data-s="rejected" type="button">Reject</button>' : "") + '</div></div>';
+      var self = (u.email || "").toLowerCase() === me;
+      return '<div class="u" data-id="' + esc(u.user_id) + '"><div><span class="em">' + esc(u.email) + '</span><span class="st ' + esc(u.access_status) + '">' + esc(u.access_status) + '</span>' + (u.beta_selected ? '<span class="st approved">selected</span>' : "") + '<div class="dt">Signed up ' + esc(fmt(u.created_at)) + (self ? " &middot; this is you" : "") + '</div></div>' +
+        '<div class="act">' + (self ? "" : (u.access_status !== "approved" ? '<button class="ok" data-s="approved" type="button">Approve</button>' : "") + (u.access_status !== "rejected" ? '<button class="no" data-s="rejected" type="button">Revoke</button>' : "") + (u.access_status === "approved" ? '<button data-sel="' + (u.beta_selected ? "0" : "1") + '" type="button">' + (u.beta_selected ? "Unselect" : "Select") + "</button>" : "")) + '</div></div>';
     }).join("") : '<div class="empty">' + (users.length ? "No one matches this view." : "No sign-ups yet.") + "</div>";
   }
-  async function load() {
+  async function loadOverview() {
+    var d = await call({ action: "dashboard" }); cfg = d.config;
+    var t = function (n, l) { return '<div class="tile"><b>' + esc(n) + "</b><span>" + esc(l) + "</span></div>"; };
+    $("tiles").innerHTML = t(d.beta.programActive ? "ON" : "OFF", "Beta programme (" + (d.beta.mode || "") + ")") + t(d.beta.approved, "Beta approved") + t(d.beta.selected, "Beta selected") + t(d.beta.pending, "Beta pending") + t(d.beta.entitledNow, "Beta entitled now") + (d.beta.closure ? t(fmt(d.beta.closure), "Beta closes") : "") +
+      t(d.trials.running, "Trials running") + t(d.trials.paused, "Trials paused") + t(d.trials.expired, "Trials expired") +
+      t(d.subscriptions.active, "Active subscribers") + t(d.subscriptions.expired, "Expired") + t(d.subscriptions.cancelledAutoRenewals, "Auto-renew cancelled") + t(d.subscriptions.refundedOrRevoked, "Refunded or revoked") +
+      t(inr(d.payments.revenuePaise), "Revenue, net of refunds") + t(d.payments.successful, "Successful payments") + t(d.payments.failed, "Failed") + t(d.payments.pending, "Pending") + t(d.payments.refunds, "Refunds");
+    $("renewals").innerHTML = table(["Renews / ends", "Billing", "Mandate"], (d.subscriptions.upcomingRenewals || []).map(function (r) { return "<tr><td>" + esc(fmt(r.expiry_date)) + "</td><td>" + esc(r.platform) + "</td><td>" + esc(r.mandate_status) + "</td></tr>"; }));
+    window.__trials = d.trials.recent || [];
+  }
+  function paintProgram() {
+    if (!cfg) return;
+    $("pa").checked = !!cfg.beta_program_active; $("paT").textContent = cfg.beta_program_active ? "Beta is ON" : "Beta is OFF"; $("pm").value = cfg.beta_access_mode;
+    $("ps").value = toLocal(cfg.beta_start_date); $("pe").value = toLocal(cfg.beta_end_date); $("pc").value = toLocal(cfg.beta_shutdown_effective_at);
+    $("pn").value = cfg.beta_shutdown_message || DEFAULT_NOTE; $("pp").value = Math.round((cfg.plan_price_paise || 58000) / 100);
+  }
+  async function saveConfig(c, ok) {
+    try { var j = await call({ action: "set_config", config: c }); cfg = j.config; paintProgram(); dmsg(""); dok(ok); } catch (e) { dok(""); dmsg(failMsg(e, "save the settings")); }
+  }
+  async function loadTrials() {
+    if (!window.__trials) await loadOverview(); if (!users.length) await loadUsers();
+    $("trialsTbl").innerHTML = table(["Account", "Status", "Time left", "Last active"], (window.__trials || []).map(function (t) { return "<tr><td>" + esc(emailOf(t.user_id)) + '</td><td><span class="st ' + esc(t.trial_status) + '">' + esc(t.trial_status) + "</span></td><td>" + esc(mmss(t.remaining_seconds)) + "</td><td>" + esc(fmt(t.last_heartbeat_at)) + "</td></tr>"; }));
+  }
+  async function searchMoney() {
+    if (!users.length) await loadUsers();
+    var q = {}; if ($("te").value.trim()) q.email = $("te").value.trim(); if ($("tt").value.trim()) q.transaction_id = $("tt").value.trim(); if ($("tst").value) q.status = $("tst").value;
+    if ($("tf").value) q.from = new Date($("tf").value + "T00:00:00").toISOString(); if ($("tto").value) q.to = new Date($("tto").value + "T23:59:59").toISOString(); if ($("ta").value) q.amount_paise = Math.round(+$("ta").value * 100);
+    try {
+      var j = await call({ action: "transactions", query: q });
+      $("txTbl").innerHTML = table(["Date", "User", "Amount", "Status", "Method", "Gateway", "Reference", ""], (j.transactions || []).map(function (t) {
+        return "<tr><td>" + esc(fmt(t.created_at)) + "</td><td>" + esc(emailOf(t.account_ref)) + "</td><td>" + esc(inr(t.amount_paise)) + (t.refunded_paise ? "<br><small>refunded " + esc(inr(t.refunded_paise)) + "</small>" : "") + '</td><td><span class="st ' + esc(t.payment_status) + '">' + esc(t.payment_status.replace("_", " ")) + "</span>" + (t.failure_reason ? "<br><small>" + esc(t.failure_reason) + "</small>" : "") + "</td><td>" + esc(t.payment_method || "") + "</td><td>" + esc(t.gateway) + "</td><td>" + esc(t.transaction_id || t.order_id || "") + "</td><td>" + (t.gateway === "razorpay" && (t.payment_status === "captured" || t.payment_status === "partially_refunded") ? '<button class="no" data-rf="' + esc(t.id) + '" type="button">Refund</button>' : "") + "</td></tr>";
+      }));
+    } catch (e) { dmsg(failMsg(e, "search payments")); }
+  }
+  async function show(name) {
+    section = name; dmsg(""); dok("");
+    ["overview", "beta", "program", "trials", "money"].forEach(function (n) { $("s-" + n).hidden = n !== name; });
+    Array.prototype.forEach.call($("sections").children, function (b) { b.classList.toggle("on", b.getAttribute("data-s") === name); });
+    try {
+      if (name === "overview") await loadOverview(); else if (name === "beta") { await loadUsers(); paintBeta(); } else if (name === "program") { if (!cfg) await loadOverview(); paintProgram(); } else if (name === "trials") { await loadOverview(); await loadTrials(); } else if (name === "money") await searchMoney();
+    } catch (e) { if (e.status === 401) showLogin("Please sign in as an administrator."); else dmsg(failMsg(e, "load this section")); }
+  }
+  async function start() {
     dmsg(""); $("rf").disabled = true;
-    try { var j = await call({ action: "list" }); users = j.users || []; $("me").textContent = j.me || ""; $("login").hidden = true; $("dash").hidden = false; paint(); }
+    try { await loadUsers(); $("login").hidden = true; $("dash").hidden = false; await show(section); }
     catch (e) {
-      if (e.status === 403) { $("login").hidden = true; $("dash").hidden = false; users = []; paint(); dmsg("This account is not an administrator. Ask the owner to add your email to ADMIN_EMAILS."); }
+      if (e.status === 403) { $("login").hidden = true; $("dash").hidden = false; users = []; dmsg("This account is not an administrator. Ask the owner to add your email to ADMIN_EMAILS."); }
       else if (e.status === 401) { showLogin("Please sign in as an administrator."); }
-      else { $("dash").hidden = false; $("login").hidden = true; dmsg("Could not load users. Check that the admin-beta function is deployed and ALLOWED_ORIGINS includes this site."); }
+      else { $("dash").hidden = false; $("login").hidden = true; dmsg("Could not load. Check that the admin-access function is deployed and ALLOWED_ORIGINS includes this site."); }
     }
     $("rf").disabled = false;
   }
@@ -148,20 +261,37 @@ button:disabled{opacity:.5;cursor:progress}
     var r = await sb.auth.signInWithPassword({ email: $("le").value.trim(), password: $("lp").value });
     b.disabled = false; b.textContent = "Sign in";
     if (r.error) return showLogin("That email and password do not match.");
-    load();
+    start();
   });
-  $("tabs").addEventListener("click", function (e) { var b = e.target.closest("button[data-f]"); if (!b) return; filter = b.getAttribute("data-f"); paint(); });
-  $("q").addEventListener("input", paint);
-  $("rf").addEventListener("click", load);
-  $("so").addEventListener("click", async function () { try { await sb.auth.signOut({ scope: "local" }); } catch (e) {} users = []; showLogin(""); });
+  $("sections").addEventListener("click", function (e) { var b = e.target.closest("button[data-s]"); if (b) show(b.getAttribute("data-s")); });
+  $("tabs").addEventListener("click", function (e) { var b = e.target.closest("button[data-f]"); if (!b) return; filter = b.getAttribute("data-f"); paintBeta(); });
+  $("q").addEventListener("input", paintBeta);
+  $("rf").addEventListener("click", function () { show(section); });
+  $("so").addEventListener("click", async function () { try { await sb.auth.signOut({ scope: "local" }); } catch (e) {} users = []; cfg = null; showLogin(""); });
   $("list").addEventListener("click", async function (e) {
-    var b = e.target.closest("button[data-s]"); if (!b) return;
-    var row = b.closest(".u"), id = row.getAttribute("data-id"), s = b.getAttribute("data-s");
+    var b = e.target.closest("button[data-s],button[data-sel]"); if (!b) return;
+    var row = b.closest(".u"), id = row.getAttribute("data-id");
     Array.prototype.forEach.call(row.querySelectorAll("button"), function (x) { x.disabled = true; }); b.textContent = "Saving...";
-    try { var j = await call({ action: "set", user_id: id, status: s }); users = users.map(function (u) { return u.user_id === id ? j.user : u; }); dmsg(""); paint(); }
-    catch (er) { dmsg(er.status === 403 ? "Not allowed: your account is not an administrator." : "Could not save that change. Try again."); paint(); }
+    try {
+      var j = b.hasAttribute("data-s") ? await call({ action: "set_beta", user_id: id, status: b.getAttribute("data-s") }) : await call({ action: "set_selected", user_id: id, selected: b.getAttribute("data-sel") === "1" });
+      users = users.map(function (u) { return u.user_id === id ? j.user : u; }); dmsg(""); paintBeta();
+    } catch (er) { dmsg(failMsg(er, "save that change")); paintBeta(); }
   });
-  sb.auth.getSession().then(function (g) { if (g.data && g.data.session) load(); else showLogin(""); });
+  $("pa").addEventListener("change", function () { $("paT").textContent = $("pa").checked ? "Beta is ON" : "Beta is OFF"; });
+  $("psave").addEventListener("click", function () {
+    if (!$("pa").checked && !window.confirm("Switch the beta programme OFF? Doctors lose beta access, approval records are kept, and nobody receives a new free trial from this.")) return;
+    saveConfig({ beta_program_active: $("pa").checked, beta_access_mode: $("pm").value, beta_start_date: fromLocal($("ps").value), beta_end_date: fromLocal($("pe").value), beta_shutdown_effective_at: fromLocal($("pc").value), beta_shutdown_message: $("pn").value.trim() || null }, "Beta settings saved.");
+  });
+  $("preact").addEventListener("click", function () { saveConfig({ beta_program_active: true, beta_access_mode: "open", beta_end_date: null, beta_shutdown_effective_at: null }, "Beta reactivated for all approved doctors."); });
+  $("ppsave").addEventListener("click", function () { var v = Math.round(+$("pp").value * 100); if (!(v >= 100)) return dmsg("Enter a price in rupees."); saveConfig({ plan_price_paise: v }, "Price saved. Make sure the Razorpay plan for automatic renewal has the same amount."); });
+  $("tsearch").addEventListener("click", searchMoney);
+  $("txTbl").addEventListener("click", async function (e) {
+    var b = e.target.closest("button[data-rf]"); if (!b) return;
+    if (!window.confirm("Refund this payment in full to the customer's original payment method? This cannot be undone.")) return;
+    b.disabled = true;
+    try { var j = await call({ action: "refund", transaction_row_id: b.getAttribute("data-rf") }); dmsg(""); dok(j.note || "Refund requested."); } catch (er) { b.disabled = false; dok(""); dmsg(er.data && er.data.message ? er.data.message : "The refund was not accepted by the gateway."); }
+  });
+  sb.auth.getSession().then(function (g) { if (g.data && g.data.session) start(); else showLogin(""); });
 })();
 </script>
 </body>

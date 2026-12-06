@@ -36,6 +36,7 @@ export const SCENE_FILES = [
 export const AUDITORIUM_PAGE = "../universe/living-command.html?at=gate";
 export const AUDITORIUM_FILES = [
   "../universe/living-command.html?at=gate",
+  "../auth/guard.js",
   "../universe/welcome-voice.js?v=20261124g",
   "../universe/case-voice.mjs",
   "../universe/case-decisions.js",

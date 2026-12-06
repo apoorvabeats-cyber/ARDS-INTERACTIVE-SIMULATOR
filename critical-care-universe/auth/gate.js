@@ -13,6 +13,7 @@
   var sb = null, appStarted = false, screenName = "", curUid = null, curEmail = "";
   var evaluating = false, recovering = false, deleting = false, pollTimer = null, watchTimer = null, cooldownTimer = null;
   var urlNotice = null;
+  var ACCESS = null;                                   /* window.ccuAccess once auth/access.js has loaded: trial, beta, subscription */
 
   /* ---------- tiny helpers ---------- */
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -89,7 +90,7 @@
         '<div class="cg-links"><button class="cg-link" type="button" data-go="forgot">Forgot password?</button><button class="cg-link" type="button" data-go="signup">Create account</button></div>';
     },
     signup: function (o) {
-      return '<h1>Request beta access</h1><p class="cg-sub">Create an account. You will confirm your email, then wait for approval.</p>' + MSGBOX +
+      return '<h1>Create your account</h1><p class="cg-sub">Confirm your email, then explore Critical Care Universe with a free 15-minute trial. Approved beta doctors get full access.</p>' + MSGBOX +
         '<form data-form="signup" novalidate>' + nameField() + emailField(o.email) + pwField("cgPw", "Password", "new-password", "At least " + MIN_PW + " characters") +
         '<div class="cg-meter" aria-hidden="true"><i id="cgMeter"></i></div><p class="cg-hint" id="cgHint">Use ' + MIN_PW + '+ characters. A mix of letters, numbers and symbols is stronger.</p>' +
         '<div style="height:10px"></div>' + pwField("cgPw2", "Confirm password", "new-password", "Type it again") + btn("Create account") + '</form>' +
@@ -106,7 +107,7 @@
         '<div class="cg-meter" aria-hidden="true"><i id="cgMeter"></i></div><div style="height:12px"></div>' + pwField("cgPw2", "Confirm new password", "new-password", "Type it again") + btn("Save password") + '</form>';
     },
     verify: function (o) {
-      return '<div class="cg-state">' + ICON.mail + '<h1>Check your email</h1><p class="cg-sub">We sent a confirmation link to <b>' + esc(o.email) + '</b>. Open it on this device to verify your address. Next, your request goes to <b>Pending approval</b> until a team member approves it.</p></div>' + MSGBOX +
+      return '<div class="cg-state">' + ICON.mail + '<h1>Check your email</h1><p class="cg-sub">We sent a confirmation link to <b>' + esc(o.email) + '</b>. Open it on this device to verify your address. Once it is confirmed you can sign in and start your free trial.</p></div>' + MSGBOX +
         '<button class="cg-btn" type="button" id="cgResend" data-act="resend">Resend email</button>' +
         '<div class="cg-links"><button class="cg-link" type="button" data-go="login">Back to sign in</button></div>';
     },
@@ -199,6 +200,7 @@
         } catch (e) { return { ok: false, error: "Could not save your name. Check your connection and try again." }; }
       },
       signOut: signOut,
+      openAccount: function () { if (ACCESS) ACCESS.openAccount(); },     /* subscription, receipts, turn off automatic renewal */
       deleteAccount: function () { openDelete(session.user.email); },
       base: BASE,
       /* Admin shortcut support: resolves {pending:n} only for an administrator (the server decides; everyone else gets null and sees nothing). */
@@ -225,6 +227,7 @@
   }
 
   async function signOut() {
+    try { if (ACCESS) await ACCESS.pause(); } catch (e) {}        /* stop the free-trial clock before the session goes away */
     try { await sb.auth.signOut({ scope: "local" }); } catch (e) {}
     goBase();
   }
@@ -244,6 +247,31 @@
     evaluating = true;
     try {
       if (!silent && !appStarted) show("checking");
+      /* The server decides: paid subscription, then beta, then the free trial, then the subscribe screen (Edge Function get-entitlement). */
+      var ent = ACCESS ? await ACCESS.entitle() : { legacy: true };
+      curUid = u.id;
+      if (ent.authExpired) {
+        try { await sb.auth.signOut({ scope: "local" }); } catch (e) {}
+        if (appStarted) { goBase(); return; }
+        show("login", { email: curEmail, msgKind: "err", msg: "Your session expired. Please sign in again." }); return;
+      }
+      if (ent.unverified) { show("verify", { email: u.email }); return; }
+      if (ent.error) {
+        if (appStarted) return;                       /* transient error while the app is open: keep going, retry later */
+        if (silent && screenName === "pending") return;
+        show("error", { title: "Could not check your access", text: ent.network ? "We cannot reach the server. Check your connection and try again." : "We could not read your access just now. Try again in a moment.", retry: true, signout: true }); return;
+      }
+      if (!ent.legacy) {
+        if (ent.access === "none") {
+          if (!appStarted) { clearInterval(pollTimer); pollTimer = null; ACCESS.run(ent); }   /* the subscribe screen covers everything; it clears itself when access returns */
+          else ACCESS.run(ent);
+          return;
+        }
+        if (!appStarted) startApp(session);
+        ACCESS.run(ent);
+        return;
+      }
+      /* Earlier rule, used only while the access functions are not deployed yet: an approved beta doctor enters. */
       var r = await sb.from("beta_access").select("access_status").eq("user_id", u.id).maybeSingle();
       if (r.error) {
         if (isAuthExpiry(r.error)) {
@@ -251,12 +279,11 @@
           if (appStarted) { goBase(); return; }
           show("login", { email: curEmail, msgKind: "err", msg: "Your session expired. Please sign in again." }); return;
         }
-        if (appStarted) return;                       /* transient error while the app is open: keep going, retry later */
+        if (appStarted) return;
         if (silent && screenName === "pending") return;
         show("error", { title: "Could not check your access", text: "We could not read your beta status just now. Check your connection and try again.", retry: true, signout: true }); return;
       }
       var status = r.data && r.data.access_status ? r.data.access_status : "pending";   /* no row yet = pending */
-      curUid = u.id;
       if (status === "approved") { startApp(session); return; }
       if (appStarted) { goBase(); return; }                                    /* approval was withdrawn */
       if (status === "rejected") { show("denied", { email: u.email }); return; }
@@ -401,6 +428,10 @@
       auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit", storageKey: "ccu-beta-auth" }
     });
     window.__ccuGate = { client: sb };               /* handy for support/debug; holds no secrets */
+    if (window.ccuAccess) {                          /* trial, beta and subscription logic: auth/access.js */
+      ACCESS = window.ccuAccess; CFG.appRoot = BASE;
+      ACCESS.init({ sb: sb, cfg: CFG, signOut: signOut, onGranted: function () { recheck(false); } });
+    }
     show("checking");
     if (type === "recovery") recovering = true;
     sb.auth.onAuthStateChange(function (event, session) {

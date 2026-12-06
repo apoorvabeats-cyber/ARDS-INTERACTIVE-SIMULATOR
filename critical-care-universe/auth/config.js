@@ -6,5 +6,6 @@
 window.CCU_AUTH_CONFIG = {
   supabaseUrl: "https://ruuvtmdabnmutxxqgfkj.supabase.co",     /* looks like https://abcdefghijkl.supabase.co */
   supabaseAnonKey: "sb_publishable_b3oDmLr0eUArcP5rsGoexQ_RTVlLf_o",    /* a long text that starts with eyJ... */
-  adminFunction: "admin-beta"                          /* the name of the Edge Function that approves users */
+  adminFunction: "admin-beta",                         /* the name of the Edge Function that approves users */
+  accessAdminFunction: "admin-access"                  /* the admin dashboard: beta programme, trials, subscriptions, payments */
 };

@@ -71,6 +71,7 @@ Deno.serve(async (req) => {
     const status = String(body.status ?? "");
     const id = String(body.user_id ?? "");
     if (!STATUSES.includes(status) || !UUID.test(id)) return json(req, { error: "bad_request" }, 400);
+    if (id === u.id) return json(req, { error: "cannot_change_own_access" }, 403);   // self-approval protection: an administrator cannot change their own beta status
     const { data, error } = await admin.from("beta_access").update({ access_status: status }).eq("user_id", id)
       .select("user_id,email,access_status,created_at").maybeSingle();
     if (error) return json(req, { error: "db_error" }, 500);

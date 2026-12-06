@@ -1,0 +1,117 @@
+// Edge Function: admin-access. Administrators only (verified email listed in ADMIN_EMAILS). Everything the dashboard needs.
+// Actions: dashboard | get_config | set_config | list_users | set_beta | set_selected | transactions | refund
+// Beta shutdown only changes ccu_config. It never deletes or rewrites a doctor's approval record.
+// Deploy: supabase functions deploy admin-access --no-verify-jwt
+import { serve, json, db, audit, UUID, env } from "../_shared/server.ts";
+
+const MODES = ["open", "selected", "closed"];
+const STATUSES = ["pending", "approved", "rejected"];
+const iso = (v: unknown) => { if (v === null || v === "") return null; const t = Date.parse(String(v)); return Number.isFinite(t) ? new Date(t).toISOString() : undefined; };
+const count = async (q: any) => { const { count: n, error } = await q; if (error) throw new Error("db_read_failed"); return n ?? 0; };
+
+serve(async ({ req, caller, body }) => {
+  const d = db!, a = String(body.action ?? "");
+
+  if (a === "get_config") { const { data } = await d.from("ccu_config").select("*").eq("id", 1).maybeSingle(); return json(req, { config: data }); }
+
+  if (a === "set_config") {
+    const p = body.config ?? {}, up: Record<string, unknown> = { updated_by: caller.email }, bad = (f: string) => json(req, { error: "bad_value", field: f }, 400);
+    if ("beta_program_active" in p) { if (typeof p.beta_program_active !== "boolean") return bad("beta_program_active"); up.beta_program_active = p.beta_program_active; }
+    if ("beta_access_mode" in p) { if (!MODES.includes(p.beta_access_mode)) return bad("beta_access_mode"); up.beta_access_mode = p.beta_access_mode; }
+    for (const f of ["beta_start_date", "beta_end_date", "beta_shutdown_effective_at"]) if (f in p) { const v = iso(p[f]); if (v === undefined) return bad(f); up[f] = v; }
+    if ("beta_shutdown_message" in p) { const m = p.beta_shutdown_message; if (m !== null && (typeof m !== "string" || m.length > 1000)) return bad("beta_shutdown_message"); up.beta_shutdown_message = m; }
+    if ("plan_price_paise" in p) { if (!Number.isInteger(p.plan_price_paise) || p.plan_price_paise < 100 || p.plan_price_paise > 10000000) return bad("plan_price_paise"); up.plan_price_paise = p.plan_price_paise; }
+    if (Object.keys(up).length === 1) return json(req, { error: "nothing_to_change" }, 400);
+    const { data, error } = await d.from("ccu_config").update(up).eq("id", 1).select("*").maybeSingle();
+    if (error) return json(req, { error: "db_error" }, 500);
+    await audit(caller.email, "config_set", "ccu_config", up);
+    return json(req, { config: data });
+  }
+
+  if (a === "list_users") {
+    const [b, t, s] = await Promise.all([
+      d.from("beta_access").select("user_id,email,access_status,beta_selected,created_at").order("created_at", { ascending: false }).limit(1000),
+      d.from("user_trials").select("user_id,trial_status,seconds_used,last_heartbeat_at"),
+      d.from("user_subscriptions").select("user_id,platform,subscription_status,expiry_date,auto_renew_status,mandate_status"),
+    ]);
+    if (b.error || t.error || s.error) return json(req, { error: "db_error" }, 500);
+    return json(req, { users: b.data, trials: t.data, subscriptions: s.data, me: caller.email });
+  }
+
+  if (a === "set_beta" || a === "set_selected") {
+    const id = String(body.user_id ?? "");
+    if (!UUID.test(id)) return json(req, { error: "bad_request" }, 400);
+    if (id === caller.id) return json(req, { error: "cannot_change_own_access" }, 403);       // self-approval protection: another administrator, or SQL, must do it
+    const patch = a === "set_beta" ? (STATUSES.includes(String(body.status)) ? { access_status: String(body.status) } : null) : (typeof body.selected === "boolean" ? { beta_selected: body.selected } : null);
+    if (!patch) return json(req, { error: "bad_request" }, 400);
+    const { data, error } = await d.from("beta_access").update(patch).eq("user_id", id).select("user_id,email,access_status,beta_selected,created_at").maybeSingle();
+    if (error) return json(req, { error: "db_error" }, 500);
+    if (!data) return json(req, { error: "not_found" }, 404);
+    await audit(caller.email, a, data.email, patch);
+    return json(req, { user: data });
+  }
+
+  if (a === "dashboard") {
+    const now = new Date().toISOString();
+    const [cfg, approved, selected, pending, trialsRun, trialsPaused, trialsDone, trialsAll, subsActive, subsExpired, cancelled, upcoming, refunded, pay] = await Promise.all([
+      d.from("ccu_config").select("*").eq("id", 1).maybeSingle(),
+      count(d.from("beta_access").select("user_id", { count: "exact", head: true }).eq("access_status", "approved")),
+      count(d.from("beta_access").select("user_id", { count: "exact", head: true }).eq("access_status", "approved").eq("beta_selected", true)),
+      count(d.from("beta_access").select("user_id", { count: "exact", head: true }).eq("access_status", "pending")),
+      count(d.from("user_trials").select("user_id", { count: "exact", head: true }).eq("trial_status", "running")),
+      count(d.from("user_trials").select("user_id", { count: "exact", head: true }).eq("trial_status", "paused")),
+      count(d.from("user_trials").select("user_id", { count: "exact", head: true }).eq("trial_status", "expired")),
+      d.from("user_trials").select("user_id,trial_status,seconds_used,last_heartbeat_at").order("updated_at", { ascending: false }).limit(200),
+      count(d.from("user_subscriptions").select("id", { count: "exact", head: true }).eq("verification_status", "verified").in("subscription_status", ["active", "in_grace"]).gt("expiry_date", now)),
+      count(d.from("user_subscriptions").select("id", { count: "exact", head: true }).in("subscription_status", ["expired"])),
+      count(d.from("user_subscriptions").select("id", { count: "exact", head: true }).eq("mandate_status", "cancelled")),
+      d.from("user_subscriptions").select("platform,expiry_date,mandate_status").eq("auto_renew_status", true).gt("expiry_date", now).order("expiry_date", { ascending: true }).limit(50),
+      count(d.from("user_subscriptions").select("id", { count: "exact", head: true }).in("subscription_status", ["refunded", "revoked"])),
+      d.from("payment_transactions").select("payment_status,amount_paise,refunded_paise"),
+    ]);
+    const rows = pay.data ?? [], sum = (st: string[]) => rows.filter((r: any) => st.includes(r.payment_status));
+    const collected = sum(["captured", "partially_refunded", "refunded"]).reduce((n: number, r: any) => n + r.amount_paise - r.refunded_paise, 0);
+    // beta entitlement count follows the same rule as the resolver
+    const betaLive = !!cfg.data && cfg.data.beta_program_active && cfg.data.beta_access_mode !== "closed";
+    const entitledNow = betaLive ? (cfg.data.beta_access_mode === "selected" ? selected : approved) : 0;
+    return json(req, {
+      config: cfg.data,
+      beta: { approved, selected, pending, entitledNow, programActive: !!cfg.data?.beta_program_active, mode: cfg.data?.beta_access_mode, closure: cfg.data?.beta_shutdown_effective_at ?? cfg.data?.beta_end_date ?? null },
+      trials: { running: trialsRun, paused: trialsPaused, expired: trialsDone, recent: (trialsAll.data ?? []).slice(0, 50).map((t: any) => ({ ...t, remaining_seconds: Math.max(0, (cfg.data?.trial_seconds ?? 900) - t.seconds_used) })) },
+      subscriptions: { active: subsActive, expired: subsExpired, cancelledAutoRenewals: cancelled, upcomingRenewals: upcoming.data ?? [], refundedOrRevoked: refunded },
+      payments: { revenuePaise: collected, successful: sum(["captured", "partially_refunded", "refunded"]).length, failed: sum(["failed"]).length, pending: sum(["created", "pending", "authorized"]).length, refunds: rows.filter((r: any) => r.refunded_paise > 0).length },
+    });
+  }
+
+  if (a === "transactions") {
+    const q = body.query ?? {};
+    let s = db!.from("payment_transactions").select("id,user_id,account_ref,gateway,transaction_id,order_id,amount_paise,currency,payment_method,payment_status,plan_id,settlement_status,refunded_paise,failure_reason,created_at").order("created_at", { ascending: false }).limit(200);
+    if (typeof q.status === "string" && q.status) s = s.eq("payment_status", q.status);
+    if (typeof q.transaction_id === "string" && q.transaction_id) s = s.or("transaction_id.eq." + q.transaction_id.replace(/[^A-Za-z0-9_.-]/g, "") + ",order_id.eq." + q.transaction_id.replace(/[^A-Za-z0-9_.-]/g, ""));
+    if (typeof q.user_id === "string" && UUID.test(q.user_id)) s = s.eq("account_ref", q.user_id);
+    if (Number.isInteger(q.amount_paise)) s = s.eq("amount_paise", q.amount_paise);
+    const from = iso(q.from), to = iso(q.to); if (from) s = s.gte("created_at", from); if (to) s = s.lte("created_at", to);
+    const { data, error } = await s;
+    if (error) return json(req, { error: "db_error" }, 500);
+    // an email search is resolved to ids here, so the table itself never carries an email
+    let rowsOut = data ?? [];
+    if (typeof q.email === "string" && q.email.includes("@")) { const { data: u } = await d.from("beta_access").select("user_id").ilike("email", q.email.trim()).limit(5); const ids = new Set((u ?? []).map((x: any) => x.user_id)); rowsOut = rowsOut.filter((r: any) => ids.has(r.account_ref)); }
+    return json(req, { transactions: rowsOut });
+  }
+
+  if (a === "refund") {
+    // Refunds go through the original provider. Razorpay refunds are issued here; store purchases are refunded by Google or Apple.
+    const id = String(body.transaction_row_id ?? ""); if (!UUID.test(id)) return json(req, { error: "bad_request" }, 400);
+    const { data: tx } = await d.from("payment_transactions").select("*").eq("id", id).maybeSingle();
+    if (!tx) return json(req, { error: "not_found" }, 404);
+    if (tx.gateway !== "razorpay") return json(req, { error: "refund_in_store", message: "Refund this purchase in Google Play or App Store Connect." }, 409);
+    if (tx.payment_status !== "captured" && tx.payment_status !== "partially_refunded") return json(req, { error: "not_refundable" }, 409);
+    const key = env("RAZORPAY_KEY_ID"), secret = env("RAZORPAY_KEY_SECRET"); if (!key || !secret) return json(req, { error: "gateway_not_configured" }, 503);
+    const r = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(tx.transaction_id)}/refund`, { method: "POST", headers: { "Authorization": "Basic " + btoa(key + ":" + secret), "Content-Type": "application/json" }, body: JSON.stringify({ speed: "normal", notes: { by: "admin", row: id } }) });
+    if (!r.ok) return json(req, { error: "gateway_refused" }, 502);
+    await audit(caller.email, "refund_requested", tx.transaction_id, { amount_paise: tx.amount_paise });
+    return json(req, { ok: true, note: "Refund requested. The record updates when the gateway confirms it by webhook." });   // the webhook applies the refund; the page never does
+  }
+
+  return json(req, { error: "unknown_action" }, 400);
+}, { admin: true });

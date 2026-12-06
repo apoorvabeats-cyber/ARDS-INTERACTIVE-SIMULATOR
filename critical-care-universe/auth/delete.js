@@ -72,6 +72,7 @@
       case "not_deleted": return "We tried, but your account was not deleted. It is still active, so you can try again. If it keeps failing, email " + SUPPORT + ".";
       case "auth_unavailable": return "Our sign-in service did not respond, so nothing was deleted. Please try again in a few minutes.";
       case "reauth_unavailable": return "We could not check your password right now, so nothing was deleted. Please try again in a few minutes.";
+      case "try_again_later": return "We could not finish a required step, so nothing was deleted. Please try again in a few minutes.";
       case "hold": return "Please wait a minute before trying again, so the earlier request has time to finish.";
       case "unavailable": case "server_misconfigured": return "Account deletion is not available right now. Please email " + SUPPORT + " and we will do it for you.";
       default: return "Something went wrong. We have no sign that your account was deleted, but please try again, or email " + SUPPORT + ".";

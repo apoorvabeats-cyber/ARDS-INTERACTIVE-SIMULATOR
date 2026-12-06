@@ -187,6 +187,22 @@ Deno.serve(async (req) => {
   }
   if (reUser.id !== u.id) { audit("account_delete_refused", { reason: "reauth_failed" }); return json(req, { error: "reauth_failed" }, 403); }
 
+  // 4b. Trial ledger. So that deleting and re-registering cannot give a second free trial, the seconds already used are kept against a KEYED HASH
+  //     of the email (HMAC with the TRIAL_PEPPER secret): the email itself is never stored. Skipped only while TRIAL_PEPPER is not configured (before the
+  //     access-management update is deployed). Once it is configured, a failed ledger write stops the deletion, and nothing has been changed yet.
+  const PEPPER = Deno.env.get("TRIAL_PEPPER") ?? "";
+  if (PEPPER) {
+    try {
+      const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(PEPPER), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      const h = [...new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode((u.email ?? "").trim().toLowerCase())))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      const t = await admin.from("user_trials").select("seconds_used").eq("user_id", u.id).maybeSingle();
+      const prev = await admin.from("trial_email_ledger").select("seconds_used").eq("email_hash", h).maybeSingle();
+      if (t.error || prev.error) throw new Error("ledger_read");
+      const used = Math.max(t.data?.seconds_used ?? 0, prev.data?.seconds_used ?? 0);
+      if (used > 0) { const w = await admin.from("trial_email_ledger").upsert({ email_hash: h, seconds_used: used }, { onConflict: "email_hash" }); if (w.error) throw new Error("ledger_write"); }
+    } catch { audit("account_delete_refused", { reason: "ledger_unavailable" }); return json(req, { error: "try_again_later" }, 503); }
+  }
+
   // 5. Delete the Auth user (hard delete). beta_access goes with it through ON DELETE CASCADE.
   //    A failure or a timeout here does NOT tell us whether it happened, so we always look again before saying anything.
   let delFailed = false;
