@@ -3,7 +3,7 @@
 // a prompt: the purchase is re-read from the Play Developer API and that answer decides the state.
 // Deploy: supabase functions deploy google-play-notifications --no-verify-jwt   (the Pub/Sub push endpoint is this function's URL)
 import { servePublic, db, env } from "../_shared/server.ts";
-import { mapGoogle, GOOGLE_REVOKE_TYPES } from "../_shared/stores.mjs";
+import { mapGoogle, GOOGLE_REVOKE_TYPES, STORE_PRODUCT } from "../_shared/stores.mjs";
 import { googleSubscription, settleStore } from "../_shared/storeio.ts";
 
 const reply = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s, headers: { "Content-Type": "application/json" } });
@@ -27,7 +27,7 @@ servePublic(async ({ req, raw }) => {
     const { data: row } = await db!.from("user_subscriptions").select("user_id").eq("platform", "google_play").eq("purchase_reference", token).maybeSingle();
     if (row?.user_id) {
       if (voided || (n && GOOGLE_REVOKE_TYPES.has(n.notificationType))) { outcome = "revoked"; await settleStore({ userId: row.user_id, platform: "google_play", ref: token, mapped: { type: "revoked" }, actor: "gateway:google_play" }); }
-      else { const g = await googleSubscription(token); if (!g.ok) throw new Error("store_read_failed"); const m: any = (mapGoogle as any)(g.data, { expectedAccountId: row.user_id, productId: "CCU_MONTHLY" }); outcome = m.type; await settleStore({ userId: row.user_id, platform: "google_play", ref: token, mapped: m, actor: "gateway:google_play" }); }
+      else { const g = await googleSubscription(token); if (!g.ok) throw new Error("store_read_failed"); const m: any = (mapGoogle as any)(g.data, { expectedAccountId: row.user_id, productId: env("GOOGLE_PRODUCT_ID") || STORE_PRODUCT }); outcome = m.type; await settleStore({ userId: row.user_id, platform: "google_play", ref: token, mapped: m, actor: "gateway:google_play" }); }
     } else outcome = "unknown_purchase";            // not verified by the app yet: the app's verify call will pick it up
   }
   await db!.from("payment_events").update({ processed_at: new Date().toISOString(), outcome }).eq("event_key", key);

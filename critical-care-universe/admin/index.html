@@ -88,6 +88,7 @@ textarea{min-height:96px;resize:vertical}
       <div style="text-align:right"><div class="who" id="me"></div><button class="lnk" id="so" type="button">Sign out</button></div>
     </div>
     <div style="height:12px"></div>
+    <div class="msg" id="legacyNote" hidden>The new admin-access function is not deployed yet, so only beta-doctor approvals are available (through admin-beta). Trials, payments and programme settings appear once it is deployed.</div>
     <div class="msg err" id="dmsg" hidden role="alert"></div>
     <div class="msg info" id="dok" hidden role="status"></div>
     <div class="tabs main" id="sections">
@@ -169,15 +170,25 @@ textarea{min-height:96px;resize:vertical}
   try { var p = JSON.parse(atob(C.supabaseAnonKey.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))); if (p.role === "service_role") { fatal("config.js holds a service_role key. Remove it now and rotate that key in Supabase."); return; } } catch (e) {}
   sb = window.supabase.createClient(C.supabaseUrl.replace(/\/$/, ""), C.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: "ccu-beta-auth" } });
 
-  async function call(body) {
+  /* The new admin-access function may not be deployed yet (the site updates first). Then only the two beta-doctor actions work, through the existing admin-beta function. */
+  var legacyOnly = false, LEGACY = { list_users: function () { return { action: "list" }; }, set_beta: function (b) { return { action: "set", user_id: b.user_id, status: b.status }; } };
+  async function post(fnName, body) {
     var g = await sb.auth.getSession(), s = g.data && g.data.session;
     if (!s) throw { status: 401 };
-    var r = await fetch(C.supabaseUrl.replace(/\/$/, "") + "/functions/v1/" + (C.accessAdminFunction || "admin-access"), {
+    var r = await fetch(C.supabaseUrl.replace(/\/$/, "") + "/functions/v1/" + fnName, {
       method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + s.access_token, "apikey": C.supabaseAnonKey }, body: JSON.stringify(body)
     });
     var j = {}; try { j = await r.json(); } catch (e) {}
     if (!r.ok) throw { status: r.status, data: j };
     return j;
+  }
+  async function call(body) {
+    if (!legacyOnly) {
+      try { return await post(C.accessAdminFunction || "admin-access", body); }
+      catch (e) { if (e.status !== 404 || !LEGACY[body.action]) throw e; legacyOnly = true; section = "beta"; var n = $("legacyNote"); if (n) n.hidden = false; }
+    }
+    var m = LEGACY[body.action]; if (!m) throw { status: 404, data: { error: "not_deployed" } };
+    return post(C.adminFunction || "admin-beta", m(body));
   }
   function showLogin(msg) { $("dash").hidden = true; $("login").hidden = false; var m = $("lmsg"); m.hidden = !msg; m.textContent = msg || ""; }
   function dmsg(t) { var m = $("dmsg"); m.hidden = !t; m.textContent = t || ""; }
@@ -187,7 +198,7 @@ textarea{min-height:96px;resize:vertical}
   function mmss(n) { n = Math.max(0, n | 0); return Math.floor(n / 60) + ":" + ("0" + (n % 60)).slice(-2); }
   function toLocal(iso) { if (!iso) return ""; var d = new Date(iso); if (isNaN(d)) return ""; var o = d.getTimezoneOffset() * 60000; return new Date(d.getTime() - o).toISOString().slice(0, 16); }
   function fromLocal(v) { return v ? new Date(v).toISOString() : null; }
-  function failMsg(e, what) { return e.status === 403 ? "Not allowed: your account is not an administrator." : e.data && e.data.error === "cannot_change_own_access" ? "You cannot change your own access. Ask another administrator." : "Could not " + what + ". Check that the admin-access function is deployed."; }
+  function failMsg(e, what) { return e.data && e.data.error === "not_deployed" ? "This part needs the admin-access function, which is not deployed yet. Beta approvals still work." : e.status === 403 ? "Not allowed: your account is not an administrator." : e.data && e.data.error === "cannot_change_own_access" ? "You cannot change your own access. Ask another administrator." : "Could not " + what + ". Check that the admin-access function is deployed."; }
   function emailOf(id) { for (var i = 0; i < users.length; i++) if (users[i].user_id === id) return users[i].email; return id ? id.slice(0, 8) + "\u2026" : ""; }
   function table(heads, rows) { return rows.length ? '<table class="tbl"><thead><tr>' + heads.map(function (h) { return "<th>" + esc(h) + "</th>"; }).join("") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table>" : '<div class="empty">Nothing to show.</div>'; }
 

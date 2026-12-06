@@ -3,7 +3,7 @@
 // from the App Store Server API with our own credentials, and that answer decides access.
 // Deploy: supabase functions deploy apple-notifications --no-verify-jwt
 import { servePublic, db, env } from "../_shared/server.ts";
-import { mapApple } from "../_shared/stores.mjs";
+import { mapApple, STORE_PRODUCT } from "../_shared/stores.mjs";
 import { decodeJws, appleSubscriptionByTransaction, settleStore } from "../_shared/storeio.ts";
 
 const reply = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s, headers: { "Content-Type": "application/json" } });
@@ -21,7 +21,7 @@ servePublic(async ({ raw }) => {
     if (row?.user_id) {
       const s = await appleSubscriptionByTransaction(String(info.transactionId ?? info.originalTransactionId));
       if (!s) throw new Error("store_read_failed");                               // 500: Apple retries
-      const m: any = (mapApple as any)(s.tx, s.renewal, { expectedAccountToken: row.user_id, productId: "CCU_MONTHLY", now: Date.now() });
+      const m: any = (mapApple as any)(s.tx, s.renewal, { expectedAccountToken: row.user_id, productId: env("APPLE_PRODUCT_ID") || STORE_PRODUCT, now: Date.now() });
       outcome = m.type; await settleStore({ userId: row.user_id, platform: "apple", ref: s.originalId, mapped: m, actor: "gateway:apple" });
     } else outcome = "unknown_purchase";            // the app has not verified it yet: its verify call will
   }

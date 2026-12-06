@@ -13,7 +13,7 @@ One server-side decision, in this order, for every signed-in account:
 
 The browser never decides. It asks `get-entitlement`, shows the answer, and keeps the trial clock moving with heartbeats.
 
-**Trial.** It starts on the first tap of any Home button. It does not start on launch, logo, login, legal acknowledgement, or Home merely appearing. It pauses when the app goes to the background, you sign out, or the page closes, and it resumes on the next login. It survives refresh, cleared storage and a new device because the clock is stored per account in the database. Deleting an account and registering again with the same email does not give a new trial (the email is kept only as a keyed hash).
+**Trial.** It starts on the first real tap (not a script's click) of any button on the Home screen, in both the startup Home and the six-tab shell Home. It does not start on launch, logo, login, legal acknowledgement, Home appearing, a refresh, a page guard loading, a simulator opened by its address, or a shell tab restored by a link. A simulator opened by its address while the trial has not started sends the person to Home; the shell restored on another tab shows a "Go to Home" card. A trial that was started earlier resumes counting when the person returns (that is the same trial, not a new one). If the server cannot be reached for about 50 seconds the trial screen locks until it answers, so time offline is not free. It pauses when the app goes to the background, you sign out, or the page closes, and it resumes on the next login. It survives refresh, cleared storage and a new device because the clock is stored per account in the database. Deleting an account and registering again with the same email does not give a new trial (the email is kept only as a keyed hash).
 
 **Plan.** One plan, `CCU_MONTHLY`, Rs 580 per month. Two ways to pay: a one-time payment for one month (default), or automatic renewal (off by default, needs its own consent tick).
 
@@ -48,6 +48,7 @@ Supabase > Edge Functions > Secrets. Already set for the beta system: `ADMIN_EMA
 | `RECEIPT_SELLER_NAME`, `RECEIPT_SELLER_ADDRESS`, `RECEIPT_SELLER_GSTIN` | your legal details | receipts |
 | `BREVO_API_KEY`, `MAIL_FROM` | Brevo key and a verified sender | payment emails (optional; without them nothing is emailed) |
 | `GOOGLE_PACKAGE_NAME`, `GOOGLE_SERVICE_ACCOUNT_JSON` | Play Console | Google Play |
+| `GOOGLE_PRODUCT_ID`, `APPLE_PRODUCT_ID` | optional; default `ccu_monthly` (Google allows lowercase ids only) | store product ids |
 | `GOOGLE_PUBSUB_AUDIENCE`, `GOOGLE_PUBSUB_SERVICE_ACCOUNT` | Pub/Sub push settings | Play notifications |
 | `APPLE_BUNDLE_ID`, `APPLE_ISSUER_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` | App Store Connect | Apple |
 | `PREMIUM_BUCKET` | optional, default `ccu-premium` | protected files |
@@ -64,7 +65,7 @@ Also redeploy the two changed older functions, `admin-beta` and `delete-account`
 | get-entitlement, get-trial-status, start-trial, heartbeat-trial, pause-trial | the app | signed-in user |
 | create-payment-order, verify-payment, get-payment-status, get-payment-history, get-receipt, cancel-auto-renew | the app | signed-in user |
 | verify-google-purchase, verify-apple-transaction | the app | signed-in user, then the store's own API |
-| get-asset-url | the app (not wired yet) | signed-in user with access |
+| get-asset-url | the app (wired to the 15 procedure videos) | signed-in user with access; a trial must be running |
 | admin-access | admin page | caller email is in `ADMIN_EMAILS` |
 | payment-webhook | Razorpay | HMAC signature of the raw body |
 | google-play-notifications | Google Pub/Sub | Google-signed token |
@@ -93,22 +94,13 @@ How payment is protected: the amount is set on the server; the checkout signatur
 
 You need a Google Play developer account (one-time fee) and an Android build of the app (the project uses Capacitor; the Android wrapper is a separate piece of work).
 
-1. Play Console > your app > Monetise > Products > Subscriptions > Create: product id `ccu_monthly`, base plan monthly auto-renewing, price Rs 580.
+1. Play Console > your app > Monetise > Products > Subscriptions > Create: product id `ccu_monthly` (lowercase), base plan monthly auto-renewing, price Rs 580.
 2. Create a Google Cloud service account with Play Developer API access; Play Console > Setup > API access > grant it "View financial data" and "Manage orders and subscriptions". Put its JSON in `GOOGLE_SERVICE_ACCOUNT_JSON` and your package name in `GOOGLE_PACKAGE_NAME`.
 3. Real-time notifications: create a Pub/Sub topic, give `google-play-developer-notifications@system.gserviceaccount.com` publish rights, create a **push** subscription to the `google-play-notifications` function URL with a service account and audience; set `GOOGLE_PUBSUB_AUDIENCE` and `GOOGLE_PUBSUB_SERVICE_ACCOUNT` to match. In Play Console > Monetisation setup, set the topic name.
 4. Test with licence testers and an internal test track before release.
 
 ### The native purchase bridge (not built)
-The server side is done and tested. The Android and iOS wrappers still need a billing plugin. The web code expects the wrapper to define:
-
-```js
-window.CCU_NATIVE_BILLING = {
-  purchase: async () => ({ purchaseToken }),      // Android: Google Play purchase token
-  // iOS: ({ transactionId })
-  restore:  async () => ({ purchaseToken }),      // optional; same shape as purchase
-};
-```
-Pass the user's Supabase user id as the obfuscated account id (Android) or `appAccountToken` (iOS) when launching the purchase; the server rejects a purchase that belongs to a different account. Until the plugin exists the app shows "In-app purchase is being set up".
+**Native billing is not complete.** The server side is done and tested with fixtures. There is no native app project and no billing plugin in this repository. The full audit, the exact contract (`window.CCU_NATIVE_BILLING`, with `accountId` binding and `purchased`/`pending`/`cancelled` results) and everything that needs a native build environment, developer credentials or store configuration are in `supabase/NATIVE-BILLING.md`. Until a plugin exists the store app shows "In-app purchase is being set up and is not available in this build yet." and offers no purchase.
 
 Note: store rules for apps that unlock digital content generally require the store's billing in the store-distributed apps. Keep website payment (Razorpay) for the website only.
 
@@ -119,9 +111,37 @@ Note: store rules for apps that unlock digital content generally require the sto
 3. App Information > App Store Server Notifications: set the production and sandbox URL to the `apple-notifications` function, version 2.
 4. Test with Sandbox testers. The server tries production first and falls back to sandbox.
 
-## Part 5: Protected content (optional, recommended)
+## Part 5: Protected content (private storage, partly wired)
 
-GitHub Pages cannot protect files. See `supabase/ACCESS-CONTENT-AUDIT.md` for the current list. To protect premium files: Supabase > Storage > new **private** bucket `ccu-premium`, upload the assets, deploy `get-asset-url`, change pages to ask it for a 5-minute link, then remove the originals from the repository.
+GitHub Pages cannot protect files; the page guards only hide pages. Two reports list what is public: `supabase/ACCESS-CONTENT-AUDIT.md` (counts) and `supabase/ACCESS-PUBLIC-ASSETS.md` (every premium file that is public today, with its size). `supabase/asset-inventory.csv` classifies all files. Regenerate with `node scripts/audit-premium-assets.mjs --write supabase/ACCESS-CONTENT-AUDIT.md` and `node scripts/audit-premium-assets.mjs --inventory`.
+
+What is wired: the 15 procedure videos in the Living Command video wall. When one is played the page asks `get-asset-url` for a 5-minute signed link. The server checks entitlement first: paid and beta accounts get links; a trial account gets links only while the trial is started, running, has time left, and has beaten within the last minute; everyone else gets `402 subscription_required` (or `403 trial_not_running`) and the subscribe screen. If the file is not in the bucket yet, or the function is not deployed, the page uses the public copy, so nothing breaks while the move is unfinished.
+
+**What is not protected yet:** until you upload the files AND delete the public copies, every file is still downloadable by anyone who knows its address. Wiring a file does not make it private. See `ACCESS-PUBLIC-ASSETS.md` for the exact list (352 premium files outside the wired set, about 220 MB).
+
+To do the move:
+1. Supabase > SQL Editor: run `supabase/sql/ccu-premium-bucket.sql` (creates the private bucket).
+2. Deploy `get-asset-url` (bundle in `functions-bundled/`).
+3. Upload: either run `node scripts/migrate-assets.mjs --dir critical-care-universe/universe/videos --ext .mp4 --upload` on a computer with `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` set, or (from a phone) add those two as repository secrets, run the manual workflow "Migrate premium assets to private storage" (first with upload = false to see the plan, then true), and delete the two secrets afterwards. The script uploads, signs, reads one byte back, and checks that the bucket is not public. It deletes nothing.
+4. Check in the app that the videos play (Network shows a `supabase.co/storage` address), then remove the public copies in a separate PR (`node scripts/migrate-assets.mjs --dir ... --print-removal` prints the `git rm` lines). Earlier commits still contain the files; if that matters, history has to be rewritten.
+5. A signed link controls who may obtain a file for five minutes; a person with access can still save it. This is not DRM.
+
+Other premium files (3D models, audio, simulator pages, question banks) follow the same pattern; each loader needs the same small change (`window.ccuAssets.url(path, publicUrl)`), and simulator pages need a different approach (they are whole pages: move them under the guarded app or behind the shell).
+
+## Safe deployment order
+
+The site on GitHub Pages updates the moment the branch is merged, so the backend must be ready first, and the page must still work if it is not. In this order:
+
+1. **SQL**: `ccu-access-migration.sql`, then (if using protected files) `ccu-premium-bucket.sql`. Both are additive and idempotent.
+2. **Secrets**: `TRIAL_PEPPER` first (before deploying `delete-account`, which refuses to delete accounts when the pepper is set but the ledger table is missing), then the Razorpay and other secrets when you have them.
+3. **Functions**: `get-entitlement`, `start-trial`, `heartbeat-trial`, `pause-trial`, `get-trial-status`, `admin-access`, the payment functions, `get-asset-url`, the store functions, and the updated `admin-beta` and `delete-account`. Turn Verify JWT off for each.
+4. **Test on a spare account** against the live backend before merging (signed-in call to `get-entitlement` returns `access: trial`).
+5. **Merge** the pull request (the site updates).
+6. Webhooks (Razorpay, Pub/Sub, App Store) last, once keys are live.
+
+What happens if the order is broken: if the site updates before `get-entitlement` exists, the page gets a 404 and falls back to the earlier approved-doctors-only rule (nothing opens for free). If `admin-access` is missing, the admin page falls back to `admin-beta` for the beta-doctor list and approvals and says so; trials, payments and settings need `admin-access`. If `get-asset-url` is missing, videos play from their public address. If the migration is missing but functions exist, entitlement calls fail with a server error and the page shows an access error (retry), rather than opening.
+
+**admin-access and admin-beta** both write `beta_access` with the service role, check the same `ADMIN_EMAILS` allow-list and email confirmation, and refuse an administrator changing their own access. `admin-access` also records an audit row; `admin-beta` only logs. They can be deployed side by side. An administrator who is not in `beta_access` as approved gets the trial or subscribe screen like anyone else, and cannot approve themselves: another administrator or SQL does it once.
 
 ## Testing
 
@@ -131,6 +151,7 @@ python3 tests/access/browser.py          # needs: pip install playwright && play
 node --test critical-care-universe/universe/*.test.mjs
 node --test critical-care-universe/shell/*.test.mjs
 node scripts/bundle-edge-functions.mjs --check
+node --test supabase/functions/_shared/review.test.mjs
 ```
 
 The browser suite drives the real pages with a fake Supabase and fake Razorpay. It cannot test the real Supabase, Razorpay, Google or Apple services. Do that in test mode before going live.

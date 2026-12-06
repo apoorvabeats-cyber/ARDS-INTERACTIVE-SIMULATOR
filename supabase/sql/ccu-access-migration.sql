@@ -46,6 +46,12 @@ grant select on public.ccu_config to authenticated;
 
 -- ---------------------------------------------------------------- 2. beta_access: which approved doctors are "selected"
 alter table public.beta_access add column if not exists beta_selected boolean not null default false;
+-- A signed-in browser must never be able to approve itself: it may only READ its own row (same as beta-access-hardening.sql, repeated here so the
+-- trial and beta rules do not depend on that script having been run). The admin Edge Functions write with the service role, which is not affected.
+alter table public.beta_access enable row level security;
+revoke all on table public.beta_access from anon;
+revoke insert, update, delete, truncate, references, trigger on table public.beta_access from authenticated;
+grant select on table public.beta_access to authenticated;
 -- Existing approval records are never deleted or rewritten by beta shutdown. beta_selected only matters in 'selected' mode.
 
 -- ---------------------------------------------------------------- 3. the free trial

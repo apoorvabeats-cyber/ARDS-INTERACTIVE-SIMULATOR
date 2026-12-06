@@ -322,29 +322,122 @@ function servePublic(handler: (c: { req: Request; raw: string }) => Promise<Resp
   });
 }
 
+// ===== _shared/trial.mjs =====
+// 15-minute trial accounting. Pure and server-side: every function takes the stored row, the SERVER clock and a session id,
+// and returns the new row. The client never says how many seconds passed; the server measures the gap between its own heartbeats.
+// A heartbeat is credited at most MAX_CREDIT seconds, so a tab that goes silent (closed laptop, dead network) cannot burn time and
+// a forged "I used 1 second" or "I used 9999 seconds" message cannot change the balance.
+
+const MAX_CREDIT = 45;          // seconds credited for one gap between two heartbeats (the page beats every 15 s)
+const HEARTBEAT_EVERY = 15;     // seconds, for the page
+
+const t = (now) => (now instanceof Date ? now.getTime() : typeof now === "number" ? now : Date.parse(now));
+const iso = (n) => new Date(n).toISOString();
+const clone = (r) => ({ ...r });
+const credit = (row, now, limit) => {
+  const last = row.last_heartbeat_at ? Date.parse(row.last_heartbeat_at) : t(now);
+  const gap = Math.max(0, Math.floor((t(now) - last) / 1000));      // a clock that went backwards credits nothing
+  const add = Math.min(gap, MAX_CREDIT);
+  const used = Math.min(limit, (row.seconds_used | 0) + add);
+  return { add, used };
+};
+
+const newRow = (userId, seed = 0) => ({ user_id: userId, trial_status: "not_started", trial_started_at: null, seconds_used: Math.max(0, seed | 0), active_session_id: null, last_heartbeat_at: null, version: 0 });
+
+/** First interaction on Home. Safe to call twice. Refuses accounts that already have beta or a subscription (checked by the caller). */
+function startTrial(row, { now, sessionId, limit, userId, ledgerSeconds = 0 }) {
+  if (!sessionId || typeof sessionId !== "string" || sessionId.length > 80) return { error: "bad_session" };
+  let r = row ? clone(row) : newRow(userId, ledgerSeconds);
+  r.seconds_used = Math.max(r.seconds_used | 0, ledgerSeconds | 0);
+  if (r.trial_status === "expired" || r.seconds_used >= limit) { r.trial_status = "expired"; r.seconds_used = Math.min(r.seconds_used, limit); r.active_session_id = null; return { error: "expired", row: r, changed: !row || row.trial_status !== "expired" }; }
+  if (r.trial_status === "running" && r.active_session_id) {          // another session was running: close its slice, then take over
+    const { used } = credit(r, now, limit); r.seconds_used = used;
+    if (used >= limit) { r.trial_status = "expired"; r.active_session_id = null; r.last_heartbeat_at = iso(t(now)); return { error: "expired", row: r, changed: true }; }
+  }
+  const takeover = r.trial_status === "running" && r.active_session_id && r.active_session_id !== sessionId;
+  r.trial_status = "running"; r.active_session_id = sessionId; r.last_heartbeat_at = iso(t(now));
+  if (!r.trial_started_at) r.trial_started_at = iso(t(now));
+  return { row: r, changed: true, takeover, already: !!row && row.trial_status === "running" && row.active_session_id === sessionId };
+}
+
+/** One beat from the running session. */
+function heartbeat(row, { now, sessionId, limit }) {
+  if (!row) return { error: "no_trial" };
+  if (row.trial_status === "expired") return { error: "expired", row };
+  if (row.trial_status !== "running") return { error: "not_running", row };
+  if (!sessionId || row.active_session_id !== sessionId) return { error: "session_superseded", row };
+  const { add, used } = credit(row, now, limit), r = clone(row);
+  r.seconds_used = used; r.last_heartbeat_at = iso(t(now));
+  if (used >= limit) { r.trial_status = "expired"; r.active_session_id = null; return { row: r, credited: add, error: undefined, expired: true, changed: true }; }
+  return { row: r, credited: add, changed: true };
+}
+
+/** Backgrounded, signed out or closed. Credits the last slice, then stops the clock. Safe to repeat; a stale session cannot pause a newer one. */
+function pauseTrial(row, { now, sessionId, limit }) {
+  if (!row) return { ok: true, ignored: true };
+  if (row.trial_status !== "running") return { ok: true, ignored: true, row };
+  if (!sessionId || row.active_session_id !== sessionId) return { ok: true, ignored: true, row };
+  const { add, used } = credit(row, now, limit), r = clone(row);
+  r.seconds_used = used; r.last_heartbeat_at = iso(t(now)); r.active_session_id = null;
+  r.trial_status = used >= limit ? "expired" : "paused";
+  return { ok: true, row: r, credited: add, changed: true };
+}
+
+const LIVE_WITHIN = 60;   // seconds: a trial is "live" when its running session has beaten within this long
+
+/** Is this trial being used right now? Running, not out of time, and the running session's last beat is recent. Used before handing out premium file links,
+    so a trial that was started and then left silent (or paused) cannot keep collecting links. */
+function trialLive(row, { now, limit }) {
+  if (!row || row.trial_status !== "running" || !row.active_session_id || !row.last_heartbeat_at) return false;
+  if ((row.seconds_used | 0) >= limit) return false;
+  const age = (t(now) - Date.parse(row.last_heartbeat_at)) / 1000;
+  return age >= -2 && age <= LIVE_WITHIN;
+}
+
+// ===== _shared/assets.mjs =====
+// Who may obtain a link to a premium file. Pure, so the rules are tested without a server.
+
+
+/** ent: the verdict from resolveEntitlement. trialRow: the stored trial row (or null). Returns { ok: true } or { ok: false, status, error }. */
+function assetAccess(ent, trialRow, now) {
+  const a = ent && ent.access;
+  if (a === "paid" || a === "beta") return { ok: true };
+  if (a === "trial") {
+    const limit = (ent.trial && ent.trial.limitSeconds) || 900;
+    if (!ent.trial || ent.trial.remainingSeconds <= 0) return { ok: false, status: 402, error: "subscription_required" };
+    if (!trialLive(trialRow, { now, limit })) return { ok: false, status: 403, error: "trial_not_running" };
+    return { ok: true };
+  }
+  return { ok: false, status: 402, error: "subscription_required" };
+}
+
 // ===== get-asset-url/index.ts =====
-// Edge Function: get-asset-url. Protected delivery for premium files (videos, 3D models, audio, PDFs, data) kept in a PRIVATE Supabase Storage
-// bucket instead of in the public website. The server checks the account's entitlement (paid, beta, or a free trial that has not ended) and only then
-// returns a short-lived signed link. Without an active entitlement there is no link, and the bucket itself is not readable by anyone.
-// Nothing is wired to this yet: moving assets into the bucket is a separate, deliberate step (see supabase/README-access.md, "Protected delivery").
+// Edge Function: get-asset-url. Protected delivery for premium files (videos, 3D models, audio, data) kept in a PRIVATE Supabase Storage bucket
+// instead of in the public website. The server checks the account's entitlement and only then returns a short-lived signed link:
+//   paid     -> links
+//   beta     -> links (while the beta programme lets this account in)
+//   trial    -> links only while the trial has been started, is running with a recent heartbeat, and still has time left
+//   none     -> 402 subscription_required, no link
+// The bucket has no public access and no policy for browsers, so without a link from this function there is no way to read a file.
+// A link works for 5 minutes. A person with access can still download and keep a file: this controls who may OBTAIN it, it is not DRM.
 // Secrets: PREMIUM_BUCKET (optional, default "ccu-premium").
 
 
+
 const PATH = /^[A-Za-z0-9][A-Za-z0-9/_.-]{0,200}$/;
+const TTL = 300;
 serve(async ({ req, caller, body }) => {
   const paths: unknown[] = Array.isArray(body.paths) ? body.paths : typeof body.path === "string" ? [body.path] : [];
   if (!paths.length || paths.length > 20) return json(req, { error: "bad_request" }, 400);
   const clean = paths.map((p) => String(p));
   if (clean.some((p) => !PATH.test(p) || p.includes("..") || p.includes("//"))) return json(req, { error: "bad_path" }, 400);
-  const s = await snapshot(caller);
-  if (s.entitlement.access === "none") return json(req, { error: "subscription_required" }, 402);
-  // a free-trial account gets links only while the trial still has time
-  if (s.entitlement.access === "trial" && (s.entitlement.trial?.remainingSeconds ?? 0) <= 0) return json(req, { error: "subscription_required" }, 402);
+  const s = await snapshot(caller), v = assetAccess(s.entitlement, s.trialRow, Date.now());
+  if (!v.ok) return json(req, { error: v.error }, v.status);
   const bucket = env("PREMIUM_BUCKET") || "ccu-premium", out: Record<string, string> = {};
   for (const p of clean) {
-    const r = await db!.storage.from(bucket).createSignedUrl(p, 300);
+    const r = await db!.storage.from(bucket).createSignedUrl(p, TTL);
     if (r.error || !r.data?.signedUrl) return json(req, { error: "not_found", path: p }, 404);
     out[p] = r.data.signedUrl;
   }
-  return json(req, { ok: true, expiresInSeconds: 300, urls: out });
+  return json(req, { ok: true, expiresInSeconds: TTL, urls: out });
 });

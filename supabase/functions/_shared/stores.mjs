@@ -4,13 +4,16 @@
 // purchase state always comes from the store's API, never from the notification or the app.
 
 /** Google: purchases.subscriptionsv2 response -> {type, expiryMs, autoRenew, orderId, accountMatches} */
-export function mapGoogle(resp, { expectedAccountId, productId = "CCU_MONTHLY" } = {}) {
-  const line = (resp && resp.lineItems || []).find((l) => l.productId === productId);
+/** The store product id. Google only allows lowercase ids, so the default is ccu_monthly; the comparison ignores case so the same code serves both stores. */
+export const STORE_PRODUCT = "ccu_monthly";
+const same = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
+export function mapGoogle(resp, { expectedAccountId, productId = STORE_PRODUCT } = {}) {
+  const line = (resp && resp.lineItems || []).find((l) => same(l.productId, productId));
   if (!line) return { type: "ignore", reason: "wrong_product" };
   const expiryMs = line.expiryTime ? Date.parse(line.expiryTime) : null;
   const auto = !!(line.autoRenewingPlan && line.autoRenewingPlan.autoRenewEnabled);
   const acct = resp.externalAccountIdentifiers && resp.externalAccountIdentifiers.obfuscatedExternalAccountId;
-  const out = { expiryMs, autoRenew: auto, orderId: line.latestSuccessfulOrderId || resp.latestOrderId || null, accountMatches: !expectedAccountId || acct === expectedAccountId, acknowledged: resp.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
+  const out = { productId: line.productId, expiryMs, autoRenew: auto, orderId: line.latestSuccessfulOrderId || resp.latestOrderId || null, accountMatches: !expectedAccountId || acct === expectedAccountId, acknowledged: resp.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
   switch (resp.subscriptionState) {
     case "SUBSCRIPTION_STATE_ACTIVE": return { ...out, type: "payment_captured" };
     case "SUBSCRIPTION_STATE_CANCELED": return { ...out, type: "payment_captured", autoRenew: false, cancelled: true };   // paid until expiryTime
@@ -24,8 +27,8 @@ export function mapGoogle(resp, { expectedAccountId, productId = "CCU_MONTHLY" }
 export const GOOGLE_REVOKE_TYPES = new Set([12]);          // SUBSCRIPTION_REVOKED; voided-purchase notifications also revoke
 
 /** Apple: decoded signed transaction (+ optional renewal info) -> event. */
-export function mapApple(tx, renewal, { expectedAccountToken, productId = "CCU_MONTHLY", now = Date.now() } = {}) {
-  if (!tx || tx.productId !== productId) return { type: "ignore", reason: "wrong_product" };
+export function mapApple(tx, renewal, { expectedAccountToken, productId = STORE_PRODUCT, now = Date.now() } = {}) {
+  if (!tx || !same(tx.productId, productId)) return { type: "ignore", reason: "wrong_product" };
   const out = { expiryMs: tx.expiresDate || null, autoRenew: renewal ? renewal.autoRenewStatus === 1 : undefined, orderId: tx.transactionId, originalId: tx.originalTransactionId, environment: tx.environment, accountMatches: !expectedAccountToken || String(tx.appAccountToken || "").toLowerCase() === String(expectedAccountToken).toLowerCase() };
   if (tx.revocationDate) return { ...out, type: tx.revocationReason === 0 ? "refunded" : "revoked" };       // 0 = other reason (refund); 1 = app issue
   if (out.expiryMs && out.expiryMs > now) return { ...out, type: "payment_captured" };

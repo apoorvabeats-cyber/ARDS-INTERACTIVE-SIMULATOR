@@ -8,7 +8,8 @@
   "use strict";
   var A = window.ccuAccess = window.ccuAccess || {};
   var BEAT_MS = 15000;
-  var S = { sb: null, cfg: null, token: "", ent: null, sid: "", beat: null, tick: null, endAt: 0, running: false, starting: false, startNow: false,
+  var OFFLINE_MS = (typeof window.CCU_OFFLINE_MS === "number" && window.CCU_OFFLINE_MS > 0) ? window.CCU_OFFLINE_MS : 50000;   /* no answer from the server for this long: the trial screen locks until it answers again */
+  var S = { sb: null, cfg: null, token: "", ent: null, sid: "", beat: null, tick: null, endAt: 0, running: false, starting: false,
             warned5: false, warned1: false, wall: null, pill: null, toast: null, toastTimer: null, onGranted: null, bound: false, homeFn: null, locked: false };
 
   /* ---------- small helpers ---------- */
@@ -30,7 +31,7 @@
   async function fn(name, body, opts) {
     opts = opts || {};
     try {
-      if (S.sb) { var g = await S.sb.auth.getSession(); S.token = (g.data && g.data.session && g.data.session.access_token) || S.token; }
+      if (S.sb && !(opts.keepalive && S.token)) { var g = await S.sb.auth.getSession(); S.token = (g.data && g.data.session && g.data.session.access_token) || S.token; }
       if (!S.token) return { ok: false, status: 401, data: null };
       var r = await fetch(String(S.cfg.supabaseUrl).replace(/\/$/, "") + "/functions/v1/" + name, {
         method: "POST", cache: "no-store", keepalive: !!opts.keepalive,
@@ -104,7 +105,23 @@
     S.pill.className = "ca-pill" + (S.running ? "" : " idle") + (r <= 60 ? " crit" : r <= 300 ? " low" : "");
     if (S.running && r <= 300 && r > 60 && !S.warned5) { S.warned5 = true; say("5 minutes of your free trial left.", false); }
     if (S.running && r <= 60 && r > 0 && !S.warned1) { S.warned1 = true; say("1 minute left in your free trial. Subscribe to keep your access.", true, "Subscribe"); }
+    if (S.running && S.lastOk && Date.now() - S.lastOk > OFFLINE_MS) { offlineLock(); return; }
     if (S.running && r <= 0) { S.running = false; stopTimers(); confirmEnd(); }
+  }
+  /* The server has not answered for OFFLINE_MS. The server credits a silent stretch at most MAX_CREDIT seconds, so time spent with the page cut off from it
+     would be nearly free. The screen therefore locks and the local clock stops until the server answers again. (A front-end check: someone who edits this
+     page can remove it; the server never credits more than its cap either way.) */
+  function offlineLock() {
+    if (S.offline) return; S.offline = true; S.running = false; stopTimers(); paint();
+    style(); var w = wall(); w.innerHTML = '<div class="ca-card"><h1>Connection lost</h1><p class="ca-sub"><span class="ca-spin"></span>Your free trial is paused until we can reach the server again. Check your internet connection.</p></div>';
+    clearInterval(S.retry); S.retry = setInterval(backOnline, 4000);
+  }
+  async function backOnline() {
+    var r = await fn("heartbeat-trial", { session_id: sid() }); if (!r.data) return;
+    clearInterval(S.retry); S.retry = null; S.offline = false; closeWall();
+    if (r.data.error === "session_superseded") { supersededNotice(); return; }
+    if (r.data.error === "not_running") { startTrial(); return; }
+    adopt(r.data);
   }
   function stopTimers() { clearInterval(S.beat); clearInterval(S.tick); S.beat = S.tick = null; }
   function startTimers() {
@@ -119,7 +136,7 @@
     S.ent = Object.assign({}, S.ent || {}, d);
     if (d.access === "none" || d.subscriptionRequired) { S.running = false; stopTimers(); removePill(); A.showPaywall(S.ent, {}); return; }
     if (d.access !== "trial") { S.running = false; stopTimers(); removePill(); return; }
-    var t = d.trial || {};
+    var t = d.trial || {}; S.lastOk = Date.now();
     ensurePill();
     S.running = !!t.running;
     S.endAt = Date.now() + (t.remainingSeconds || 0) * 1000;
@@ -131,7 +148,7 @@
     if (!trialOpen() || S.starting || document.hidden) return;
     S.starting = true;
     try {
-      if (!S.running) { var t = S.ent.trial || {}; S.running = true; S.endAt = Date.now() + (t.remainingSeconds || 0) * 1000; ensurePill(); startTimers(); paint(); }   /* optimistic: the next answer corrects it */
+      if (!S.running) { var t = S.ent.trial || {}; S.running = true; S.lastOk = Date.now(); S.endAt = Date.now() + (t.remainingSeconds || 0) * 1000; ensurePill(); startTimers(); paint(); }   /* optimistic: the next answer corrects it */
       var r = await fn("start-trial", { session_id: sid() }, { keepalive: true });
       if (r.data && r.data.access) adopt(r.data);
       else if (r.status === 409 && r.data && r.data.error === "expired") { var e = await entitle(); if (e && e.access) adopt(e); }
@@ -177,11 +194,12 @@
   }
   function onTap(ev) {
     if (!trialOpen() || S.running || S.starting) return;
+    if (ev.isTrusted === false) return;                                            /* a click made by a script is not a person tapping: only real taps start the trial */
     var t = ev.target; if (!t || !t.closest) return;
     var b = t.closest(INTERACTIVE); if (!b || b.closest("[data-ccu-no-trial]") || b.disabled) return;
     var h = homeRoot();
     var inHome = !!(h && h.contains(b)) || !!b.closest("[data-ccu-home-chrome]");   /* the Home screen itself, and the app bar that sits around it */
-    if (inHome && homeActive()) startTrial();                                      /* only a real tap: this listener sees user clicks, never page load, login or scripts */
+    if (inHome && homeActive()) { try { sessionStorage.setItem("ccu-home-tap", String(Date.now())); } catch (e) {} startTrial(); }                                      /* only a real tap: this listener sees user clicks, never page load, login or scripts */
   }
 
   /* ---------- paywall / subscribe screen ---------- */
@@ -297,10 +315,17 @@
     async function go(kind) {
       msg("", "Contacting the store.");
       try {
-        var res = await (kind === "restore" && nb.restore ? nb.restore() : nb.purchase());
-        if (!res) return msg("", "Cancelled.");
-        var r = plat === "ios" ? await fn("verify-apple-transaction", { transaction_id: String(res.transactionId || res.transaction_id || "") }) : await fn("verify-google-purchase", { purchase_token: String(res.purchaseToken || res.purchase_token || "") });
-        var e = await entitle(); if (e && e.access === "paid") return granted(e);
+        var g = await S.sb.auth.getSession(), uid = g.data && g.data.session && g.data.session.user && g.data.session.user.id;
+        if (!uid) return msg("err", "Please sign in again.");
+        /* The store purchase is bound to this account (Google: obfuscated account id; Apple: appAccountToken). The server rejects a purchase bound to anyone else. */
+        var arg = { productId: "ccu_monthly", accountId: uid };
+        var res = await (kind === "restore" && nb.restore ? nb.restore(arg) : nb.purchase(arg));
+        if (!res || res.status === "cancelled") return msg("", "Cancelled. You have not been charged.");
+        if (res.status === "pending") return msg("", "Your purchase is pending approval. Access starts when the store confirms the payment. You can reopen this screen later or use Restore purchases.");
+        var token = String(res.purchaseToken || res.purchase_token || ""), txn = String(res.transactionId || res.transaction_id || "");
+        if (plat === "ios" ? !txn : !token) return msg("err", "The store did not return a purchase to verify. Nothing was granted.");
+        var r = plat === "ios" ? await fn("verify-apple-transaction", { transaction_id: txn }) : await fn("verify-google-purchase", { purchase_token: token });
+        var e = await entitle(); if (e && e.access === "paid") return granted(e);                   /* access opens only when the SERVER says paid */
         msg("err", (r.data && r.data.error === "purchase_belongs_to_another_account") ? "That purchase belongs to a different account." : "We could not confirm that purchase yet. Please try Restore purchases in a minute.");
       } catch (e) { msg("err", "The store could not complete that. Please try again."); }
     }
@@ -374,20 +399,35 @@
     }
   };
   A.entitle = entitle;
+  A.call = function (name, body) { return fn(name, body || {}); };      /* signed-in call to an Edge Function, for auth/assets.js */
+  /** Used by guard.js on a module page that was opened by a Home tap: wait (at most ~6 s) for the server to report the trial as started.
+      The marker only decides whether to wait; the server's answer decides whether the page may open. */
+  A.awaitHomeStart = async function () {
+    var t = 0; try { t = +sessionStorage.getItem("ccu-home-tap") || 0; } catch (e) {}
+    if (!t || Date.now() - t > 20000) return null;
+    for (var i = 0; i < 9; i++) {
+      var e = await entitle();
+      if (e && e.access === "trial" && e.trial && e.trial.started) return e;
+      if (e && e.access && e.access !== "trial" && e.access !== "none") return e;
+      await new Promise(function (r) { setTimeout(r, 700); });
+    }
+    return null;
+  };
   A.sessionId = sid;
   A.pause = function () { return pause(false); };
   A.homeActive = homeActive;
   A.setHomeActive = function (f) { S.homeFn = f; };
   A.state = function () { return { access: S.ent && S.ent.access, running: S.running, remaining: remaining(), locked: S.locked }; };
-  /** Called with a verdict from entitle(). startNow: used on app pages other than Home, where opening the page is itself use of the trial. */
-  A.run = function (ent, o) {
-    o = o || {}; var wasLocked = S.locked; S.ent = ent; S.locked = false;
+  /** Called with a verdict from entitle(). It NEVER starts a trial that has not started: only a tap on the Home screen does that (see onTap).
+      It does resume a trial that was already started earlier (paused when the user left), because that time is in use again. */
+  A.run = function (ent) {
+    var wasLocked = S.locked; S.ent = ent; S.locked = false;
     if (ent.access === "none" || ent.subscriptionRequired) { A.showPaywall(ent, {}); return; }
     if (wasLocked) closeWall();                                                 /* the lock screen goes away once the server says access is back */
     if (ent.access === "trial") {
       ensurePill(); S.warned5 = ent.trial.remainingSeconds <= 300; S.warned1 = ent.trial.remainingSeconds <= 60;      /* a reminder already behind us is not repeated on every page */
       adopt(ent);
-      if ((ent.trial.started || o.startNow) && !S.running) startTrial();                    /* already started earlier: keep counting. Otherwise wait for the first Home tap. */
+      if (ent.trial.started && !S.running) startTrial();                    /* already started earlier: keep counting. Otherwise wait for the first Home tap. */
     } else { removePill(); S.running = false; stopTimers(); if (ent.access === "beta") betaNotice(ent); }
   };
   A.signOut = A.signOut || function () { try { S.sb.auth.signOut({ scope: "local" }); } catch (e) {} location.replace(root() || "./"); };

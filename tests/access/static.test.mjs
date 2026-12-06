@@ -118,3 +118,46 @@ test("the single-file bundles for dashboard deployment are up to date", () => {
   const r = spawnSync(process.execPath, [join(ROOT, "scripts/bundle-edge-functions.mjs"), "--check"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr + r.stdout);
 });
+
+// ---------------------------------------------------------------- PR #59 corrections
+test("only a tap on Home starts the trial: no page, guard or option starts it by opening", () => {
+  const g = read(join(CCU, "auth/guard.js")), a = read(join(CCU, "auth/access.js"));
+  assert.ok(!/startNow/.test(g + a), "the startNow shortcut is gone");
+  assert.ok(!/A\.run\([^)]*,\s*\{/.test(g), "the guard passes no options to run()");
+  const nostrip = a.replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.equal((nostrip.match(/startTrial\(\)/g) || []).length >= 1, true);
+  // startTrial() is reached from exactly: the Home tap handler, resuming a trial that was already started, taking a trial back from another screen,
+  // re-starting after the server says "not running", and coming back from the background / a lost connection. Never from load or login.
+  assert.match(a, /if \(ev\.isTrusted === false\) return;/, "script-made clicks do not count");
+  assert.match(g, /awaitHomeStart/);
+});
+test("a trial that has not started never gets premium file links or free use of a module page", () => {
+  const fn = read(join(FN, "get-asset-url/index.ts")), as = read(join(FN, "_shared/assets.mjs"));
+  assert.match(fn, /serve\(/); assert.ok(!/servePublic/.test(fn));
+  assert.match(fn, /assetAccess\(/); assert.match(as, /trialLive\(/);
+  assert.match(fn, /createSignedUrl\(p, TTL\)/); assert.match(fn, /const TTL = 300;/);
+});
+test("the premium bucket is private and has no browser policy", () => {
+  const sql = read(join(ROOT, "supabase/sql/ccu-premium-bucket.sql"));
+  assert.match(sql, /'ccu-premium', 'ccu-premium', false/); assert.ok(!/public\s*=\s*true|, true\)/i.test(sql.replace(/--.*$/gm, "")));
+  assert.ok(!/create policy/i.test(sql.replace(/--.*$/gm, "")), "no policy is created for the bucket");
+});
+test("every file listed as protected exists in the repository and is a premium-tier file", () => {
+  const m = JSON.parse(read(join(CCU, "auth/protected-assets.json")));
+  assert.ok(m.protected.length > 0);
+  for (const p of m.protected) { assert.ok(existsSync(join(ROOT, p)), p); assert.ok(/\.(mp4|webm|glb|mp3|wav)$/.test(p), p); }
+});
+test("a signed-in browser can only read beta_access, so a trial user cannot approve themselves", () => {
+  const sql = read(join(ROOT, "supabase/sql/ccu-access-migration.sql"));
+  assert.match(sql, /revoke insert, update, delete, truncate, references, trigger on table public\.beta_access from authenticated/);
+  assert.match(sql, /grant select on table public\.beta_access to authenticated/);
+  for (const f of ["gate.js", "guard.js", "access.js"]) assert.ok(!/from\("beta_access"\)\.(insert|update|upsert|delete)/.test(read(join(CCU, "auth", f))), f);
+});
+test("store product ids are lowercase (Google allows nothing else) and configurable", () => {
+  const st = read(join(FN, "_shared/stores.mjs")); assert.match(st, /STORE_PRODUCT = "ccu_monthly"/);
+  for (const f of ["verify-google-purchase", "google-play-notifications"]) assert.match(read(join(FN, f, "index.ts")), /GOOGLE_PRODUCT_ID/, f);
+  for (const f of ["verify-apple-transaction", "apple-notifications"]) assert.match(read(join(FN, f, "index.ts")), /APPLE_PRODUCT_ID/, f);
+});
+test("the admin page keeps working with admin-beta until admin-access is deployed", () => {
+  const a = read(join(CCU, "admin/index.html")); assert.match(a, /LEGACY/); assert.match(a, /admin-beta/);
+});

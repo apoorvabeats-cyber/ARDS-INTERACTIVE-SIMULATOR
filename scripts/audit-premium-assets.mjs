@@ -63,7 +63,7 @@ export function report(g) {
   md += `- **Protected (server-enforced):** account data, trial time, subscription state, payment records, receipts, admin controls. These live in Supabase behind row-level security and Edge Functions that check the caller's entitlement. A visitor cannot read or change them from the browser.\n`;
   md += `- **Hidden but not protected (front-end only):** the app pages that load \`auth/guard.js\` and the main app behind \`auth/gate.js\`. A signed-out visitor is redirected, a user without access sees the subscription screen. A person who knows the exact file URL, or who disables JavaScript, can still download the file itself.\n`;
   md += `- **Public:** everything else committed to this repository. GitHub Pages is a static host with no per-request authorisation, so every committed file is served to anyone who requests it.\n\n`;
-  md += `Real protection of premium files needs them out of the public repository: a private Supabase Storage bucket plus short-lived signed links issued by the \`get-asset-url\` Edge Function (already written, checks entitlement, not yet wired to any file). Moving assets is a deliberate step the owner should approve.\n\n`;
+  md += `Real protection of premium files needs them out of the public repository: a private Supabase Storage bucket plus short-lived signed links issued by the \`get-asset-url\` Edge Function. The function is written and checks entitlement (paid, beta, or a trial that is running). It is wired to the 15 procedure videos in the Living Command video wall, which fall back to their public copy until uploaded. **Wiring is not protection:** every file stays public until it is uploaded to the private bucket and its public copy is deleted from the repository. \`ACCESS-PUBLIC-ASSETS.md\` lists every premium file that is public today.\n\n`;
   md += `## Counts\n\n| Group | Files | Size |\n|---|---|---|\n`;
   const rows = [["Legacy simulators outside the app, root and sub-folders (no guard, public)", "legacySims"], ["App pages WITH guard (front-end only)", "appPagesGuarded"], ["App pages WITHOUT guard", "appPagesUnguarded"], ["Video", "video"], ["Audio", "audio"], ["3D models and binary data", "models"], ["PDF documents", "documents"], ["JSON / CSV data", "data"], ["Images", "images"], ["Scripts and styles", "scripts"], ["Other", "other"]];
   for (const [label, k] of rows) md += `| ${label} | ${counts(k)} | ${mb(g[k].reduce((a, f) => a + f.size, 0))} |\n`;
@@ -76,15 +76,61 @@ export function report(g) {
   md += section("3D models and binary data", g.models, "Publicly fetchable by URL. Best candidates for private storage because they are large and costly to produce.");
   md += section("PDF documents", g.documents, "Publicly fetchable by URL.");
   md += section("JSON / CSV data", g.data, "Publicly fetchable by URL. Includes question banks and scenario data if present.");
-  md += `## Recommendation, in order\n\n1. Decide which assets are genuinely premium (large 3D models, scenario data, question banks, video, PDFs, the root simulators).\n2. Create the private \`ccu-premium\` bucket in Supabase Storage (no public access) and upload those assets there.\n3. Change the pages to request links from \`get-asset-url\` instead of a fixed path, then delete the originals from the repository. History keeps old copies, so rewrite history or accept that earlier commits still contain them.\n4. For the root simulators, either move them under the guarded app or retire them.\n\nUntil step 3 is done, treat anything committed to this repository as public.\n`;
+  md += `## Recommendation, in order\n\n1. Decide which assets are genuinely premium (large 3D models, scenario data, question banks, video, PDFs, the root simulators).\n2. Create the private \`ccu-premium\` bucket in Supabase Storage (no public access) and upload those assets there.\n3. Change the pages to request links from \`get-asset-url\` instead of a fixed path (done for the 15 videos), then delete the originals from the repository. History keeps old copies, so rewrite history or accept that earlier commits still contain them.\n4. For the root simulators, either move them under the guarded app or retire them.\n\nUntil step 3 is done, treat anything committed to this repository as public.\n`;
   return md;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && !process.argv.includes("--inventory")) {
   const g = audit();
   const md = report(g);
   const i = process.argv.indexOf("--write");
   if (i > 0) { writeFileSync(join(ROOT, process.argv[i + 1]), md); console.log("written", process.argv[i + 1]); }
   else console.log(md);
   console.error(Object.fromEntries(Object.keys(g).map((k) => [k, g[k].length])));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// Classification (PR #59 follow-up). Every file gets a tier and a state.
+//   tier premium : the content people subscribe for (simulator pages, videos, 3D models, narration audio, question banks and clinical data)
+//   tier app     : code and styles the app needs to draw itself (public on a static host; contains no secrets)
+//   tier public  : meant to be public (icons, brand, legal pages, login screen assets)
+//   state protected-wired : the page asks get-asset-url for a signed link (falls back to the public copy until the file is uploaded)
+//   state public         : served to anyone with the address, today
+import { existsSync } from "node:fs";
+const DATA_JS = /(^|\/)(mcq-bank|osce-data|osce-stations|drugs-data|[a-z-]*-bank|[a-z-]*-data)\.js$/;
+export function classify(f, wired) {
+  const r = f.rel, e = f.ext;
+  if (/^critical-care-universe\/(legal|brand|admin|auth)\//.test(r) || /favicon|manifest\.webmanifest$|CNAME$|README/i.test(r)) return { cls: "public-by-design", tier: "public" };
+  if (MEDIA.has(e)) return { cls: "video", tier: "premium" };
+  if (MODEL.has(e)) return { cls: "model-or-binary", tier: "premium" };
+  if (AUDIO.has(e)) return { cls: "audio", tier: "premium" };
+  if (e === ".html") return { cls: r.startsWith("critical-care-universe/") ? "app-page" : "simulator-or-lab-page", tier: r.startsWith("critical-care-universe/") ? "app" : "premium" };
+  if (e === ".json" || e === ".csv") return { cls: "data", tier: /videos\.json|manifest|package|tsconfig/.test(r) ? "app" : "premium" };
+  if (DATA_JS.test(r)) return { cls: "clinical-data-script", tier: "premium" };
+  if ([".js", ".mjs", ".css"].includes(e)) return { cls: "code-or-style", tier: "app" };
+  if (IMAGE.has(e)) return { cls: "image", tier: /^critical-care-universe\/(brand|auth|shell\/assets\/icons)|favicon|icon/i.test(r) ? "public" : "app" };
+  return { cls: "other", tier: "app" };
+}
+export function inventory(root = ROOT) {
+  let wired = new Set();
+  try { wired = new Set(JSON.parse(readFileSync(join(root, "critical-care-universe/auth/protected-assets.json"), "utf8")).protected || []); } catch {}
+  const files = walk(root).map((p) => ({ rel: relative(root, p).split("\\").join("/"), size: statSync(p).size, ext: extname(p).toLowerCase() }));
+  return files.map((f) => ({ ...f, ...classify(f), state: wired.has(f.rel) ? "protected-wired" : "public" }));
+}
+export function inventoryCsv(inv) { return "path,size_bytes,class,tier,state\n" + inv.map((f) => `"${f.rel.replace(/"/g, '""')}",${f.size},${f.cls},${f.tier},${f.state}`).join("\n") + "\n"; }
+export function publicPremiumMd(inv) {
+  const pub = inv.filter((f) => f.tier === "premium" && f.state === "public"), wired = inv.filter((f) => f.state === "protected-wired");
+  const by = {}; for (const f of pub) { const d = f.rel.includes("/") ? f.rel.slice(0, f.rel.lastIndexOf("/")) : "(repository root)"; (by[d] ||= []).push(f); }
+  let md = "# Premium files that are publicly accessible today\n\nGenerated by `node scripts/audit-premium-assets.mjs --inventory`. Anyone who knows an address below can download the file without an account. This is the complete list for the premium tier; nothing here is protected by the page guards.\n\n";
+  md += `Summary: ${pub.length} public premium file(s), ${(pub.reduce((a, f) => a + f.size, 0) / 1048576).toFixed(1)} MB.\nWired to ask for a private copy first: ${wired.length} file(s) (the 15 procedure videos). **Even those stay publicly downloadable until their public copies are deleted from the repository.** Wiring only makes the app ask for a protected copy first.\n\n`;
+  const cls = {}; for (const f of pub) cls[f.cls] = (cls[f.cls] || 0) + 1;
+  md += "| Class | Files |\n|---|---|\n" + Object.entries(cls).map(([k, v]) => `| ${k} | ${v} |`).join("\n") + "\n\n";
+  for (const d of Object.keys(by).sort()) { md += `## ${d}\n\n` + by[d].sort((a, b) => a.rel.localeCompare(b.rel)).map((f) => `- \`${(d === "(repository root)" ? f.rel : f.rel.slice(d.length + 1))}\` (${(f.size / 1048576).toFixed(2)} MB, ${f.cls})`).join("\n") + "\n\n"; }
+  return md;
+}
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && process.argv.includes("--inventory")) {
+  const inv = inventory();
+  writeFileSync(join(ROOT, "supabase/asset-inventory.csv"), inventoryCsv(inv));
+  writeFileSync(join(ROOT, "supabase/ACCESS-PUBLIC-ASSETS.md"), publicPremiumMd(inv));
+  const t = {}; for (const f of inv) t[f.tier + "/" + f.state] = (t[f.tier + "/" + f.state] || 0) + 1; console.error(t);
 }

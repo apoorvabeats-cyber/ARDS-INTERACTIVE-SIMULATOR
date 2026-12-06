@@ -1,0 +1,41 @@
+name: Migrate premium assets to private storage
+# Manual only. Nothing runs on push or on a schedule. Needs two repository secrets: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.
+# Delete both secrets again when the move is finished. The job uploads and verifies; it never deletes anything from the repository.
+on:
+  workflow_dispatch:
+    inputs:
+      directory:
+        description: "Folder from the repository root, e.g. critical-care-universe/universe/videos"
+        required: true
+        default: "critical-care-universe/universe/videos"
+      extensions:
+        description: "Comma-separated extensions, e.g. .mp4"
+        required: true
+        default: ".mp4"
+      upload:
+        description: "false = dry run (lists only), true = upload"
+        required: true
+        default: "false"
+permissions:
+  contents: read
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Plan or upload
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DIR: ${{ inputs.directory }}
+          EXT: ${{ inputs.extensions }}
+          UPLOAD: ${{ inputs.upload }}
+        run: |
+          if [ "$UPLOAD" = "true" ]; then
+            node scripts/migrate-assets.mjs --dir "$DIR" --ext "$EXT" --upload
+          else
+            node scripts/migrate-assets.mjs --dir "$DIR" --ext "$EXT"
+          fi

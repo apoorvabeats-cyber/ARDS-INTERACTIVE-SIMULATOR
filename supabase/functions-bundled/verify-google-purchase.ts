@@ -329,13 +329,16 @@ function servePublic(handler: (c: { req: Request; raw: string }) => Promise<Resp
 // purchase state always comes from the store's API, never from the notification or the app.
 
 /** Google: purchases.subscriptionsv2 response -> {type, expiryMs, autoRenew, orderId, accountMatches} */
-function mapGoogle(resp, { expectedAccountId, productId = "CCU_MONTHLY" } = {}) {
-  const line = (resp && resp.lineItems || []).find((l) => l.productId === productId);
+/** The store product id. Google only allows lowercase ids, so the default is ccu_monthly; the comparison ignores case so the same code serves both stores. */
+const STORE_PRODUCT = "ccu_monthly";
+const same = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
+function mapGoogle(resp, { expectedAccountId, productId = STORE_PRODUCT } = {}) {
+  const line = (resp && resp.lineItems || []).find((l) => same(l.productId, productId));
   if (!line) return { type: "ignore", reason: "wrong_product" };
   const expiryMs = line.expiryTime ? Date.parse(line.expiryTime) : null;
   const auto = !!(line.autoRenewingPlan && line.autoRenewingPlan.autoRenewEnabled);
   const acct = resp.externalAccountIdentifiers && resp.externalAccountIdentifiers.obfuscatedExternalAccountId;
-  const out = { expiryMs, autoRenew: auto, orderId: line.latestSuccessfulOrderId || resp.latestOrderId || null, accountMatches: !expectedAccountId || acct === expectedAccountId, acknowledged: resp.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
+  const out = { productId: line.productId, expiryMs, autoRenew: auto, orderId: line.latestSuccessfulOrderId || resp.latestOrderId || null, accountMatches: !expectedAccountId || acct === expectedAccountId, acknowledged: resp.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
   switch (resp.subscriptionState) {
     case "SUBSCRIPTION_STATE_ACTIVE": return { ...out, type: "payment_captured" };
     case "SUBSCRIPTION_STATE_CANCELED": return { ...out, type: "payment_captured", autoRenew: false, cancelled: true };   // paid until expiryTime
@@ -349,8 +352,8 @@ function mapGoogle(resp, { expectedAccountId, productId = "CCU_MONTHLY" } = {}) 
 const GOOGLE_REVOKE_TYPES = new Set([12]);          // SUBSCRIPTION_REVOKED; voided-purchase notifications also revoke
 
 /** Apple: decoded signed transaction (+ optional renewal info) -> event. */
-function mapApple(tx, renewal, { expectedAccountToken, productId = "CCU_MONTHLY", now = Date.now() } = {}) {
-  if (!tx || tx.productId !== productId) return { type: "ignore", reason: "wrong_product" };
+function mapApple(tx, renewal, { expectedAccountToken, productId = STORE_PRODUCT, now = Date.now() } = {}) {
+  if (!tx || !same(tx.productId, productId)) return { type: "ignore", reason: "wrong_product" };
   const out = { expiryMs: tx.expiresDate || null, autoRenew: renewal ? renewal.autoRenewStatus === 1 : undefined, orderId: tx.transactionId, originalId: tx.originalTransactionId, environment: tx.environment, accountMatches: !expectedAccountToken || String(tx.appAccountToken || "").toLowerCase() === String(expectedAccountToken).toLowerCase() };
   if (tx.revocationDate) return { ...out, type: tx.revocationReason === 0 ? "refunded" : "revoked" };       // 0 = other reason (refund); 1 = app issue
   if (out.expiryMs && out.expiryMs > now) return { ...out, type: "payment_captured" };
@@ -544,7 +547,7 @@ async function settleStore(o: { userId: string; platform: "google_play" | "apple
 
 // ===== verify-google-purchase/index.ts =====
 // Edge Function: verify-google-purchase. The Android app sends the purchase token after Google Play Billing; this function asks the Google
-// Play Developer API what that token really is, checks it is CCU_MONTHLY and bound to THIS account, grants access, then acknowledges it.
+// Play Developer API what that token really is, checks it is the CCU monthly product (ccu_monthly) and bound to THIS account, grants access, then acknowledges it.
 // The app must set setObfuscatedAccountId(<the Supabase user id>) when launching the billing flow. Also used for Restore Purchases.
 // Deploy: supabase functions deploy verify-google-purchase --no-verify-jwt
 
@@ -557,12 +560,12 @@ serve(async ({ req, caller, body }) => {
   const g = await googleSubscription(token);
   if (g.status === 503) return json(req, { error: "store_not_configured" }, 503);
   if (!g.ok) return json(req, { error: "purchase_not_found" }, 404);
-  const m: any = (mapGoogle as any)(g.data, { expectedAccountId: caller.id, productId: "CCU_MONTHLY" });
+  const m: any = (mapGoogle as any)(g.data, { expectedAccountId: caller.id, productId: env("GOOGLE_PRODUCT_ID") || STORE_PRODUCT });
   if (m.type === "ignore") return json(req, { error: m.reason }, 400);
   if (!m.accountMatches) return json(req, { error: "purchase_belongs_to_another_account" }, 403);
   const r = await settleStore({ userId: caller.id, platform: "google_play", ref: token, mapped: m, actor: "verify-google-purchase" });
   if (!r.ok) return json(req, { error: r.error }, 409);
-  if ((m.type === "payment_captured" || m.type === "renewal_failed") && !m.acknowledged) await googleAcknowledge("CCU_MONTHLY", token);
+  if ((m.type === "payment_captured" || m.type === "renewal_failed") && !m.acknowledged) await googleAcknowledge(m.productId, token);
   const snap = await snapshot(caller);
   return json(req, { ok: true, state: m.type, access: snap.entitlement.access, expiry: snap.entitlement.paid?.expiresAt ?? null });
 });

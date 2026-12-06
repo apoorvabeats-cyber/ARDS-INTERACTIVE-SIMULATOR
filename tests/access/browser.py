@@ -49,6 +49,8 @@ class Fake:
         self.verify_makes_paid = False
         self.supersede = False
         self.since = time.time()
+        self.down = False
+        self.asset_missing = False
 
     def left(self):
         """Seconds left, counted down like the server does while the trial is running."""
@@ -86,7 +88,23 @@ class Fake:
             body = json.loads(req.post_data or "{}")
         except Exception:
             body = {}
+        if self.down:
+            return route.abort()
         self.calls.append((name, body))
+        if name == "admin-access":
+            return route.fulfill(status=404, headers=j, body=json.dumps({"error": "NOT_FOUND"}))
+        if name == "admin-beta":
+            if body.get("action") == "list":
+                return route.fulfill(status=200, headers=j, body=json.dumps({"me": "owner@example.com", "users": [{"user_id": "22222222-2222-4222-8222-222222222222", "email": "dr@example.com", "access_status": "pending", "created_at": "2026-12-01T00:00:00Z"}]}))
+            return route.fulfill(status=200, headers=j, body=json.dumps({"user": {"user_id": body.get("user_id"), "email": "dr@example.com", "access_status": body.get("status"), "created_at": "2026-12-01T00:00:00Z"}}))
+        if name == "get-asset-url":
+            if self.access == "none" or (self.access == "trial" and self.left() <= 0):
+                return route.fulfill(status=402, headers=j, body=json.dumps({"error": "subscription_required"}))
+            if self.access == "trial" and not self.running:
+                return route.fulfill(status=403, headers=j, body=json.dumps({"error": "trial_not_running"}))
+            if self.asset_missing:
+                return route.fulfill(status=404, headers=j, body=json.dumps({"error": "not_found"}))
+            return route.fulfill(status=200, headers=j, body=json.dumps({"ok": True, "expiresInSeconds": 300, "urls": {body["path"]: "https://signed.example/" + body["path"] + "?token=T"}}))
         if name == "start-trial":
             if self.access == "trial" and self.remaining > 0:
                 if not self.running:
@@ -103,6 +121,10 @@ class Fake:
             d = {"mode": m, "key_id": "rzp_test_stub", "amount": 58000, "currency": "INR", "name": "Critical Care Universe", "description": "x", "prefill_email": "doc@example.com"}
             d.update({"subscription_id": "sub_TEST123456"} if m == "auto_renew" else {"order_id": "order_TEST123456"})
             return route.fulfill(status=200, headers=j, body=json.dumps(d))
+        elif name in ("verify-google-purchase", "verify-apple-transaction"):
+            if self.verify_makes_paid:
+                self.access = "paid"
+            return route.fulfill(status=200 if self.verify_makes_paid else 409, headers=j, body=json.dumps({"ok": self.verify_makes_paid}))
         elif name == "verify-payment":
             if self.verify_makes_paid:
                 self.access = "paid"
@@ -221,6 +243,9 @@ def t03_non_buttons_and_idle_time_do_not_start_it(pw):
     p.mouse.click(200, 400); p.locator("#brand").click(force=True); p.keyboard.press("Tab")
     sleep(3)
     assert f.count("start-trial") == 0, f.names()
+    p.evaluate("document.querySelector('#bSet').click(); document.querySelector('#bGate').dispatchEvent(new MouseEvent('click',{bubbles:true}))")   # clicks made by scripts, not by a person
+    sleep(1)
+    assert f.count("start-trial") == 0, "a script's click is not a tap: " + str(f.names())
     e.close()
 
 
@@ -386,12 +411,106 @@ def t18_guarded_app_page_without_a_session_goes_to_sign_in(pw):
 
 
 @scenario
-def t19_guarded_page_blocks_when_access_ended_and_counts_when_on_trial(pw):
+def t19_guarded_page_blocks_when_access_ended_and_resumes_only_a_trial_already_started(pw):
     f = Fake(access="none"); e = Env(pw, f); p = e.open("universe/nexus.html"); e.wait("!!document.querySelector('.ca-wall')", 12000)
     assert f.count("start-trial") == 0
     e.close()
-    f = Fake(); e = Env(pw, f); p = e.open("universe/nexus.html"); e.wait("!!document.querySelector('.ca-pill')", 12000); sleep(1)
-    assert f.count("start-trial") == 1, "using an app page other than Home is itself use of the trial: " + str(f.names())
+    f = Fake(started=True, running=False, remaining=600); e = Env(pw, f); p = e.open("universe/nexus.html"); e.wait("!!document.querySelector('.ca-pill')", 12000); sleep(1)
+    assert f.count("start-trial") == 1, "a trial that was started earlier counts again while the page is in use: " + str(f.names())
+    e.close()
+
+
+def at_root(e):
+    e.wait("location.pathname.endsWith('/critical-care-universe/') || location.pathname.endsWith('/index.html')", 15000)
+
+
+# ---------------------------------------------------------------- the trial starts ONLY from Home (PR #59 correction)
+@scenario
+def t22_direct_simulator_url_never_starts_the_trial(pw):
+    """Spec 5: a simulator opened by URL with an unstarted trial is sent to Home; nothing is started or used."""
+    for path in ["universe/nexus.html", "universe/living-command.html", "universe/pathodynamics/index.html", "universe/memory-lab/index.html", "universe/avatar-creator.html"]:
+        f = Fake(); e = Env(pw, f); e.open(path); at_root(e); sleep(1.5)
+        assert f.count("start-trial") == 0, path + " " + str(f.names())
+        assert f.count("heartbeat-trial") == 0, path + " no time may be counted"
+        e.close()
+
+
+@scenario
+def t23_direct_shell_tab_never_starts_the_trial(pw):
+    """Spec 6: the six-tab shell restored on a tab other than Home: no trial, no free use; Go to Home then a tap starts it."""
+    f = Fake(); e = Env(pw, f); e.ctx.add_init_script("try{localStorage.setItem('ccu.shell.avatar','{\"id\":\"wave\"}')}catch(e){}"); p = e.open("shell/index.html?nav=v2"); sleep(3)
+    assert f.count("start-trial") == 0, "the shell's Home appearing starts nothing: " + str(f.names())
+    p.evaluate("history.replaceState({ccuShell:{tab:'hub',view:'landing',group:null,item:null},ccuDepth:0},'')"); p.reload(wait_until="domcontentloaded")
+    e.wait("document.documentElement.textContent.indexOf('Go to Home')>=0", 15000); sleep(1.5)
+    assert f.count("start-trial") == 0, "a restored non-Home tab must not start the trial: " + str(f.names())
+    assert p.evaluate("!!document.querySelector('.ca-pill')") is False
+    p.get_by_role("button", name="Go to Home").click(); sleep(4)
+    assert f.count("start-trial") == 0, "going to Home is not a Home tap: " + str(f.names())
+    p.add_style_tag(content="canvas{pointer-events:none!important}"); p.locator(".home-enter").first.click(force=True); sleep(1)         # a real Home button
+    assert f.count("start-trial") == 1, f.names()
+    e.close()
+
+
+@scenario
+def t24_every_home_button_category_starts_it_in_the_startup_home(pw):
+    kinds = {"nav button": "#bSet", "profile button": "#bProfile", "tile (role=button)": ".tile[role=button]", "guideline link": "a.fv"}   # (quick-tool links only appear after the Quick button, itself a Home tap)
+    for name, sel in kinds.items():
+        f = Fake(); e, p = home(pw, f)
+        p.evaluate("document.addEventListener('click',function(ev){if(ev.target.closest('a'))ev.preventDefault()})")      # stay on the page; the trigger sees the click first
+        p.add_style_tag(content="canvas,#heroFrame{pointer-events:none!important;display:none!important}")                                                  # the hero picture sits over some links: tap the link itself
+        assert f.count("start-trial") == 0
+        p.locator(sel).first.click(force=True, timeout=5000); sleep(0.9)
+        assert f.count("start-trial") == 1, name + " " + str(f.names())
+        e.close()
+
+
+@scenario
+def t25_every_home_button_category_starts_it_in_the_six_tab_shell(pw):
+    kinds = {"enter button": ".home-enter", "list item": ".hl-item", "quick action": ".hc-qa-b"}
+    for name, sel in kinds.items():
+        f = Fake(); e = Env(pw, f); e.ctx.add_init_script("try{localStorage.setItem('ccu.shell.avatar','{\"id\":\"wave\"}')}catch(e){}")
+        p = e.open("shell/index.html?nav=v2"); e.wait("!!document.querySelector('" + sel.split()[-1] + "')", 20000); sleep(2.5)
+        assert f.count("start-trial") == 0, name + " before any tap: " + str(f.names())
+        p.evaluate("document.addEventListener('click',function(ev){if(ev.target.closest('a'))ev.preventDefault()})")
+        p.add_style_tag(content="canvas{pointer-events:none!important}")
+        p.locator(sel).first.click(force=True, timeout=5000); sleep(1)
+        assert f.count("start-trial") == 1, name + " " + str(f.names())
+        e.close()
+
+
+@scenario
+def t26_tap_on_home_then_module_page_opens_and_counts_without_a_second_start(pw):
+    """The Home tap records the start; the module opened next sees a started trial and just counts."""
+    f = Fake(); e, p = home(pw, f)
+    p.locator("#bSet").click(); sleep(0.8)
+    assert f.count("start-trial") == 1
+    p.goto(BASE + "universe/nexus.html", wait_until="domcontentloaded"); e.wait("!!document.querySelector('.ca-pill')", 12000); sleep(1.5)
+    assert f.count("start-trial") == 1, "no second start: " + str(f.names())
+    assert "FREE TRIAL" in pill_text(p)
+    e.close()
+
+
+@scenario
+def t27_refresh_keeps_the_balance_and_never_resets_it(pw):
+    f = Fake(); e, p = home(pw, f)
+    p.locator("#bSet").click(); sleep(4)
+    left1 = f.left()
+    p.reload(wait_until="domcontentloaded"); e.wait("window.ccuAccess && window.ccuAccess.state().access", 15000); sleep(1.5)
+    shown = p.evaluate("window.ccuAccess.state().remaining")
+    assert shown <= left1 + 1 and shown < 900, (shown, left1)
+    assert f.left() < 900 and f.started
+    e.close()
+
+
+@scenario
+def t28_beta_subscriber_and_expired_users_are_never_started_by_home_taps(pw):
+    for acc in ["beta", "paid"]:
+        f = Fake(access=acc); e, p = home(pw, f); p.locator("#bSet").click(); sleep(1)
+        assert f.count("start-trial") == 0 and f.count("heartbeat-trial") == 0, acc + " " + str(f.names())
+        assert p.evaluate("!document.querySelector('.ca-pill')"), acc + " has no trial pill"
+        e.close()
+    f = Fake(access="none"); e = Env(pw, f); e.open("home/index.html"); e.wait("!!document.querySelector('.ca-wall')", 12000)
+    assert f.count("start-trial") == 0, "an expired account is sent to the subscription screen, not a trial"
     e.close()
 
 
@@ -411,6 +530,136 @@ def t21_a_second_tab_taking_over_stops_this_one(pw):
     e.wait("!!document.querySelector('.ca-wall')", 25000)
     assert "elsewhere" in p.evaluate("document.querySelector('.ca-wall h1').textContent")
     assert p.evaluate("window.ccuAccess.state().running") is False, "this tab stops counting"
+    e.close()
+
+
+VIDEO = "critical-care-universe/universe/videos/9ae30927.mp4"
+PUB = "http://127.0.0.1/pub.mp4"
+
+
+def asset(p, path=VIDEO):
+    return p.evaluate("(a)=>window.ccuAssets.url(a[0],a[1]).then(u=>({ok:true,u}),e=>({ok:false,code:e.code||e.message}))", [path, PUB])
+
+
+# ---------------------------------------------------------------- protected files (get-asset-url) and connection loss
+@scenario
+def t29_protected_file_gets_a_signed_link_and_unlisted_files_stay_public(pw):
+    f = Fake(access="paid"); e = Env(pw, f); p = e.open("universe/nexus.html"); e.wait("!!window.ccuAssets && window.ccuAccess.state().access", 12000)
+    r = asset(p); assert r["ok"] and r["u"].startswith("https://signed.example/" + VIDEO), r
+    assert f.count("get-asset-url") == 1
+    asset(p); assert f.count("get-asset-url") == 1, "a link is reused for a few minutes, not requested on every play"
+    r = asset(p, "critical-care-universe/universe/not-listed.mp4"); assert r["u"] == PUB and f.count("get-asset-url") == 1, "a file that is not listed is served from its public address"
+    e.close()
+
+
+@scenario
+def t30_beta_gets_links_and_trial_only_while_running(pw):
+    f = Fake(access="beta"); e = Env(pw, f); p = e.open("universe/nexus.html"); e.wait("!!window.ccuAssets && window.ccuAccess.state().access", 12000)
+    assert asset(p)["ok"]; e.close()
+    f = Fake(started=True, running=True, remaining=500); e = Env(pw, f); p = e.open("universe/nexus.html"); e.wait("!!document.querySelector('.ca-pill')", 12000)
+    assert asset(p)["ok"], "a running trial may fetch"
+    f.running = False                                          # the server no longer sees the trial as running
+    r = asset(p, VIDEO.replace("9ae30927", "7e543d52")); assert not r["ok"] and r["code"] == "trial_not_running", r
+    e.close()
+
+
+@scenario
+def t31_expired_or_unsubscribed_account_gets_no_link_and_sees_the_subscribe_screen(pw):
+    f = Fake(access="none"); e = Env(pw, f); p = e.open("universe/nexus.html"); e.wait("!!window.ccuAssets && !!document.querySelector('.ca-wall')", 12000)
+    r = asset(p); assert not r["ok"] and r["code"] == "subscription_required", r
+    assert "signed.example" not in str(r)
+    e.close()
+
+
+@scenario
+def t32_file_not_uploaded_yet_falls_back_to_the_public_copy(pw):
+    f = Fake(access="paid"); f.asset_missing = True; e = Env(pw, f); p = e.open("universe/nexus.html"); e.wait("!!window.ccuAssets && window.ccuAccess.state().access", 12000)
+    r = asset(p); assert r["ok"] and r["u"] == PUB, r
+    e.close()
+
+
+@scenario
+def t33_losing_the_connection_locks_the_trial_and_it_resumes_when_the_server_answers(pw):
+    f = Fake(started=True, running=True, remaining=500); e = Env(pw, f)
+    e.ctx.add_init_script("window.CCU_OFFLINE_MS=4000")
+    p = e.open("universe/nexus.html"); e.wait("!!document.querySelector('.ca-pill')", 12000); sleep(1.5)
+    f.down = True                                              # the server cannot be reached
+    e.wait("!!document.querySelector('.ca-wall') && document.querySelector('.ca-wall').textContent.indexOf('Connection lost')>=0", 20000)
+    assert p.evaluate("window.ccuAccess.state().running") is False, "the local clock stops while locked"
+    f.down = False
+    e.wait("!document.querySelector('.ca-wall')", 20000)
+    e.wait("window.ccuAccess.state().running === true", 10000)
+    e.close()
+
+
+@scenario
+def t34_displayed_timer_follows_the_server_balance(pw):
+    f = Fake(started=True, running=True, remaining=800); e = Env(pw, f); p = e.open("universe/nexus.html"); e.wait("!!document.querySelector('.ca-pill')", 12000)
+    f.remaining, f.since = 300, time.time()                    # the server's balance is lower than this page believes
+    until(lambda: 295 <= p.evaluate("window.ccuAccess.state().remaining") <= 301, timeout=12, what="pill follows the server")
+    e.close()
+
+
+# ---------------------------------------------------------------- native store billing: only the page's handling is tested here.
+# The "plugin" below is a TEST DOUBLE written for these tests. It is never shipped and proves nothing about Google Play or the App Store.
+DOUBLE = """window.Capacitor={getPlatform:function(){return '%s'},isNativePlatform:function(){return true}};
+window.__bill=[];window.CCU_NATIVE_BILLING={purchase:function(a){window.__bill.push(['purchase',a]);return Promise.resolve(window.__res)},restore:function(a){window.__bill.push(['restore',a]);return Promise.resolve(window.__res)}};"""
+
+
+def native_env(pw, platform, result, paid=False):
+    f = Fake(access="none"); f.verify_makes_paid = paid
+    e = Env(pw, f); e.ctx.add_init_script(DOUBLE % platform + "window.__res=" + json.dumps(result) + ";")
+    p = e.open("home/index.html"); e.wait("!!document.querySelector('#caBuy')", 15000)
+    return f, e, p
+
+
+@scenario
+def t35_native_store_purchase_is_bound_to_the_account_and_unlocks_only_when_the_server_says_paid(pw):
+    f, e, p = native_env(pw, "android", {"status": "purchased", "purchaseToken": "tok_" + "x" * 30}, paid=False)
+    assert p.evaluate("!document.querySelector('.ca-opt')"), "no website payment options inside the store app"
+    p.locator("#caBuy").click(); sleep(1.5)
+    bill = p.evaluate("window.__bill"); assert bill[0][0] == "purchase" and bill[0][1]["accountId"] == UID and bill[0][1]["productId"] == "ccu_monthly", bill
+    assert f.count("verify-google-purchase") == 1 and f.calls[[c[0] for c in f.calls].index("verify-google-purchase")][1] == {"purchase_token": "tok_" + "x" * 30}
+    assert p.evaluate("!!document.querySelector('.ca-wall')"), "the store said purchased but the server did not confirm: still locked"
+    e.close()
+    f, e, p = native_env(pw, "android", {"status": "purchased", "purchaseToken": "tok_" + "x" * 30}, paid=True)
+    p.locator("#caBuy").click(); e.wait("!document.querySelector('.ca-wall')", 10000)
+    e.close()
+
+
+@scenario
+def t36_native_store_cancel_pending_and_empty_results_never_grant_or_call_the_server(pw):
+    for res, word in [({"status": "cancelled"}, "Cancelled"), ({"status": "pending"}, "pending"), ({"status": "purchased"}, "did not return"), (None, "Cancelled")]:
+        f, e, p = native_env(pw, "android", res, paid=True); p.locator("#caBuy").click(); sleep(1.2)
+        assert word in p.evaluate("document.querySelector('.ca-wall').textContent"), (res, p.evaluate("document.querySelector('.ca-wall').textContent")[-200:])
+        assert f.count("verify-google-purchase") == 0 and p.evaluate("!!document.querySelector('.ca-wall')"), res
+        e.close()
+
+
+@scenario
+def t37_ios_restore_sends_the_transaction_id_to_the_server(pw):
+    f, e, p = native_env(pw, "ios", {"status": "restored", "transactionId": "2000000123456789"}, paid=True)
+    p.locator("#caRestore").click(); e.wait("!document.querySelector('.ca-wall')", 10000)
+    assert f.calls[[c[0] for c in f.calls].index("verify-apple-transaction")][1] == {"transaction_id": "2000000123456789"}
+    assert p.evaluate("window.__bill")[0][0] == "restore"
+    e.close()
+
+
+@scenario
+def t38_store_app_without_a_billing_plugin_says_so_and_offers_no_fake_purchase(pw):
+    f = Fake(access="none"); e = Env(pw, f); e.ctx.add_init_script("window.Capacitor={getPlatform:function(){return 'android'},isNativePlatform:function(){return true}}")
+    p = e.open("home/index.html"); e.wait("!!document.querySelector('.ca-wall')", 15000); sleep(1)
+    t = p.evaluate("document.querySelector('.ca-wall').textContent"); assert "not available in this build" in t and p.evaluate("!document.querySelector('#caBuy')")
+    e.close()
+
+
+@scenario
+def t39_admin_page_still_approves_doctors_through_admin_beta_until_admin_access_is_deployed(pw):
+    f = Fake(); e = Env(pw, f); p = e.open("admin/index.html")
+    e.wait("!!document.querySelector('#list .u') && !document.querySelector('#legacyNote').hidden", 15000)
+    assert f.count("admin-access") >= 1 and f.count("admin-beta") >= 1, f.names()
+    p.locator("#list .u button[data-s=approved]").first.click(); sleep(1)
+    last = [c for c in f.calls if c[0] == "admin-beta"][-1][1]; assert last == {"action": "set", "user_id": "22222222-2222-4222-8222-222222222222", "status": "approved"}, last
     e.close()
 
 

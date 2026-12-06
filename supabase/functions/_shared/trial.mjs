@@ -57,3 +57,14 @@ export function pauseTrial(row, { now, sessionId, limit }) {
   r.trial_status = used >= limit ? "expired" : "paused";
   return { ok: true, row: r, credited: add, changed: true };
 }
+
+export const LIVE_WITHIN = 60;   // seconds: a trial is "live" when its running session has beaten within this long
+
+/** Is this trial being used right now? Running, not out of time, and the running session's last beat is recent. Used before handing out premium file links,
+    so a trial that was started and then left silent (or paused) cannot keep collecting links. */
+export function trialLive(row, { now, limit }) {
+  if (!row || row.trial_status !== "running" || !row.active_session_id || !row.last_heartbeat_at) return false;
+  if ((row.seconds_used | 0) >= limit) return false;
+  const age = (t(now) - Date.parse(row.last_heartbeat_at)) / 1000;
+  return age >= -2 && age <= LIVE_WITHIN;
+}

@@ -1,7 +1,7 @@
 /* Critical Care Universe: page guard.
    Add ONE line to the <head> of an app page:  <script src="../auth/guard.js"></script>   (path relative to that page)
    It keeps the page covered until the server confirms the signed-in account may use the app (paid, beta, or free trial), counts free-trial
-   time while the page is open in the foreground, and shows the subscription screen when access has ended.
+   time while the page is open in the foreground (only once the trial has been started by a tap on Home), and shows the subscription screen when access has ended.
    It does nothing when the page is shown inside another page (the parent page already guards it).
    HONEST LIMIT: this is a front-end check on a static site. The page's files are still public URLs; see supabase/README-access.md. */
 (function () {
@@ -19,10 +19,15 @@
     cover.querySelector("#gRetry").onclick = function () { location.reload(); };
   }
   function toRoot() { location.replace(ROOT); }
+  function shellEntryTab() { try { var st = history.state; return (st && st.ccuShell && st.ccuShell.tab) || "home"; } catch (e) { return "home"; } }
+  function needHome() {
+    cover.innerHTML = '<div style="max-width:340px;text-align:center;padding:20px"><p style="margin:0 0 14px">Your free trial begins when you tap a button on the Home screen.</p><button type="button" id="gHome" style="min-height:44px;padding:0 18px;border-radius:12px;border:1px solid #2ceaff;background:rgba(44,234,255,.12);color:#fff;font:700 14px Figtree,sans-serif">Go to Home</button></div>';
+    cover.querySelector("#gHome").onclick = function () { try { history.replaceState(null, "", location.href); } catch (e) {} location.reload(); };
+  }
 
   (async function () {
     try {
-      await load(AUTH + "config.js"); await load(AUTH + "vendor/supabase.js"); await load(AUTH + "access.js");
+      await load(AUTH + "config.js"); await load(AUTH + "vendor/supabase.js"); await load(AUTH + "access.js"); await load(AUTH + "assets.js");
       var cfg = window.CCU_AUTH_CONFIG || {}; cfg.appRoot = ROOT;
       if (!cfg.supabaseUrl || !cfg.supabaseAnonKey || !window.supabase) return problem("This page could not check your access.");
       var sb = window.supabase.createClient(String(cfg.supabaseUrl).replace(/\/$/, ""), cfg.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: "ccu-beta-auth" } });
@@ -37,9 +42,19 @@
         return toRoot();
       }
       if (e.error) return problem(e.network ? "We cannot reach the server. Check your connection." : "We could not check your access just now.");
+      /* A free trial that has NOT started is started only by a tap on a Home button. Opening any page directly (a simulator URL, a restored
+         shell tab, a refresh) never starts it and never gets free use without it. */
+      if (e.access === "trial" && !(e.trial && e.trial.started)) {
+        var isHomePage = !!document.querySelector("[data-ccu-home]");
+        if (!isHomePage) {                               /* a simulator or module page */
+          var h = await A.awaitHomeStart();              /* reached from a Home tap a moment ago: the start is still being recorded */
+          if (!h) return toRoot();
+          e = h;
+        } else if (document.getElementById("tabbar") && shellEntryTab() !== "home") {
+          return needHome();                             /* the six-tab shell restored on a tab other than Home */
+        }
+      }
       cover.remove();
-      var isHome = !!document.querySelector("[data-ccu-home]") || /\/(home|home-preview|shell)\/[^/]*$/.test(location.pathname);
-      A.run(e, { startNow: !isHome });                   /* opening an app page other than Home is itself use of the free trial; Home starts it on the first button tap */
-    } catch (err) { problem("This page could not check your access."); }
+      A.run(e);    } catch (err) { problem("This page could not check your access."); }
   })();
 })();
