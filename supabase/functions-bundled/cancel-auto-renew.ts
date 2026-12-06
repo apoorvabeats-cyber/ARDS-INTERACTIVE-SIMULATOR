@@ -41,11 +41,18 @@ function betaState(cfg, beta, now) {
   };
 }
 
-/** A paid subscription counts only when a server verified it and its paid (or grace) period has not ended. */
-function paidState(subs, now) {
+/** Which environments of a paid subscription count. Production deployments: Production only (the default, and what a missing or unreadable setting means). Staging: also Sandbox and Test. Unverified never counts. */
+const PRODUCTION_ENVS = Object.freeze(["Production"]);
+const STAGING_ENVS = Object.freeze(["Production", "Sandbox", "Test"]);
+function entitlementEnvs(mode) { return mode === "staging" ? STAGING_ENVS : PRODUCTION_ENVS; }
+
+/** A paid subscription counts only when a server verified it, its environment counts in this deployment, and its paid (or grace) period has not ended. */
+function paidState(subs, now, envs = PRODUCTION_ENVS) {
   let best = null;
+  const allowed = Array.isArray(envs) && envs.length ? envs : PRODUCTION_ENVS;
   for (const s of subs || []) {
     if (!s || s.verification_status !== "verified") continue;
+    if (!allowed.includes(s.environment ?? "Production")) continue;                                    // a Sandbox / Test / Unverified order never grants in a production deployment
     const exp = ms(s.expiry_date), grace = ms(s.grace_until);
     const ok = (s.subscription_status === "active" && exp != null && now < exp) || (s.subscription_status === "in_grace" && (grace ?? exp) != null && now < (grace ?? exp));
     if (!ok) continue;
@@ -72,7 +79,7 @@ function trialState(cfg, trial, ledgerSeconds, betaApproved) {
 function resolveEntitlement(input) {
   const now = ms(input.now) ?? Date.now();
   const cfg = readConfig(input.config);
-  const paid = paidState(input.subscriptions, now);
+  const paid = paidState(input.subscriptions, now, entitlementEnvs(input.storeMode));
   const b = betaState(cfg, input.beta, now);
   const t = trialState(cfg, input.trial, input.ledgerSeconds, b.approved);
   let access = "none", why = "no_entitlement";
@@ -249,7 +256,7 @@ function normaliseRazorpay(body) {
 //   TRIAL_PEPPER                             long random text: keys the email ledger so emails are never stored
 //   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, RAZORPAY_PLAN_ID   (website payments)
 //   GOOGLE_SERVICE_ACCOUNT_JSON, GOOGLE_PACKAGE_NAME, GOOGLE_PUBSUB_AUDIENCE, GOOGLE_PUBSUB_SERVICE_ACCOUNT   (Google Play)
-//   APPLE_ISSUER_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_APP_ID (required for Production), APPLE_ENVIRONMENTS (default Production,Sandbox), APPLE_ONLINE_CHECKS (default on: certificate revocation)   (App Store)
+//   APPLE_ISSUER_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_APP_ID (required for Production), APPLE_ENVIRONMENTS (default Production; confirms the database's store mode, never widens it), APPLE_ONLINE_CHECKS (default on: certificate revocation)   (App Store)
 //     Apple's signed data is verified against Apple Root CA G3, which is pinned in the code by its SHA-256 fingerprint; no certificate is configured by hand.
 //   BREVO_API_KEY, MAIL_FROM                 (optional: payment emails)
 // Injected by Supabase (never set by hand): SUPABASE_URL and the server key.
@@ -323,15 +330,17 @@ async function emailHash(email: string): Promise<string> {
 async function snapshot(c: Caller) {
   const d = db!;
   const hash = await emailHash(c.email);
-  const [cfg, beta, subs, trial, ledger] = await Promise.all([
+  const [cfg, beta, subs, trial, ledger, dep] = await Promise.all([
     d.from("ccu_config").select("*").eq("id", 1).maybeSingle(),
     d.from("beta_access").select("access_status,beta_selected").eq("user_id", c.id).maybeSingle(),
     d.from("user_subscriptions").select("*").eq("user_id", c.id),
     d.from("user_trials").select("*").eq("user_id", c.id).maybeSingle(),
     d.from("trial_email_ledger").select("seconds_used").eq("email_hash", hash).maybeSingle(),
+    d.from("ccu_deployment").select("store_mode").eq("id", true).maybeSingle(),
   ]);
   for (const r of [cfg, beta, subs, trial, ledger]) if (r.error) throw new Error("db_read_failed");
-  const input = { now: Date.now(), config: cfg.data, beta: beta.data, subscriptions: subs.data ?? [], trial: trial.data, ledgerSeconds: ledger.data?.seconds_used ?? 0 };
+  // The deployment's store mode decides which store environments grant. A missing row or an unreadable setting means production: the strict one.
+  const input = { now: Date.now(), config: cfg.data, beta: beta.data, subscriptions: subs.data ?? [], trial: trial.data, ledgerSeconds: ledger.data?.seconds_used ?? 0, storeMode: dep.error ? "production" : (dep.data?.store_mode ?? "production") };
   return { input, hash, entitlement: resolveEntitlement(input), config: readConfig(cfg.data), trialRow: trial.data, subs: subs.data ?? [] };
 }
 
@@ -380,7 +389,7 @@ async function sha256Hex(text) {
 //   deps.provider.post(path, body)  Razorpay REST write  -> { ok, status, data }
 //   deps.notify(userId, kind, o)    email the account holder (best effort)
 //   deps.alertAdmins(subject, text) email the administrators (best effort)
-//   deps.events.begin(key, type) -> { duplicate }    deps.events.finish(key, outcome)     webhook delivery log (payment_events)
+//   deps.events.begin(key, type) -> { duplicate, inFlight }    deps.events.finish(key, outcome)     webhook delivery log (payment_events)
 //   deps.planRef                    the Razorpay plan id used for auto-renewal (secret RAZORPAY_PLAN_ID)
 //
 // Rules: a browser's word or a webhook body never grants access by itself. The payment is re-read from the provider, checked against what WE asked for,
@@ -568,10 +577,21 @@ async function handleMandateEvent(deps, ev) {
   return r.unknown ? "mandate_unknown" : r.ignored ? "mandate_ignored" : r.stale ? "mandate_stale" : "mandate_" + r.status;
 }
 
+/** One active claim per delivery: the database decides (ccu_event_claim). 'claimed' = this caller processes it; 'duplicate' = already finished; 'in_flight' = another delivery of the same event is being processed right now. */
+async function claimEvent(rpc, key, gateway, type) {
+  const r = await rpc("ccu_event_claim", { p_key: key, p_gateway: gateway, p_type: type });
+  if (r !== "claimed" && r !== "duplicate" && r !== "in_flight") throw new Error("event_claim_failed");
+  return { duplicate: r === "duplicate", inFlight: r === "in_flight" };
+}
+
+/** A concurrent delivery of the same event is still being processed: this one does NOT run the business logic. The caller answers 5xx, the sender delivers it again, and by then it is finished (duplicate) or failed (taken over). */
+class EventInFlight extends Error { constructor() { super("event_in_flight"); this.name = "EventInFlight"; this.retryable = true; } }
+
 /** ---------------------------------------------------------------- the webhook, after its signature has been verified */
 async function processWebhook(deps, { body, eventId }) {
   const key = "razorpay:" + eventId;
-  const { duplicate } = await deps.events.begin(key, String(body.event ?? "").slice(0, 80));   // duplicate = this delivery already finished; a delivery that FAILED part-way is retried
+  const { duplicate, inFlight } = await deps.events.begin(key, String(body.event ?? "").slice(0, 80));   // duplicate = this delivery already finished; a delivery that FAILED part-way is retried
+  if (inFlight) throw new EventInFlight();
   if (duplicate) return { duplicate: true, outcomes: [] };
   const outcomes = [];
   try {
@@ -724,6 +744,7 @@ async function adminAuditRecent(deps) { return { status: 200, body: { audit: (aw
 
 
 
+
 async function loadCfg() {
   const { data } = await db!.from("ccu_config").select("*").eq("id", 1).maybeSingle();
   const c = readConfig(data);
@@ -737,6 +758,11 @@ async function razorpay(path: string, method = "GET", body?: unknown) {
   const r = await fetch("https://api.razorpay.com/v1" + path, { method, headers: { "Authorization": "Basic " + btoa(id + ":" + secret), "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   let data: any = null; try { data = await r.json(); } catch { /* non-JSON */ }
   return { ok: r.ok, status: r.status, data };
+}
+
+/** The deployment's store mode ("production" | "staging") from the database. Anything unreadable or unexpected is "production": the strict one. */
+async function storeMode(): Promise<"production" | "staging"> {
+  try { const { data, error } = await db!.from("ccu_deployment").select("store_mode").eq("id", true).maybeSingle(); return !error && data?.store_mode === "staging" ? "staging" : "production"; } catch { return "production"; }
 }
 
 /** Calls one of the transactional SQL functions (ccu_*). Each one is a single database transaction, so nothing here can leave a payment half applied. */
@@ -755,12 +781,7 @@ async function alertAdmins(subject: string, text: string) {
 
 /** payment_events: every webhook delivery is logged once. A delivery that FAILED part-way is processed again when Razorpay retries it. */
 const events = {
-  async begin(key: string, type: string) {
-    const { error } = await db!.from("payment_events").insert({ event_key: key, gateway: key.split(":")[0], event_type: type });
-    if (!error) return { duplicate: false };
-    const { data: prev } = await db!.from("payment_events").select("processed_at").eq("event_key", key).maybeSingle();
-    return { duplicate: !!prev?.processed_at };
-  },
+  begin: (key: string, type: string) => claimEvent(rpc, key, key.split(":")[0], type),
   async finish(key: string, outcome: string) { await db!.from("payment_events").update({ processed_at: new Date().toISOString(), outcome }).eq("event_key", key); },
   async fail(key: string, why: string) { await db!.from("payment_events").update({ processed_at: null, outcome: "failed:" + why }).eq("event_key", key); },
 };

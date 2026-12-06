@@ -41,11 +41,18 @@ function betaState(cfg, beta, now) {
   };
 }
 
-/** A paid subscription counts only when a server verified it and its paid (or grace) period has not ended. */
-function paidState(subs, now) {
+/** Which environments of a paid subscription count. Production deployments: Production only (the default, and what a missing or unreadable setting means). Staging: also Sandbox and Test. Unverified never counts. */
+const PRODUCTION_ENVS = Object.freeze(["Production"]);
+const STAGING_ENVS = Object.freeze(["Production", "Sandbox", "Test"]);
+function entitlementEnvs(mode) { return mode === "staging" ? STAGING_ENVS : PRODUCTION_ENVS; }
+
+/** A paid subscription counts only when a server verified it, its environment counts in this deployment, and its paid (or grace) period has not ended. */
+function paidState(subs, now, envs = PRODUCTION_ENVS) {
   let best = null;
+  const allowed = Array.isArray(envs) && envs.length ? envs : PRODUCTION_ENVS;
   for (const s of subs || []) {
     if (!s || s.verification_status !== "verified") continue;
+    if (!allowed.includes(s.environment ?? "Production")) continue;                                    // a Sandbox / Test / Unverified order never grants in a production deployment
     const exp = ms(s.expiry_date), grace = ms(s.grace_until);
     const ok = (s.subscription_status === "active" && exp != null && now < exp) || (s.subscription_status === "in_grace" && (grace ?? exp) != null && now < (grace ?? exp));
     if (!ok) continue;
@@ -72,7 +79,7 @@ function trialState(cfg, trial, ledgerSeconds, betaApproved) {
 function resolveEntitlement(input) {
   const now = ms(input.now) ?? Date.now();
   const cfg = readConfig(input.config);
-  const paid = paidState(input.subscriptions, now);
+  const paid = paidState(input.subscriptions, now, entitlementEnvs(input.storeMode));
   const b = betaState(cfg, input.beta, now);
   const t = trialState(cfg, input.trial, input.ledgerSeconds, b.approved);
   let access = "none", why = "no_entitlement";
@@ -249,7 +256,7 @@ function normaliseRazorpay(body) {
 //   TRIAL_PEPPER                             long random text: keys the email ledger so emails are never stored
 //   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, RAZORPAY_PLAN_ID   (website payments)
 //   GOOGLE_SERVICE_ACCOUNT_JSON, GOOGLE_PACKAGE_NAME, GOOGLE_PUBSUB_AUDIENCE, GOOGLE_PUBSUB_SERVICE_ACCOUNT   (Google Play)
-//   APPLE_ISSUER_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_APP_ID (required for Production), APPLE_ENVIRONMENTS (default Production,Sandbox), APPLE_ONLINE_CHECKS (default on: certificate revocation)   (App Store)
+//   APPLE_ISSUER_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_APP_ID (required for Production), APPLE_ENVIRONMENTS (default Production; confirms the database's store mode, never widens it), APPLE_ONLINE_CHECKS (default on: certificate revocation)   (App Store)
 //     Apple's signed data is verified against Apple Root CA G3, which is pinned in the code by its SHA-256 fingerprint; no certificate is configured by hand.
 //   BREVO_API_KEY, MAIL_FROM                 (optional: payment emails)
 // Injected by Supabase (never set by hand): SUPABASE_URL and the server key.
@@ -323,15 +330,17 @@ async function emailHash(email: string): Promise<string> {
 async function snapshot(c: Caller) {
   const d = db!;
   const hash = await emailHash(c.email);
-  const [cfg, beta, subs, trial, ledger] = await Promise.all([
+  const [cfg, beta, subs, trial, ledger, dep] = await Promise.all([
     d.from("ccu_config").select("*").eq("id", 1).maybeSingle(),
     d.from("beta_access").select("access_status,beta_selected").eq("user_id", c.id).maybeSingle(),
     d.from("user_subscriptions").select("*").eq("user_id", c.id),
     d.from("user_trials").select("*").eq("user_id", c.id).maybeSingle(),
     d.from("trial_email_ledger").select("seconds_used").eq("email_hash", hash).maybeSingle(),
+    d.from("ccu_deployment").select("store_mode").eq("id", true).maybeSingle(),
   ]);
   for (const r of [cfg, beta, subs, trial, ledger]) if (r.error) throw new Error("db_read_failed");
-  const input = { now: Date.now(), config: cfg.data, beta: beta.data, subscriptions: subs.data ?? [], trial: trial.data, ledgerSeconds: ledger.data?.seconds_used ?? 0 };
+  // The deployment's store mode decides which store environments grant. A missing row or an unreadable setting means production: the strict one.
+  const input = { now: Date.now(), config: cfg.data, beta: beta.data, subscriptions: subs.data ?? [], trial: trial.data, ledgerSeconds: ledger.data?.seconds_used ?? 0, storeMode: dep.error ? "production" : (dep.data?.store_mode ?? "production") };
   return { input, hash, entitlement: resolveEntitlement(input), config: readConfig(cfg.data), trialRow: trial.data, subs: subs.data ?? [] };
 }
 

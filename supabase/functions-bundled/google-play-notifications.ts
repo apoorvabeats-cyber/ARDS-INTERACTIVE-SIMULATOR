@@ -42,11 +42,18 @@ function betaState(cfg, beta, now) {
   };
 }
 
-/** A paid subscription counts only when a server verified it and its paid (or grace) period has not ended. */
-function paidState(subs, now) {
+/** Which environments of a paid subscription count. Production deployments: Production only (the default, and what a missing or unreadable setting means). Staging: also Sandbox and Test. Unverified never counts. */
+const PRODUCTION_ENVS = Object.freeze(["Production"]);
+const STAGING_ENVS = Object.freeze(["Production", "Sandbox", "Test"]);
+function entitlementEnvs(mode) { return mode === "staging" ? STAGING_ENVS : PRODUCTION_ENVS; }
+
+/** A paid subscription counts only when a server verified it, its environment counts in this deployment, and its paid (or grace) period has not ended. */
+function paidState(subs, now, envs = PRODUCTION_ENVS) {
   let best = null;
+  const allowed = Array.isArray(envs) && envs.length ? envs : PRODUCTION_ENVS;
   for (const s of subs || []) {
     if (!s || s.verification_status !== "verified") continue;
+    if (!allowed.includes(s.environment ?? "Production")) continue;                                    // a Sandbox / Test / Unverified order never grants in a production deployment
     const exp = ms(s.expiry_date), grace = ms(s.grace_until);
     const ok = (s.subscription_status === "active" && exp != null && now < exp) || (s.subscription_status === "in_grace" && (grace ?? exp) != null && now < (grace ?? exp));
     if (!ok) continue;
@@ -73,7 +80,7 @@ function trialState(cfg, trial, ledgerSeconds, betaApproved) {
 function resolveEntitlement(input) {
   const now = ms(input.now) ?? Date.now();
   const cfg = readConfig(input.config);
-  const paid = paidState(input.subscriptions, now);
+  const paid = paidState(input.subscriptions, now, entitlementEnvs(input.storeMode));
   const b = betaState(cfg, input.beta, now);
   const t = trialState(cfg, input.trial, input.ledgerSeconds, b.approved);
   let access = "none", why = "no_entitlement";
@@ -250,7 +257,7 @@ function normaliseRazorpay(body) {
 //   TRIAL_PEPPER                             long random text: keys the email ledger so emails are never stored
 //   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, RAZORPAY_PLAN_ID   (website payments)
 //   GOOGLE_SERVICE_ACCOUNT_JSON, GOOGLE_PACKAGE_NAME, GOOGLE_PUBSUB_AUDIENCE, GOOGLE_PUBSUB_SERVICE_ACCOUNT   (Google Play)
-//   APPLE_ISSUER_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_APP_ID (required for Production), APPLE_ENVIRONMENTS (default Production,Sandbox), APPLE_ONLINE_CHECKS (default on: certificate revocation)   (App Store)
+//   APPLE_ISSUER_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_APP_ID (required for Production), APPLE_ENVIRONMENTS (default Production; confirms the database's store mode, never widens it), APPLE_ONLINE_CHECKS (default on: certificate revocation)   (App Store)
 //     Apple's signed data is verified against Apple Root CA G3, which is pinned in the code by its SHA-256 fingerprint; no certificate is configured by hand.
 //   BREVO_API_KEY, MAIL_FROM                 (optional: payment emails)
 // Injected by Supabase (never set by hand): SUPABASE_URL and the server key.
@@ -324,15 +331,17 @@ async function emailHash(email: string): Promise<string> {
 async function snapshot(c: Caller) {
   const d = db!;
   const hash = await emailHash(c.email);
-  const [cfg, beta, subs, trial, ledger] = await Promise.all([
+  const [cfg, beta, subs, trial, ledger, dep] = await Promise.all([
     d.from("ccu_config").select("*").eq("id", 1).maybeSingle(),
     d.from("beta_access").select("access_status,beta_selected").eq("user_id", c.id).maybeSingle(),
     d.from("user_subscriptions").select("*").eq("user_id", c.id),
     d.from("user_trials").select("*").eq("user_id", c.id).maybeSingle(),
     d.from("trial_email_ledger").select("seconds_used").eq("email_hash", hash).maybeSingle(),
+    d.from("ccu_deployment").select("store_mode").eq("id", true).maybeSingle(),
   ]);
   for (const r of [cfg, beta, subs, trial, ledger]) if (r.error) throw new Error("db_read_failed");
-  const input = { now: Date.now(), config: cfg.data, beta: beta.data, subscriptions: subs.data ?? [], trial: trial.data, ledgerSeconds: ledger.data?.seconds_used ?? 0 };
+  // The deployment's store mode decides which store environments grant. A missing row or an unreadable setting means production: the strict one.
+  const input = { now: Date.now(), config: cfg.data, beta: beta.data, subscriptions: subs.data ?? [], trial: trial.data, ledgerSeconds: ledger.data?.seconds_used ?? 0, storeMode: dep.error ? "production" : (dep.data?.store_mode ?? "production") };
   return { input, hash, entitlement: resolveEntitlement(input), config: readConfig(cfg.data), trialRow: trial.data, subs: subs.data ?? [] };
 }
 
@@ -360,6 +369,376 @@ function servePublic(handler: (c: { req: Request; raw: string }) => Promise<Resp
   });
 }
 
+// ===== _shared/policy.mjs =====
+// The wording and versions that auto-renewal consent is recorded against. Pure; shared by the server and the tests.
+// The screen shows CONSENT_TEXT; the server stores CONSENT_VERSION plus a SHA-256 fingerprint of this exact text with every consent,
+// so the wording a person agreed to can always be shown later even if the screen text changes.
+const TERMS_VERSION = "2026-12-06";
+const CONSENT_VERSION = "autorenew-2026-12-06";
+const CONSENT_TEXT = "I authorise automatic monthly charges of ₹580 until I turn auto-renewal off.";
+
+async function sha256Hex(text) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// ===== _shared/payflow.mjs =====
+// Payment orchestration for website (Razorpay) payments. Pure JavaScript with injected dependencies, so the Edge Functions and the tests run the SAME code.
+//
+//   deps.rpc(name, args)            call a SQL function (all state changes happen there, each as one transaction); throws on a database error
+//   deps.provider.get(path)         Razorpay REST read   -> { ok, status, data }
+//   deps.provider.post(path, body)  Razorpay REST write  -> { ok, status, data }
+//   deps.notify(userId, kind, o)    email the account holder (best effort)
+//   deps.alertAdmins(subject, text) email the administrators (best effort)
+//   deps.events.begin(key, type) -> { duplicate, inFlight }    deps.events.finish(key, outcome)     webhook delivery log (payment_events)
+//   deps.planRef                    the Razorpay plan id used for auto-renewal (secret RAZORPAY_PLAN_ID)
+//
+// Rules: a browser's word or a webhook body never grants access by itself. The payment is re-read from the provider, checked against what WE asked for,
+// and only then handed to ccu_settle_payment. Nothing in this file writes to a table directly.
+
+
+
+/** Tells the person and the administrators what a recorded reversal did. A PARTIAL refund never shortens access, and the email says so. */
+async function reversalFollowUp(deps, r, what) {
+  if (!r || !r.user_id) return;
+  if (r.changed) await deps.notify(r.user_id, r.full ? "reversal" : "partial_reversal", { amountPaise: r.reversed_paise });
+  if (r.changed && r.partial) await deps.alertAdmins("Partial refund on " + what.paymentId, `A partial refund (${r.reversed_paise} paise counted in total, ${what.ref}) was recorded on payment ${what.paymentId}. Access is NOT shortened automatically: a partial refund does not by itself end a month. Review in the admin Payments tab.`);
+  if (r.over_capture) await deps.alertAdmins("Refunds exceed the captured amount on " + what.paymentId, `The provider's refunds on payment ${what.paymentId} add up to more than was captured. Only the captured amount is counted. Review in the admin Payments tab (${what.ref}).`);
+  if (r.floor?.lowered) await deps.alertAdmins("Paid-through date lowered on " + what.paymentId, `A verified full reversal of a payment made before the migration lowered the account's preserved paid-through date from ${r.floor.from} to ${r.floor.to} (${what.ref}). It is recorded in the audit log.`);
+}
+
+const need = (r, what) => { if (!r || !r.ok) throw new Error("gateway_read_failed:" + what); return r.data; };
+
+/** ---------------------------------------------------------------- checkout */
+async function beginCheckout(deps, { userId, email, mode, body }, opts = {}) {
+  if (mode !== "one_time" && mode !== "auto_renew") return { status: 400, body: { error: "bad_mode" } };
+  const plan = await deps.rpc("ccu_active_plan");
+  if (!plan) return { status: 409, body: { error: "plan_not_available" } };
+  let consentSha = "-", consentVersion = "-", termsVersion = String(body.terms_version ?? "");
+  if (mode === "auto_renew") {
+    if (body.auto_renew_consent !== true) return { status: 400, body: { error: "auto_renew_consent_required" } };           // off by default; never implied
+    if (body.consent_version !== CONSENT_VERSION || body.terms_version !== TERMS_VERSION) return { status: 409, body: { error: "terms_outdated" } };
+    consentSha = await sha256Hex(CONSENT_TEXT); consentVersion = CONSENT_VERSION; termsVersion = TERMS_VERSION;
+  }
+  const r = await deps.rpc("ccu_begin_checkout", { p_user: userId, p_mode: mode, p_amount: plan.price_paise, p_plan_id: plan.plan_id, p_plan_version: plan.version, p_terms_version: termsVersion || TERMS_VERSION, p_consent_version: consentVersion, p_consent_sha: consentSha });
+  for (const ref of r.stale_mandates ?? []) await cancelAtProvider(deps, ref, false);                          // best effort: a subscription nobody paid for
+  if (r.error === "mandate_reconcile_required" && !opts.reconciled) {                                           // a migrated account: read the provider's status for its old reference(s), then decide again
+    await reconcileMandates(deps, { userId, actor: "system:checkout" });
+    return beginCheckout(deps, { userId, email, mode, body }, { reconciled: true });
+  }
+  if (r.error) return { status: 409, body: { error: r.error } };
+  const common = { name: "Critical Care Universe", currency: "INR", prefill_email: email };
+  if (r.reuse) {
+    return { status: 200, body: mode === "one_time"
+      ? { mode, order_id: r.order_id, amount: r.amount, ...common, description: "CCU monthly access (one month, no auto-renewal)" }
+      : { mode, subscription_id: r.subscription_id, amount: r.amount, ...common, description: "CCU monthly access, renews every month until you turn auto-renewal off" } };
+  }
+  let made;
+  if (mode === "one_time") made = await deps.provider.post("/orders", { amount: plan.price_paise, currency: "INR", receipt: ("ccu_" + crypto.randomUUID().replace(/-/g, "")).slice(0, 40), notes: { user_id: userId, plan_id: plan.plan_id, mode } });
+  else {
+    if (!deps.planRef) { await deps.rpc("ccu_fail_checkout", { p_checkout_id: r.checkout_id, p_mode: mode }); return { status: 503, body: { error: "auto_renew_not_configured" } }; }
+    made = await deps.provider.post("/subscriptions", { plan_id: deps.planRef, total_count: 120, quantity: 1, customer_notify: 1, notes: { user_id: userId, plan_id: plan.plan_id, mode } });
+  }
+  if (!made.ok || !made.data?.id) { await deps.rpc("ccu_fail_checkout", { p_checkout_id: r.checkout_id, p_mode: mode }); return { status: 502, body: { error: "gateway_error" } }; }
+  await deps.rpc("ccu_attach_checkout", { p_checkout_id: r.checkout_id, p_mode: mode, p_provider_ref: made.data.id });
+  return { status: 200, body: mode === "one_time"
+    ? { mode, order_id: made.data.id, amount: plan.price_paise, ...common, description: "CCU monthly access (one month, no auto-renewal)" }
+    : { mode, subscription_id: made.data.id, amount: plan.price_paise, ...common, description: "CCU monthly access, renews every month until you turn auto-renewal off" } };
+}
+
+/** ---------------------------------------------------------------- a captured payment */
+/**
+ * o: { paymentId, ref (order id, or subscription id), kind: "order" | "subscription" | "renewal", userId (if the caller is known), periodHint {start,end} in Unix seconds, actor, reason }
+ * Returns { ok, status, ... }. Throws only for things a retry can fix (provider unreachable, database error).
+ */
+async function settleRazorpayPayment(deps, o) {
+  const pay = need(await deps.provider.get("/payments/" + encodeURIComponent(o.paymentId)), "payment");
+  const exp = await deps.rpc("ccu_expected_amount", { p_ref: o.ref });
+  if (exp.amount_paise == null || !exp.user_id) { await deps.audit?.(o.actor, "payment_rejected", o.paymentId, { code: "unknown_order" }); return { ok: false, status: "unknown_order" }; }
+  if (o.userId && o.userId !== exp.user_id) return { ok: false, status: "unknown_order" };                       // someone else's order, or one we never made
+  const chk = checkPayment({ payment: pay, expected: { amountPaise: exp.amount_paise, currency: "INR", orderId: o.kind === "order" ? o.ref : undefined } });
+  if (!chk.ok) { await deps.audit?.(o.actor, "payment_rejected", o.paymentId, { code: chk.code }); return { ok: false, status: chk.code }; }
+  let hint = null;
+  if (o.kind !== "order") {
+    let h = o.periodHint;
+    if (!h) { const s = await deps.provider.get("/subscriptions/" + encodeURIComponent(o.ref)); if (s.ok) h = { start: s.data.current_start, end: s.data.current_end }; }       // first charge, read at checkout time
+    hint = h ? validProviderPeriod(h.start, h.end) : null;
+    if (h && !hint) await deps.audit?.(o.actor, "provider_period_rejected", o.paymentId, { start: h.start, end: h.end });
+  }
+  const res = await deps.rpc("ccu_settle_payment", {
+    p_user: exp.user_id, p_gateway: "razorpay", p_payment_id: o.paymentId, p_order_ref: o.ref, p_amount: pay.amount, p_method: maskMethod(pay), p_kind: o.kind,
+    p_provider_start: hint?.start ?? null, p_provider_end: hint?.end ?? null, p_actor: o.actor, p_reason: o.reason ?? null });
+  for (const x of res.extra_mandates ?? []) await cancelAtProvider(deps, x.ref, true);                           // a second live mandate: end it so the person is never billed twice
+  if (res.status === "applied" || res.status === "recovered") await deps.notify(exp.user_id, "success", { amountPaise: pay.amount, expiry: res.sync?.expiry });
+  if (res.reversal?.changed) await reversalFollowUp(deps, res.reversal, { paymentId: o.paymentId, ref: "applied at settlement" });         // a refund that arrived before its payment
+  return { ok: true, status: res.status, userId: exp.user_id, expiry: res.sync?.expiry ?? null };
+}
+
+/** ---------------------------------------------------------------- mandates */
+/** Asks Razorpay to stop a subscription. atCycleEnd true: keep it until the cycle ends (it was already charged). Records the outcome. */
+async function cancelAtProvider(deps, ref, atCycleEnd) {
+  let r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: atCycleEnd ? 1 : 0 });
+  if (!r.ok && atCycleEnd && r.status === 400) r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 0 });      // no billing cycle yet: nothing was charged
+  let ok = r.ok, providerStatus = r.data?.status ?? null, err = ok ? null : (r.data?.error?.description || "provider_error");
+  if (!ok) {                                                                                                     // already cancelled? ask the provider rather than assume
+    const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
+    if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; providerStatus = g.data.status; err = null; }
+  }
+  await deps.rpc("ccu_mandate_cleanup_result", { p_ref: ref, p_ok: ok, p_error: err });
+  return { ok, providerStatus };
+}
+
+/**
+ * Stops ONE subscription at the provider. Returns { ok, st, err, notFound, http, data }. "The provider has no such subscription" (404) is NOT treated as "cancelled": it can also mean the wrong API key
+ * or the wrong test/live mode, with a live subscription still billing. It is reported as notFound and left for an administrator.
+ */
+async function cancelOne(deps, ref) {
+  let r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 1 });
+  if (!r.ok && r.status === 400) r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 0 });       // no billing cycle yet (nothing charged)
+  let ok = r.ok, st = r.data?.status ?? null, err = ok ? null : (r.data?.error?.description || "provider_error"), notFound = false, http = r.status, data = r.data;
+  if (!ok) {
+    const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
+    if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; st = g.data.status; err = null; data = g.data; http = g.status; }          // the provider itself says it is already stopped
+    else if (!g.ok && g.status === 404) { notFound = true; err = "not_found_at_provider"; http = 404; }
+  }
+  return { ok, st, err, notFound, http, data };
+}
+
+/**
+ * The person turned auto-renewal off. EVERY open mandate of the account is dealt with (a migrated legacy account can carry more than one unverified reference).
+ * Each is marked cancelled ONLY after the provider confirms; a failure leaves that one open and the whole call can simply be retried.
+ */
+async function cancelAutoRenew(deps, { userId, actor }) {
+  const list = (await deps.rpc("ccu_mandates_for_cancel", { p_user: userId })) ?? [];
+  if (!list.length) return { status: 409, body: { error: "no_auto_renew" } };
+  let failed = 0, last = null, notFound = 0;
+  for (const m of list) {
+    const c = await cancelOne(deps, m.ref);
+    if (c.notFound) { notFound++; failed++; await deps.rpc("ccu_mandate_reconciled", { p_ref: m.ref, p_provider_status: null, p_found: false, p_actor: actor }); continue; }       // recorded as "provider says not found": an administrator decides
+    const res = await deps.rpc("ccu_mandate_cancel_result", { p_user: userId, p_ref: m.ref, p_ok: c.ok, p_provider_status: c.st, p_error: c.err, p_actor: actor });
+    if (!c.ok) failed++; else last = res;
+  }
+  if (notFound) await deps.alertAdmins?.("A mandate could not be found at the payment provider", `${notFound} auto-renewal reference(s) of one account were not found at the provider when the person turned auto-renewal off. They are NOT marked cancelled. Please verify them in the admin page (auto-renewals to reconcile).`);
+  if (failed) return notFound === failed ? { status: 409, body: { error: "cancel_needs_review", remaining: failed } } : { status: 502, body: { error: "gateway_error", remaining: failed } };
+  await deps.notify(userId, "cancelled", { expiry: last?.sync?.expiry });
+  return { status: 200, body: { ok: true, accessUntil: last?.sync?.expiry ?? null, mandate: last?.status ?? "cancelled" } };
+}
+
+/**
+ * Legacy mandates (reconstructed by the migration from old rows) have an UNVERIFIED status. This reads the provider's own current status (read only, nothing at the provider changes)
+ * and records it. userId limits it to one account (used before a new auto-renew checkout).
+ */
+async function reconcileMandates(deps, { userId, limit = 25, actor = "system:reconcile" } = {}) {
+  const list = (await deps.rpc("ccu_mandates_to_reconcile", { p_limit: limit, p_user: userId ?? null })) ?? [];
+  const out = [];
+  for (const m of list) {
+    const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(m.ref));
+    if (!g.ok && g.status !== 404) { out.push({ ref: m.ref, result: "provider_unreachable" }); continue; }          // try again later; nothing is guessed
+    const r = await deps.rpc("ccu_mandate_reconciled", { p_ref: m.ref, p_provider_status: g.ok ? String(g.data?.status ?? "") : null, p_found: g.ok, p_actor: actor });
+    out.push({ ref: m.ref, result: r.conflict ? "conflict" : r.unrecognised ? "unrecognised" : r.not_found ? "not_found_at_provider" : r.status });
+  }
+  return out;
+}
+
+async function cleanupMandates(deps) {
+  const list = await deps.rpc("ccu_mandates_to_cleanup");
+  const out = [];
+  for (const m of list) out.push({ ref: m.ref, ...(await cancelAtProvider(deps, m.ref, m.status === "superseded")) });
+  return out;
+}
+
+/** ---------------------------------------------------------------- reversals and disputes */
+async function handleRefundEvent(deps, ev) {
+  const rf = need(await deps.provider.get("/refunds/" + encodeURIComponent(ev.refundId)), "refund");                      // the provider's own current state, not the webhook's
+  if (rf.payment_id !== ev.paymentId) return "refund_payment_mismatch";
+  const r = await deps.rpc("ccu_record_reversal", { p_gateway: "razorpay", p_reversal_id: rf.id, p_kind: "refund", p_payment_id: rf.payment_id, p_amount: rf.amount, p_status: rf.status, p_event_at: null, p_actor: "gateway:razorpay" });
+  await reversalFollowUp(deps, r, { paymentId: rf.payment_id, ref: "refund " + rf.id });
+  if (r.pending_payment) return "reversal_waiting_for_payment";
+  return r.changed ? (r.full ? "refunded" : r.partial ? "partially_refunded" : "refund_pending") : r.new ? "refund_" + String(rf.status) : "refund_unchanged";
+}
+
+async function handleDisputeEvent(deps, ev, eventId) {
+  const d = need(await deps.provider.get("/disputes/" + encodeURIComponent(ev.disputeId)), "dispute");
+  if (d.payment_id !== ev.paymentId) return "dispute_payment_mismatch";
+  const ts = (n) => (Number.isInteger(n) ? new Date(n * 1000).toISOString() : null);
+  const r = await deps.rpc("ccu_record_dispute", {
+    p_gateway: "razorpay", p_event_key: "razorpay:" + eventId + ":" + ev.eventName, p_event_type: ev.eventName, p_dispute_id: d.id, p_payment_id: d.payment_id, p_amount: d.amount ?? null, p_currency: d.currency ?? null,
+    p_amount_deducted: d.amount_deducted ?? 0, p_status: String(d.status), p_phase: d.phase ?? null, p_reason_code: d.reason_code ?? null, p_respond_by: ts(d.respond_by), p_provider_created: ts(d.created_at), p_event_at: ev.eventAt, p_actor: "gateway:razorpay" });
+  if (r.duplicate) return "duplicate_dispute_event";
+  if (r.alert) await deps.alertAdmins("Dispute " + ev.eventName.replace("payment.dispute.", "") + ": " + d.id, `Razorpay reports dispute ${d.id} on payment ${d.payment_id} (status ${d.status}, phase ${d.phase ?? "n/a"}, amount ${d.amount ?? "n/a"} paise${r.linked ? "" : ", payment NOT found in our records"}${r.conflict ? ", CONFLICTING final outcomes" : ""}). Respond-by: ${ts(d.respond_by) ?? "n/a"}. Open the admin Payments tab to inspect.`);
+  const rev = r.reversal;
+  if (rev?.changed) await reversalFollowUp(deps, rev, { paymentId: d.payment_id, ref: "dispute " + d.id });
+  return "dispute_" + d.status + (rev?.changed ? "_reversed" : "");
+}
+
+async function handleMandateEvent(deps, ev) {
+  const r = await deps.rpc("ccu_mandate_event", { p_ref: ev.ref, p_event: ev.event, p_provider_status: ev.providerStatus ?? null, p_event_at: ev.eventAt, p_actor: "gateway:razorpay" });
+  for (const x of r.extra_mandates ?? []) await cancelAtProvider(deps, x.ref, true);
+  if (r.status === "cancelled" && r.user_id) await deps.notify(r.user_id, "cancelled", { expiry: r.sync?.expiry });
+  return r.unknown ? "mandate_unknown" : r.ignored ? "mandate_ignored" : r.stale ? "mandate_stale" : "mandate_" + r.status;
+}
+
+/** One active claim per delivery: the database decides (ccu_event_claim). 'claimed' = this caller processes it; 'duplicate' = already finished; 'in_flight' = another delivery of the same event is being processed right now. */
+async function claimEvent(rpc, key, gateway, type) {
+  const r = await rpc("ccu_event_claim", { p_key: key, p_gateway: gateway, p_type: type });
+  if (r !== "claimed" && r !== "duplicate" && r !== "in_flight") throw new Error("event_claim_failed");
+  return { duplicate: r === "duplicate", inFlight: r === "in_flight" };
+}
+
+/** A concurrent delivery of the same event is still being processed: this one does NOT run the business logic. The caller answers 5xx, the sender delivers it again, and by then it is finished (duplicate) or failed (taken over). */
+class EventInFlight extends Error { constructor() { super("event_in_flight"); this.name = "EventInFlight"; this.retryable = true; } }
+
+/** ---------------------------------------------------------------- the webhook, after its signature has been verified */
+async function processWebhook(deps, { body, eventId }) {
+  const key = "razorpay:" + eventId;
+  const { duplicate, inFlight } = await deps.events.begin(key, String(body.event ?? "").slice(0, 80));   // duplicate = this delivery already finished; a delivery that FAILED part-way is retried
+  if (inFlight) throw new EventInFlight();
+  if (duplicate) return { duplicate: true, outcomes: [] };
+  const outcomes = [];
+  try {
+    for (const ev of normaliseRazorpay(body)) {
+      if (ev.type === "payment_captured") {
+        const ref = ev.subscriptionRef || ev.orderId;
+        const owner = await deps.rpc("ccu_resolve_owner", { p_ref: ref, p_payment_id: ev.paymentId });
+        if (!owner.user_id) { outcomes.push("payment_captured:unknown_owner"); continue; }
+        const r = await settleRazorpayPayment(deps, { paymentId: ev.paymentId, ref, kind: ev.subscriptionRef ? "renewal" : "order", periodHint: ev.periodHint ?? null, actor: "gateway:razorpay" });
+        outcomes.push(r.ok ? r.status : "payment_rejected:" + r.status);
+      } else if (ev.type === "payment_failed") {
+        const r = await deps.rpc("ccu_payment_failed", { p_order_ref: ev.orderId ?? "-", p_reason: ev.reason ?? "" });
+        if (r.updated && r.user_id) await deps.notify(r.user_id, "failed");
+        outcomes.push(r.updated ? "failed_recorded" : "failed_ignored");
+      } else if (ev.type === "refund_update") outcomes.push(await handleRefundEvent(deps, ev));
+      else if (ev.type === "dispute") outcomes.push(await handleDisputeEvent(deps, ev, eventId));
+      else if (ev.type === "mandate") outcomes.push(await handleMandateEvent(deps, ev));
+      else if (ev.type === "renewal_failed") {
+        const owner = await deps.rpc("ccu_resolve_owner", { p_ref: ev.purchaseReference, p_payment_id: null });
+        if (owner.user_id) await deps.notify(owner.user_id, "renewal_failed", {});                          // NO access is granted for a failed charge; the paid-through date is unchanged
+        outcomes.push("renewal_failed");
+      }
+    }
+  } catch (e) {
+    await deps.events.fail?.(key, String(e?.message ?? e).slice(0, 200));
+    throw e;                                                                                                // the caller answers 500 so Razorpay delivers it again
+  }
+  await deps.events.finish(key, outcomes.join(",").slice(0, 200) || "ignored");
+  return { duplicate: false, outcomes };
+}
+
+/** ---------------------------------------------------------------- administration (every one records WHO, WHY, WHICH payment and WHICH account) */
+const reasonOk = (r) => typeof r === "string" && r.trim().length >= 10 && r.length <= 500;
+
+async function adminReconcilePayment(deps, { paymentId, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  const pay = need(await deps.provider.get("/payments/" + encodeURIComponent(paymentId)), "payment");
+  const ref = pay.order_id || null;
+  const owner = await deps.rpc("ccu_resolve_owner", { p_ref: ref, p_payment_id: paymentId });
+  if (!owner.user_id) return { status: 409, body: { error: "unknown_owner" } };                                    // a payment we have no record of can never be granted by hand
+  const exp = ref ? await deps.rpc("ccu_expected_amount", { p_ref: ref }) : { via: null };
+  const r = await settleRazorpayPayment(deps, { paymentId, ref, kind: exp.via === "mandate" ? "renewal" : "order", actor: admin, reason });
+  if (!r.ok) return { status: 409, body: { error: r.status } };
+  return { status: 200, body: { ok: true, result: r.status, expiry: r.expiry } };
+}
+
+/**
+ * An administrator asks us to reflect refunds the provider has ALREADY made (a missed or late webhook). Nothing is invented: the provider's own refund list for the payment is read and
+ * every refund is recorded under its REAL refund id, exactly as the webhook would have recorded it, so a webhook arriving later is the same refund and is counted once.
+ * (Changing an account's date by hand is a different, separately audited action: floor_void. It never creates a refund record.)
+ */
+async function adminRevokePayment(deps, { paymentId, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  const insp = await deps.rpc("ccu_admin_inspect_payment", { p_payment_id: paymentId, p_admin: admin });
+  if (!insp.found) return { status: 404, body: { error: "unknown_payment" } };
+  const pay = need(await deps.provider.get("/payments/" + encodeURIComponent(paymentId)), "payment");
+  const list = need(await deps.provider.get("/payments/" + encodeURIComponent(paymentId) + "/refunds"), "refunds");
+  const items = (Array.isArray(list?.items) ? list.items : []).filter((x) => x && /^rfnd_[A-Za-z0-9]{6,60}$/.test(String(x.id)) && x.payment_id === paymentId);
+  if (!items.length) return { status: 409, body: { error: "no_provider_evidence" } };
+  let last = null, changed = false;
+  for (const rf of items) {
+    const r = await deps.rpc("ccu_record_reversal", { p_gateway: "razorpay", p_reversal_id: rf.id, p_kind: "refund", p_payment_id: paymentId, p_amount: rf.amount, p_status: rf.status, p_event_at: null, p_actor: admin, p_reason: reason });
+    changed = changed || !!r.changed || !!r.new;
+    last = r;
+    await reversalFollowUp(deps, r, { paymentId, ref: "refund " + rf.id });
+  }
+  const processed = items.filter((x) => x.status === "processed").reduce((a, x) => a + (x.amount || 0), 0);
+  const mismatch = Number.isInteger(pay.amount_refunded) && pay.amount_refunded !== processed;                    // the payment says more (or less) was returned than its refund list: surfaced, never guessed
+  await deps.audit?.(admin, "admin_refunds_synced", paymentId, { reason, refunds: items.map((x) => x.id), mismatch });
+  if (mismatch) await deps.alertAdmins("Refund total mismatch on " + paymentId, `The provider reports ${pay.amount_refunded} paise refunded but its refund list adds up to ${processed} paise. Only the listed refunds were recorded.`);
+  return { status: 200, body: { ok: true, result: !changed ? "already_reflected" : last?.full ? "revoked" : last?.partial ? "partially_reversed" : "recorded", reversed_paise: last?.reversed_paise ?? 0, provider_total_mismatch: mismatch } };
+}
+
+async function adminRecalc(deps, { userId, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  return { status: 200, body: await deps.rpc("ccu_admin_recalc", { p_user: userId, p_admin: admin, p_reason: reason }) };
+}
+
+/** Re-read one dispute from the provider and apply it (for a dispute whose webhook was missed or arrived before its payment was recorded). */
+async function adminRefreshDispute(deps, { disputeId, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  const d = need(await deps.provider.get("/disputes/" + encodeURIComponent(disputeId)), "dispute");
+  const out = await handleDisputeEvent(deps, { eventName: "payment.dispute." + d.status, disputeId: d.id, paymentId: d.payment_id, eventAt: null }, "admin-" + disputeId + "-" + d.status);
+  await deps.audit?.(admin, "admin_dispute_refreshed", disputeId, { reason, payment_id: d.payment_id });
+  return { status: 200, body: { ok: true, result: out } };
+}
+
+/** An administrator's written decision to stop preserving an account's pre-migration paid-through date. The account is then recalculated from its payment ledger. Never touches a refund record. */
+async function adminVoidFloor(deps, { userId, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  const r = await deps.rpc("ccu_admin_void_floor", { p_user: userId, p_admin: admin, p_reason: reason });
+  return { status: 200, body: r };
+}
+
+/** Reads the provider's status for every migrated mandate that still needs it (read only at the provider). */
+async function adminReconcileMandates(deps, { userId, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  const out = await reconcileMandates(deps, { userId, limit: 50, actor: admin });
+  await deps.audit?.(admin, "admin_mandates_reconciled", userId ?? "all", { reason, count: out.length });
+  return { status: 200, body: { ok: true, results: out } };
+}
+
+/** ---------------------------------------------------------------- administrator workflow for unverified (migrated) mandates */
+const MANDATE_FIELDS = ["id", "status", "plan_id", "paid_count", "remaining_count", "total_count", "current_start", "current_end", "charge_at", "start_at", "end_at", "ended_at", "expire_by", "has_scheduled_changes"];
+const providerSummary = (d) => { const o = {}; if (d && typeof d === "object") { for (const k of MANDATE_FIELDS) if (d[k] !== undefined && d[k] !== null) o[k] = d[k]; if (d.error && d.error.description) o.error = String(d.error.description).slice(0, 200); } return o; };   // customer details are never copied
+const REF = /^sub_[A-Za-z0-9]{6,40}$/;
+
+/** The list: every mandate not yet confirmed by the provider, with the account, the reference, our status, what the provider last said, and the last administrator action. */
+async function adminMandateReport(deps) {
+  const rows = (await deps.rpc("ccu_mandate_report", {})) ?? [];
+  return { status: 200, body: { mandates: rows } };
+}
+
+/**
+ * One administrator action on one mandate. A reason (10+ characters) is required; the administrator, the time and the provider's response are stored with the mandate and in the audit log.
+ *   verify: reads the provider (nothing changes there). Active/cancelled/etc. are recorded as the provider says; "not found" is recorded as not found; unreachable changes nothing.
+ *   cancel: asks the provider to cancel at the end of the current cycle; the mandate is closed only when the provider confirms.
+ *   resolve_not_found: only after a verify returned "not found": closes the mandate on the administrator's written word.
+ */
+async function adminMandateAction(deps, { ref, action, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  if (!REF.test(String(ref ?? "")) || !["verify", "cancel", "resolve_not_found"].includes(action)) return { status: 400, body: { error: "bad_request" } };
+  const rec = (outcome, providerStatus, http, response) => deps.rpc("ccu_mandate_admin_record", { p_ref: ref, p_admin: admin, p_reason: reason.trim(), p_action: action, p_outcome: outcome, p_provider_status: providerStatus ?? null, p_http: http ?? null, p_response: response ?? {} });
+  if (action === "verify") {
+    const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
+    const outcome = g.ok ? "verified" : g.status === 404 ? "not_found" : "unavailable";
+    const r = await rec(outcome, g.ok ? String(g.data?.status ?? "") : null, g.status, providerSummary(g.data));
+    if (r.unknown) return { status: 404, body: { error: "unknown_mandate" } };
+    return { status: outcome === "unavailable" ? 502 : 200, body: { ok: outcome !== "unavailable", outcome, provider_status: g.ok ? g.data?.status ?? null : null, result: r } };
+  }
+  if (action === "cancel") {
+    const c = await cancelOne(deps, ref);
+    const r = await rec(c.ok ? "cancelled" : c.notFound ? "not_found" : "provider_error", c.st, c.http, providerSummary(c.data));
+    if (r.unknown) return { status: 404, body: { error: "unknown_mandate" } };
+    if (r.error) return { status: 409, body: { error: r.error } };
+    if (c.notFound) { await deps.rpc("ccu_mandate_reconciled", { p_ref: ref, p_provider_status: null, p_found: false, p_actor: admin }); return { status: 409, body: { error: "not_found_at_provider" } }; }
+    return c.ok ? { status: 200, body: { ok: true, outcome: "cancelled", result: r } } : { status: 502, body: { error: "gateway_error" } };
+  }
+  const r = await rec("closed", null, null, {});
+  if (r.unknown) return { status: 404, body: { error: "unknown_mandate" } };
+  if (r.error) return { status: 409, body: { error: r.error } };
+  return { status: 200, body: { ok: true, outcome: "closed", result: r } };
+}
+
+async function adminAuditRecent(deps) { return { status: 200, body: { audit: (await deps.rpc("ccu_audit_recent", { p_limit: 50 })) ?? [] } }; }
+
 // ===== _shared/stores.mjs =====
 // Google Play and Apple App Store: map what the store's SERVER API says into our subscription events.
 // The HTTP calls (Google Play Developer API, Apple App Store Server API) live in the Edge Functions and need credentials;
@@ -379,7 +758,7 @@ function mapGoogle(resp, { expectedAccountId, productId = STORE_PRODUCT } = {}) 
   // NO price here. subscriptionsv2's recurringPrice is "the current recurring price of the auto renewing plan": it excludes discounts and taxes and is not the amount charged for any order.
   // The amount actually paid comes from orders.get (mapGoogleOrder below); until that is verified the order's price is "not verified" (null), never an estimate.
   const out = { priceMicros: null, currency: null, startMs: resp.startTime ? Date.parse(resp.startTime) : null, productId: line.productId, basePlanId: (line.offerDetails && line.offerDetails.basePlanId) || null, expiryMs, autoRenew: auto,
-    orderId: line.latestSuccessfulOrderId || null, testPurchase: !!resp.testPurchase, linkedPurchaseToken: resp.linkedPurchaseToken || null,
+    orderId: line.latestSuccessfulOrderId || null, testPurchase: resp.testPurchase !== undefined && resp.testPurchase !== null, environment: googleEnvironment(resp), linkedPurchaseToken: resp.linkedPurchaseToken || null,
     accountMatches: !expectedAccountId || acct === expectedAccountId, acknowledged: resp.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
   switch (resp.subscriptionState) {
     case "SUBSCRIPTION_STATE_ACTIVE": return { ...out, type: "payment_captured" };
@@ -391,6 +770,21 @@ function mapGoogle(resp, { expectedAccountId, productId = STORE_PRODUCT } = {}) 
     default: return { ...out, type: "ignore", reason: "unknown_state" };
   }
 }
+/**
+ * The environment of a Google subscription purchase, from the response itself and nothing else.
+ * Documented field (purchases.subscriptionsv2 SubscriptionPurchaseV2.testPurchase, type TestPurchase with no fields): "present only if this subscription purchase is a test purchase" (a license tester).
+ * Present -> "Test". Absent on a well-formed response (it has the documented subscriptionState and lineItems) -> "Production". Anything else cannot be established -> "Unverified".
+ * No order-id pattern, price or account is ever used to guess.
+ */
+function googleEnvironment(resp) {
+  if (!resp || typeof resp !== "object" || Array.isArray(resp)) return "Unverified";
+  if (resp.testPurchase !== undefined && resp.testPurchase !== null) return "Test";
+  return typeof resp.subscriptionState === "string" && Array.isArray(resp.lineItems) && resp.lineItems.length > 0 ? "Production" : "Unverified";
+}
+/** Apple: the signed transaction's own environment. Only Production and Sandbox exist for signed data; anything else is Unverified (and the verifier refuses Xcode / LocalTesting before this point). */
+const appleEnvironment = (e) => (e === "Production" || e === "Sandbox" ? e : "Unverified");
+const STORE_ENVIRONMENTS = Object.freeze(["Production", "Sandbox", "Test", "Unverified"]);
+
 const GOOGLE_REVOKE_TYPES = new Set([12]);          // SUBSCRIPTION_REVOKED: the purchase token is revoked (no order id in that notice)
 
 /** Google Money {currencyCode, units (string), nanos} -> micro-units. Anything missing is "not reported" (null), anything malformed is reported as { micros: NaN } so it is rejected, never guessed. */
@@ -443,7 +837,7 @@ function validStorePrice(m) {
 function mapApple(tx, renewal, { expectedAccountToken, productId = STORE_PRODUCT, now = Date.now() } = {}) {
   if (!tx || !same(tx.productId, productId)) return { type: "ignore", reason: "wrong_product" };
   const priceMicros = tx.price === undefined || tx.price === null ? null : (Number.isFinite(Number(tx.price)) ? Number(tx.price) * 1000 : NaN);          // Apple reports price in milli-units
-  const out = { productId: tx.productId, priceMicros, currency: tx.currency ?? null, purchasedAtMs: tx.purchaseDate || null, revokedAtMs: tx.revocationDate || null, expiryMs: tx.expiresDate || null, autoRenew: renewal ? renewal.autoRenewStatus === 1 : undefined, orderId: tx.transactionId, originalId: tx.originalTransactionId, environment: tx.environment, accountMatches: !expectedAccountToken || String(tx.appAccountToken || "").toLowerCase() === String(expectedAccountToken).toLowerCase() };
+  const out = { productId: tx.productId, priceMicros, currency: tx.currency ?? null, purchasedAtMs: tx.purchaseDate || null, revokedAtMs: tx.revocationDate || null, expiryMs: tx.expiresDate || null, autoRenew: renewal ? renewal.autoRenewStatus === 1 : undefined, orderId: tx.transactionId, originalId: tx.originalTransactionId, environment: appleEnvironment(tx.environment), accountMatches: !expectedAccountToken || String(tx.appAccountToken || "").toLowerCase() === String(expectedAccountToken).toLowerCase() };
   if (tx.revocationDate) return { ...out, type: tx.revocationReason === 0 ? "refunded" : "revoked" };       // 0 = other reason (refund); 1 = app issue
   if (out.expiryMs && out.expiryMs > now) return { ...out, type: "payment_captured" };
   if (renewal && renewal.gracePeriodExpiresDate && renewal.gracePeriodExpiresDate > now) return { ...out, type: "renewal_failed" };
@@ -464,13 +858,14 @@ const APPLE_NOTIFICATION_TYPES = new Set(["SUBSCRIBED", "DID_RENEW", "DID_CHANGE
 //   deps.cfg()                         -> { planId, graceDays }
 //   deps.now()                         -> ms
 //   deps.notify(userId, kind, o)  deps.alertAdmins(subject, text)  deps.audit?(actor, action, target, detail)
-//   deps.events.begin(key, type) -> { duplicate }   deps.events.finish(key, outcome)   deps.events.fail?(key, why)
+//   deps.events.begin(key, type) -> { duplicate, inFlight }   deps.events.finish(key, outcome)   deps.events.fail?(key, why)
 //
 // Rules (the same principles as the website ledger, applied to each store's own semantics):
 //   * a notification is only a prompt: the state is re-read from the store's API, and the store's expiry date is used as it is (no 30-day or calendar-month rule);
 //   * every store ORDER (Google order id / Apple transaction id) is recorded once with the store's own price and currency. The website price is never used;
 //   * a refund / void / revocation reverses ONLY the order it names; a newer valid order keeps the account's access;
 //   * an event older than the state already recorded changes nothing; a duplicate changes nothing and sends nothing.
+
 
 
 
@@ -488,6 +883,17 @@ function moneyText(micros, currency) {
  * Applies the store's CURRENT state of a purchase to the account. m: the mapped state (mapGoogle / mapApple). eventAtMs: when the store says this happened (a notification's time), else the read time.
  * restoreOrder: true when this is the reversal of an earlier refund (Apple REFUND_REVERSED): the refunded order is made valid again, but only by an event newer than the refund.
  */
+const ENV_ERRORS = new Set(["store_environment_not_allowed", "environment_mismatch", "store_environment_unverified"]);
+/** HTTP status for a refused commit: a purchase of the wrong environment is forbidden; the rest are conflicts to look at. */
+const storeErrorStatus = (error) => (error === "store_environment_not_allowed" ? 403 : 409);
+/** A non-sensitive diagnostic (platform, environment, reason: never a token, an order or an account) and, for the cases that need a person, an alert. */
+async function envRefused(deps, { platform, ref, error, environment, actor }) {
+  deps.diag?.("store_environment_refused", { platform, environment, reason: error });
+  if (error !== "store_environment_not_allowed")
+    await deps.alertAdmins?.("A store purchase could not be classified or contradicts its record", `A ${platform} purchase (${ref ? "reference ending " + String(ref).slice(-6) : "unknown"}) was refused: ${error}. No access was granted and no revenue was recorded. See the store report.`);
+  await deps.audit?.(actor, "store_environment_refused", null, { platform, environment, reason: error });
+}
+
 async function applyStoreState(deps, { userId, platform, ref, m, eventAtMs, actor, restoreOrder = false, periodOnly = false }) {
   if (!m || m.type === "ignore") return { ok: false, error: m?.reason ?? "ignored" };
   const price = validStorePrice(m);
@@ -505,10 +911,13 @@ async function applyStoreState(deps, { userId, platform, ref, m, eventAtMs, acto
     const records = m.type === "payment_captured" && m.orderId && m.expiryMs;
     const period = records ? { order_id: String(m.orderId), purchased_at: m.purchasedAtMs ? iso(m.purchasedAtMs) : (m.startMs && !/\.\.\d+$/.test(String(m.orderId)) ? iso(m.startMs) : iso(at)),
       period_end: iso(m.expiryMs), price_micros: m.priceMicros ?? null, currency: m.currency ?? null, event_at: iso(at), restore: restoreOrder,
-      price_source: m.priceSource ?? (m.priceMicros !== null && m.priceMicros !== undefined ? "apple_transaction" : null), reconcile_reason: m.reconcileReason ?? null, product_id: m.productId ?? null, base_plan_id: m.basePlanId ?? null } : null;
-    const res = await deps.rpc("ccu_store_commit", { p_user: userId, p_platform: platform, p_ref: ref, p_expected_version: before?.version ?? null, p_row: periodOnly ? null : rowOf(next), p_period: period, p_actor: actor });
+      price_source: m.priceSource ?? (m.priceMicros !== null && m.priceMicros !== undefined ? "apple_transaction" : null), reconcile_reason: m.reconcileReason ?? null, product_id: m.productId ?? null, base_plan_id: m.basePlanId ?? null, environment: m.environment ?? null } : null;
+    const res = await deps.rpc("ccu_store_commit", { p_user: userId, p_platform: platform, p_ref: ref, p_expected_version: before?.version ?? null, p_row: periodOnly ? null : rowOf(next), p_period: period, p_actor: actor, p_environment: m.environment ?? null });
     if (res.conflict) continue;                                                                                   // another event changed the row first: read it again and redo the calculation
-    if (res.error) return { ok: false, error: res.error };
+    if (res.error) {
+      if (ENV_ERRORS.has(res.error)) await envRefused(deps, { platform, ref, error: res.error, environment: res.environment ?? m.environment ?? null, actor });
+      return { ok: false, error: res.error };
+    }
     if (res.new_order && !res.order_reversed) await deps.notify(userId, "success", { amountText: moneyText(m.priceMicros, m.currency), expiry: m.expiryMs ? iso(m.expiryMs) : null });
     if (res.changed && res.sub?.subscription_status === "expired" && before?.subscription_status !== "expired") await deps.notify(userId, "expiry");
     await deps.audit?.(actor, "store_event:" + m.type, ref, { platform, stale: !!res.stale });
@@ -620,7 +1029,7 @@ async function verifyGooglePurchase(deps, { userId, token }) {
   }
   const m = o.m;
   const r = await applyStoreState(deps, { userId, platform: "google_play", ref: token, m, eventAtMs: null, actor: "verify-google-purchase" });
-  if (!r.ok) return { status: 409, body: { error: r.error } };
+  if (!r.ok) return { status: storeErrorStatus(r.error), body: { error: r.error } };
   await processPendingNotices(deps, { userId, token, kinds: ["revoke"] });                                       // a token-level revocation can only be applied once the token's orders exist
   if ((m.type === "payment_captured" || m.type === "renewal_failed") && !m.acknowledged && !r.order_reversed) await deps.google.acknowledge(m.productId, token);   // Google refunds an unacknowledged purchase after about 3 days
   return { status: 200, body: { ok: true, state: m.type, newOrder: !!r.new_order, stale: !!r.stale, reconcile: m.reconcileReason ?? null } };
@@ -649,7 +1058,7 @@ async function verifyApplePurchase(deps, { userId, transactionId }) {
     return { status: 200, body: { ok: true, state: m.type, reversal: rv.outcome } };
   }
   const r = await applyStoreState(deps, { userId, platform: "apple", ref: s.originalId, m, eventAtMs: null, actor: "verify-apple-transaction" });
-  if (!r.ok) return { status: 409, body: { error: r.error } };
+  if (!r.ok) return { status: storeErrorStatus(r.error), body: { error: r.error } };
   return { status: 200, body: { ok: true, state: m.type, newOrder: !!r.new_order, stale: !!r.stale } };
 }
 
@@ -658,7 +1067,8 @@ async function handleGoogleMessage(deps, { messageId, data }) {
   const key = "google_play:" + messageId;
   const n = data.subscriptionNotification, voided = data.voidedPurchaseNotification, token = (n && n.purchaseToken) || (voided && voided.purchaseToken);
   const type = Object.keys(data).filter((k) => k !== "version" && k !== "packageName" && k !== "eventTimeMillis").join(",").slice(0, 80);
-  const { duplicate } = await deps.events.begin(key, type);
+  const { duplicate, inFlight } = await deps.events.begin(key, type);
+  if (inFlight) throw new EventInFlight();
   if (duplicate) return "duplicate";
   let outcome = "ignored";
   try {
@@ -708,9 +1118,16 @@ async function handleGoogleMessage(deps, { messageId, data }) {
 async function recheckStoreOrders(deps, { limit = 50, actor = "admin" } = {}) {
   const rep = await deps.rpc("ccu_store_report", {});
   const rows = (rep.orders_to_reconcile ?? []).filter((r) => r.platform === "google_play").slice(0, limit);
-  const out = { checked: 0, confirmed: 0, still_unverified: 0, reversed: 0 };
+  const out = { checked: 0, confirmed: 0, still_unverified: 0, reversed: 0, classified: 0 };
   for (const r of rows) {
     out.checked++;
+    let env = r.environment ?? "Production";
+    if (env === "Unverified") {                                                                                 // the environment could not be established when the order arrived: ask Google's purchase record again
+      let sub; try { sub = await deps.google.subscription(r.ref); } catch { sub = { ok: false }; }
+      env = sub.ok ? googleEnvironment(sub.data) : "Unverified";
+      if (env === "Unverified") { out.still_unverified++; continue; }
+      out.classified++;
+    }
     const o = await deps.google.order(r.order_id);
     if (!o.ok) { out.still_unverified++; continue; }
     const g = mapGoogleOrder(o.data, { token: r.ref, orderId: r.order_id });
@@ -718,7 +1135,7 @@ async function recheckStoreOrders(deps, { limit = 50, actor = "admin" } = {}) {
     if (g.state === "refunded") { const rv = await reverseStoreOrder(deps, { userId: r.user_id, platform: "google_play", ref: r.ref, orderId: r.order_id, kind: "refund", eventAtMs: null, actor, expiryMs: Date.parse(r.period_end) }); if (rv.ok) out.reversed++; continue; }
     if (g.state !== "processed" && g.state !== "partially_refunded") { out.still_unverified++; continue; }
     const res = await deps.rpc("ccu_store_commit", { p_user: r.user_id, p_platform: "google_play", p_ref: r.ref, p_expected_version: null, p_row: null, p_actor: actor,
-      p_period: { order_id: r.order_id, purchased_at: g.createdMs ? iso(g.createdMs) : r.purchased_at, period_end: r.period_end, price_micros: g.priceMicros, currency: g.currency, price_source: "google_order", event_at: iso(deps.now()) } });
+      p_period: { order_id: r.order_id, purchased_at: g.createdMs ? iso(g.createdMs) : r.purchased_at, period_end: r.period_end, price_micros: g.priceMicros, currency: g.currency, price_source: "google_order", event_at: iso(deps.now()), environment: env }, p_environment: env });
     if (res.error) out.still_unverified++; else out.confirmed++;
   }
   await deps.audit?.(actor, "store_orders_rechecked", null, out);
@@ -728,7 +1145,8 @@ async function recheckStoreOrders(deps, { limit = 50, actor = "admin" } = {}) {
 /** ---------------------------------------------------------------- App Store Server Notification V2. info = the transaction in the notification, used ONLY to find the subscription and the transaction it is about. */
 async function handleAppleNotification(deps, { uuid, notificationType, signedDateMs, info }) {
   const key = "apple:" + uuid;
-  const { duplicate } = await deps.events.begin(key, String(notificationType ?? "").slice(0, 60));
+  const { duplicate, inFlight } = await deps.events.begin(key, String(notificationType ?? "").slice(0, 60));
+  if (inFlight) throw new EventInFlight();
   if (duplicate) return "duplicate";
   let outcome = "ignored";
   try {
@@ -795,6 +1213,7 @@ async function handleAppleSignedNotification(deps, { signedPayload }) {
 
 
 
+
 async function loadCfg() {
   const { data } = await db!.from("ccu_config").select("*").eq("id", 1).maybeSingle();
   const c = readConfig(data);
@@ -808,6 +1227,11 @@ async function razorpay(path: string, method = "GET", body?: unknown) {
   const r = await fetch("https://api.razorpay.com/v1" + path, { method, headers: { "Authorization": "Basic " + btoa(id + ":" + secret), "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   let data: any = null; try { data = await r.json(); } catch { /* non-JSON */ }
   return { ok: r.ok, status: r.status, data };
+}
+
+/** The deployment's store mode ("production" | "staging") from the database. Anything unreadable or unexpected is "production": the strict one. */
+async function storeMode(): Promise<"production" | "staging"> {
+  try { const { data, error } = await db!.from("ccu_deployment").select("store_mode").eq("id", true).maybeSingle(); return !error && data?.store_mode === "staging" ? "staging" : "production"; } catch { return "production"; }
 }
 
 /** Calls one of the transactional SQL functions (ccu_*). Each one is a single database transaction, so nothing here can leave a payment half applied. */
@@ -826,12 +1250,7 @@ async function alertAdmins(subject: string, text: string) {
 
 /** payment_events: every webhook delivery is logged once. A delivery that FAILED part-way is processed again when Razorpay retries it. */
 const events = {
-  async begin(key: string, type: string) {
-    const { error } = await db!.from("payment_events").insert({ event_key: key, gateway: key.split(":")[0], event_type: type });
-    if (!error) return { duplicate: false };
-    const { data: prev } = await db!.from("payment_events").select("processed_at").eq("event_key", key).maybeSingle();
-    return { duplicate: !!prev?.processed_at };
-  },
+  begin: (key: string, type: string) => claimEvent(rpc, key, key.split(":")[0], type),
   async finish(key: string, outcome: string) { await db!.from("payment_events").update({ processed_at: new Date().toISOString(), outcome }).eq("event_key", key); },
   async fail(key: string, why: string) { await db!.from("payment_events").update({ processed_at: null, outcome: "failed:" + why }).eq("event_key", key); },
 };
@@ -902,11 +1321,27 @@ async function sha256Colon(bytes) {
 const LABEL = { VERIFICATION_FAILURE: "signature_or_chain_invalid", INVALID_APP_IDENTIFIER: "wrong_app", INVALID_ENVIRONMENT: "wrong_environment", INVALID_CHAIN_LENGTH: "bad_chain_length", INVALID_CERTIFICATE: "bad_certificate", FAILURE: "malformed" };
 
 /**
+ * Which Apple environments this deployment accepts, decided by the DATABASE's store mode and checked against the APPLE_ENVIRONMENTS setting. The setting can only confirm the policy, never widen it.
+ *   production (default; also what a missing / unreadable mode means): exactly "Production". A list with Sandbox in it stops the function (not configured): Sandbox never silently grants in production.
+ *   staging: exactly "Sandbox".
+ * Unset means the mode's own value. Unknown names, empty lists and Xcode / LocalTesting are refused. Returns the list to hand to makeAppleVerifier, or throws AppleVerifyError("not_configured:...").
+ */
+function appleEnvironmentPolicy(raw, mode) {
+  const want = mode === "staging" ? "Sandbox" : "Production";
+  const list = String(raw ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!list.length) return [want];
+  for (const n of list) if (n !== "Production" && n !== "Sandbox") throw new AppleVerifyError("not_configured:environment_invalid");
+  const set = [...new Set(list)];
+  if (set.length !== 1 || set[0] !== want) throw new AppleVerifyError("not_configured:environment_policy_" + (mode === "staging" ? "staging" : "production"));
+  return set;
+}
+
+/**
  * lib: { SignedDataVerifier, VerificationException, VerificationStatus, Environment } from @apple/app-store-server-library.
  * environments: any of "Production", "Sandbox". Production needs appAppleId.
  * rootsDer / trustedSha256: the trusted root(s). The defaults are Apple Root CA - G3 and its pinned fingerprint; tests pass their own test root.
  */
-async function makeAppleVerifier({ lib, bundleId, appAppleId = /** @type {string | number | undefined} */ (undefined), environments = ["Production", "Sandbox"], rootsDer = undefined, trustedSha256 = [APPLE_ROOT_CA_G3_SHA256], onlineChecks = true }) {
+async function makeAppleVerifier({ lib, bundleId, appAppleId = /** @type {string | number | undefined} */ (undefined), environments = ["Production"], rootsDer = undefined, trustedSha256 = [APPLE_ROOT_CA_G3_SHA256], onlineChecks = true }) {
   if (!bundleId) throw new AppleVerifyError("not_configured:bundle_id");
   const roots = rootsDer ?? [fromB64(APPLE_ROOT_CA_G3_DER_B64)];
   for (const r of roots) if (!trustedSha256.includes(await sha256Colon(r))) throw new AppleVerifyError("untrusted_root_certificate");          // a swapped or corrupted root stops the function
@@ -1062,10 +1497,12 @@ async function appleJwt(): Promise<string | null> {
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(head + "." + claim));   // WebCrypto returns r||s, the JWT form
   return head + "." + claim + "." + b64u(sig);
 }
-/** GET against the App Store Server API; tries production, then sandbox (TestFlight and App Review use sandbox). */
+/** GET against the App Store Server API, on the host of this deployment's environment. */
 async function appleGet(path: string) {
   const jwt = await appleJwt(); if (!jwt) return { ok: false, status: 503, data: null, env: "" };
-  for (const [host, name] of [["api.storekit.itunes.apple.com", "Production"], ["api.storekit-sandbox.itunes.apple.com", "Sandbox"]]) {
+  // One host only: a production deployment never asks Apple's sandbox, a staging deployment never asks production. (Sandbox data is also refused by the verifier: this keeps the request itself honest.)
+  const hosts = (await storeMode()) === "staging" ? [["api.storekit-sandbox.itunes.apple.com", "Sandbox"]] : [["api.storekit.itunes.apple.com", "Production"]];
+  for (const [host, name] of hosts) {
     const r = await fetch("https://" + host + path, { headers: { Authorization: "Bearer " + jwt } });
     if (r.ok) return { ok: true, status: 200, data: await r.json(), env: name };
     if (r.status !== 404 && r.status !== 401) return { ok: false, status: r.status, data: null, env: name };
@@ -1075,11 +1512,19 @@ async function appleGet(path: string) {
 /** The verifier: Apple's official library, our bundle id and app id, Apple Root CA - G3 pinned. Built once; a missing setting makes every Apple call answer "not configured". */
 let verifierP: Promise<any> | null = null;
 function appleVerifier() {
-  if (!verifierP) verifierP = makeAppleVerifier({
-    lib: appleLib, bundleId: env("APPLE_BUNDLE_ID"), appAppleId: env("APPLE_APP_ID") || undefined,
-    environments: (env("APPLE_ENVIRONMENTS") || "Production,Sandbox").split(",").map((x: string) => x.trim()).filter(Boolean),
-    onlineChecks: env("APPLE_ONLINE_CHECKS") !== "false",           // revocation (OCSP) on by default; only an explicit "false" turns it off
-  }).catch((e) => { verifierP = null; throw e; });
+  if (!verifierP) verifierP = (async () => {
+    // The environment policy comes from the database's store mode (production unless set otherwise), and the setting can only confirm it. A mismatch stops every Apple call ("not configured").
+    const mode = await storeMode();
+    let policy: string[];
+    try { policy = appleEnvironmentPolicy(env("APPLE_ENVIRONMENTS"), mode); }
+    catch (e) { console.warn(JSON.stringify({ ccu: "apple_environment_policy_refused", mode, reason: (e as Error).message })); throw e; }       // no setting value, token or id in the log
+    console.log(JSON.stringify({ ccu: "apple_environment_policy", mode, environments: policy }));
+    return makeAppleVerifier({
+      lib: appleLib, bundleId: env("APPLE_BUNDLE_ID"), appAppleId: env("APPLE_APP_ID") || undefined,
+      environments: policy,
+      onlineChecks: env("APPLE_ONLINE_CHECKS") !== "false",           // revocation (OCSP) on by default; only an explicit "false" turns it off
+    });
+  })().catch((e) => { verifierP = null; throw e; });
   return verifierP;
 }
 const appleApi = async () => makeAppleApi({ get: appleGet, verifier: await appleVerifier() });
@@ -1091,6 +1536,7 @@ const appleVerifyNotification = async (signedPayload: string) => (await appleApi
 function storeDeps() {
   return {
     rpc, notify, alertAdmins, audit, events,
+    diag: (code: string, o: Record<string, unknown>) => console.warn(JSON.stringify({ ccu: code, ...o })),          // non-sensitive: platform, environment, reason only
     cfg: async () => { const c = await loadCfg(); return { planId: c.planId, graceDays: c.graceDays }; },
     now: () => Date.now(),
     googleProduct: env("GOOGLE_PRODUCT_ID") || undefined, appleProduct: env("APPLE_PRODUCT_ID") || undefined,

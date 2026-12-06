@@ -16,7 +16,7 @@ export function mapGoogle(resp, { expectedAccountId, productId = STORE_PRODUCT }
   // NO price here. subscriptionsv2's recurringPrice is "the current recurring price of the auto renewing plan": it excludes discounts and taxes and is not the amount charged for any order.
   // The amount actually paid comes from orders.get (mapGoogleOrder below); until that is verified the order's price is "not verified" (null), never an estimate.
   const out = { priceMicros: null, currency: null, startMs: resp.startTime ? Date.parse(resp.startTime) : null, productId: line.productId, basePlanId: (line.offerDetails && line.offerDetails.basePlanId) || null, expiryMs, autoRenew: auto,
-    orderId: line.latestSuccessfulOrderId || null, testPurchase: !!resp.testPurchase, linkedPurchaseToken: resp.linkedPurchaseToken || null,
+    orderId: line.latestSuccessfulOrderId || null, testPurchase: resp.testPurchase !== undefined && resp.testPurchase !== null, environment: googleEnvironment(resp), linkedPurchaseToken: resp.linkedPurchaseToken || null,
     accountMatches: !expectedAccountId || acct === expectedAccountId, acknowledged: resp.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
   switch (resp.subscriptionState) {
     case "SUBSCRIPTION_STATE_ACTIVE": return { ...out, type: "payment_captured" };
@@ -28,6 +28,21 @@ export function mapGoogle(resp, { expectedAccountId, productId = STORE_PRODUCT }
     default: return { ...out, type: "ignore", reason: "unknown_state" };
   }
 }
+/**
+ * The environment of a Google subscription purchase, from the response itself and nothing else.
+ * Documented field (purchases.subscriptionsv2 SubscriptionPurchaseV2.testPurchase, type TestPurchase with no fields): "present only if this subscription purchase is a test purchase" (a license tester).
+ * Present -> "Test". Absent on a well-formed response (it has the documented subscriptionState and lineItems) -> "Production". Anything else cannot be established -> "Unverified".
+ * No order-id pattern, price or account is ever used to guess.
+ */
+export function googleEnvironment(resp) {
+  if (!resp || typeof resp !== "object" || Array.isArray(resp)) return "Unverified";
+  if (resp.testPurchase !== undefined && resp.testPurchase !== null) return "Test";
+  return typeof resp.subscriptionState === "string" && Array.isArray(resp.lineItems) && resp.lineItems.length > 0 ? "Production" : "Unverified";
+}
+/** Apple: the signed transaction's own environment. Only Production and Sandbox exist for signed data; anything else is Unverified (and the verifier refuses Xcode / LocalTesting before this point). */
+export const appleEnvironment = (e) => (e === "Production" || e === "Sandbox" ? e : "Unverified");
+export const STORE_ENVIRONMENTS = Object.freeze(["Production", "Sandbox", "Test", "Unverified"]);
+
 export const GOOGLE_REVOKE_TYPES = new Set([12]);          // SUBSCRIPTION_REVOKED: the purchase token is revoked (no order id in that notice)
 
 /** Google Money {currencyCode, units (string), nanos} -> micro-units. Anything missing is "not reported" (null), anything malformed is reported as { micros: NaN } so it is rejected, never guessed. */
@@ -80,7 +95,7 @@ export function validStorePrice(m) {
 export function mapApple(tx, renewal, { expectedAccountToken, productId = STORE_PRODUCT, now = Date.now() } = {}) {
   if (!tx || !same(tx.productId, productId)) return { type: "ignore", reason: "wrong_product" };
   const priceMicros = tx.price === undefined || tx.price === null ? null : (Number.isFinite(Number(tx.price)) ? Number(tx.price) * 1000 : NaN);          // Apple reports price in milli-units
-  const out = { productId: tx.productId, priceMicros, currency: tx.currency ?? null, purchasedAtMs: tx.purchaseDate || null, revokedAtMs: tx.revocationDate || null, expiryMs: tx.expiresDate || null, autoRenew: renewal ? renewal.autoRenewStatus === 1 : undefined, orderId: tx.transactionId, originalId: tx.originalTransactionId, environment: tx.environment, accountMatches: !expectedAccountToken || String(tx.appAccountToken || "").toLowerCase() === String(expectedAccountToken).toLowerCase() };
+  const out = { productId: tx.productId, priceMicros, currency: tx.currency ?? null, purchasedAtMs: tx.purchaseDate || null, revokedAtMs: tx.revocationDate || null, expiryMs: tx.expiresDate || null, autoRenew: renewal ? renewal.autoRenewStatus === 1 : undefined, orderId: tx.transactionId, originalId: tx.originalTransactionId, environment: appleEnvironment(tx.environment), accountMatches: !expectedAccountToken || String(tx.appAccountToken || "").toLowerCase() === String(expectedAccountToken).toLowerCase() };
   if (tx.revocationDate) return { ...out, type: tx.revocationReason === 0 ? "refunded" : "revoked" };       // 0 = other reason (refund); 1 = app issue
   if (out.expiryMs && out.expiryMs > now) return { ...out, type: "payment_captured" };
   if (renewal && renewal.gracePeriodExpiresDate && renewal.gracePeriodExpiresDate > now) return { ...out, type: "renewal_failed" };

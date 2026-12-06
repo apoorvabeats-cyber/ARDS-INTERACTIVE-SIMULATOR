@@ -79,7 +79,7 @@ serve(async ({ req, caller, body }) => {
       count(d.from("user_subscriptions").select("id", { count: "exact", head: true }).eq("mandate_status", "cancelled")),
       d.from("user_subscriptions").select("platform,expiry_date,mandate_status").eq("auto_renew_status", true).gt("expiry_date", now).order("expiry_date", { ascending: true }).limit(50),
       count(d.from("user_subscriptions").select("id", { count: "exact", head: true }).in("subscription_status", ["refunded", "revoked"])),
-      d.from("payment_transactions").select("payment_status,amount_paise,refunded_paise"),
+      d.from("payment_transactions").select("payment_status,amount_paise,refunded_paise").eq("environment", "Production"),       // commercial revenue: Sandbox, Test and Unverified orders are never counted
     ]);
     const rows = pay.data ?? [], sum = (st: string[]) => rows.filter((r: any) => st.includes(r.payment_status));
     const collected = sum(["captured", "partially_refunded", "refunded"]).reduce((n: number, r: any) => n + r.amount_paise - r.refunded_paise, 0);
@@ -98,7 +98,7 @@ serve(async ({ req, caller, body }) => {
 
   if (a === "transactions") {
     const q = body.query ?? {};
-    let s = db!.from("payment_transactions").select("id,user_id,account_ref,gateway,transaction_id,order_id,amount_paise,currency,payment_method,payment_status,plan_id,settlement_status,refunded_paise,failure_reason,created_at").order("created_at", { ascending: false }).limit(200);
+    let s = db!.from("payment_transactions").select("id,user_id,account_ref,gateway,transaction_id,order_id,amount_paise,currency,payment_method,payment_status,plan_id,settlement_status,refunded_paise,failure_reason,created_at,environment").order("created_at", { ascending: false }).limit(200);
     if (typeof q.status === "string" && q.status) s = s.eq("payment_status", q.status);
     if (typeof q.transaction_id === "string" && q.transaction_id) s = s.or("transaction_id.eq." + q.transaction_id.replace(/[^A-Za-z0-9_.-]/g, "") + ",order_id.eq." + q.transaction_id.replace(/[^A-Za-z0-9_.-]/g, ""));
     if (typeof q.user_id === "string" && UUID.test(q.user_id)) s = s.eq("account_ref", q.user_id);

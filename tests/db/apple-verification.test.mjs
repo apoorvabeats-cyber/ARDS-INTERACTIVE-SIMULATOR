@@ -21,9 +21,9 @@ const rejects = async (p, code) => { await assert.rejects(p, (e) => { assert.ok(
 test('A1. a transaction and a notification signed by the trusted chain verify, and the verified values are returned', async () => {
   const v = await verifierFor(PKI);
   const t = await v.transaction(PKI.sign(txPayload({ id: '2000000000000009', original: '2000000000000001' })));
-  assert.equal(t.tx.transactionId, '2000000000000009'); assert.equal(t.tx.originalTransactionId, '2000000000000001'); assert.equal(t.env, 'Sandbox');
+  assert.equal(t.tx.transactionId, '2000000000000009'); assert.equal(t.tx.originalTransactionId, '2000000000000001'); assert.equal(t.env, 'Production');
   const n = await v.notification(PKI.sign(notificationPayload(PKI, { type: 'DID_RENEW', tx: txPayload({}), renewal: renewalPayload({ autoRenew: true }) })));
-  assert.equal(n.notificationType, 'DID_RENEW'); assert.equal(n.tx.productId, 'ccu_monthly'); assert.equal(n.renewal.autoRenewStatus, 1); assert.equal(n.environment, 'Sandbox');
+  assert.equal(n.notificationType, 'DID_RENEW'); assert.equal(n.tx.productId, 'ccu_monthly'); assert.equal(n.renewal.autoRenewStatus, 1); assert.equal(n.environment, 'Production');
 });
 
 test('A2. a payload changed after signing is rejected (the decoded payload is never trusted on its own)', async () => {
@@ -97,8 +97,8 @@ test('A9. a malformed chain is rejected: wrong length, a missing Apple marker ex
 test('A10. the trusted root is pinned: Apple\'s own root matches the fingerprint, anything else is refused when the verifier is built', async () => {
   const real = Uint8Array.from(atob(APPLE_ROOT_CA_G3_DER_B64), (c) => c.charCodeAt(0));
   assert.equal(await sha256Colon(real), APPLE_ROOT_CA_G3_SHA256, 'the embedded Apple Root CA - G3 has the pinned fingerprint');
-  const v = await makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID });                // defaults: Apple's root, online checks on, Production + Sandbox
-  assert.deepEqual(v.environments, ['Production', 'Sandbox']);
+  const v = await makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID });                // defaults: Apple's root, online checks on, Production ONLY
+  assert.deepEqual(v.environments, ['Production']);
   await rejects(makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID, rootsDer: [PKI.rootDer] }), 'untrusted_root_certificate');            // a root that is not the pinned one
   const bad = real.slice(); bad[bad.length - 5] ^= 1;
   await rejects(makeAppleVerifier({ lib, bundleId: BUNDLE, appAppleId: APP_ID, rootsDer: [bad] }), 'untrusted_root_certificate');                      // a corrupted copy of Apple's root
@@ -128,7 +128,7 @@ test('A12. transaction id and original transaction id must be the ones asked for
 
 // ---------------------------------------------------------------- B. the whole flow, signed data in, real database
 /** An App Store server that answers with SIGNED data (like Apple's), signed by `pki`. */
-function appleServer(pki, { env = 'Sandbox' } = {}) {
+function appleServer(pki, { env = 'Production' } = {}) {
   const s = { txs: {}, renewals: {}, calls: [], tamper: null, down: false };
   s.tx = (id, o = {}) => { s.txs[id] = txPayload({ id, environment: env, ...o }); return s.txs[id]; };
   s.get = async (path) => {

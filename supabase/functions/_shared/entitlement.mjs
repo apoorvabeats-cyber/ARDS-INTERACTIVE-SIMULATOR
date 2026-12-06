@@ -34,11 +34,18 @@ export function betaState(cfg, beta, now) {
   };
 }
 
-/** A paid subscription counts only when a server verified it and its paid (or grace) period has not ended. */
-export function paidState(subs, now) {
+/** Which environments of a paid subscription count. Production deployments: Production only (the default, and what a missing or unreadable setting means). Staging: also Sandbox and Test. Unverified never counts. */
+export const PRODUCTION_ENVS = Object.freeze(["Production"]);
+export const STAGING_ENVS = Object.freeze(["Production", "Sandbox", "Test"]);
+export function entitlementEnvs(mode) { return mode === "staging" ? STAGING_ENVS : PRODUCTION_ENVS; }
+
+/** A paid subscription counts only when a server verified it, its environment counts in this deployment, and its paid (or grace) period has not ended. */
+export function paidState(subs, now, envs = PRODUCTION_ENVS) {
   let best = null;
+  const allowed = Array.isArray(envs) && envs.length ? envs : PRODUCTION_ENVS;
   for (const s of subs || []) {
     if (!s || s.verification_status !== "verified") continue;
+    if (!allowed.includes(s.environment ?? "Production")) continue;                                    // a Sandbox / Test / Unverified order never grants in a production deployment
     const exp = ms(s.expiry_date), grace = ms(s.grace_until);
     const ok = (s.subscription_status === "active" && exp != null && now < exp) || (s.subscription_status === "in_grace" && (grace ?? exp) != null && now < (grace ?? exp));
     if (!ok) continue;
@@ -65,7 +72,7 @@ export function trialState(cfg, trial, ledgerSeconds, betaApproved) {
 export function resolveEntitlement(input) {
   const now = ms(input.now) ?? Date.now();
   const cfg = readConfig(input.config);
-  const paid = paidState(input.subscriptions, now);
+  const paid = paidState(input.subscriptions, now, entitlementEnvs(input.storeMode));
   const b = betaState(cfg, input.beta, now);
   const t = trialState(cfg, input.trial, input.ledgerSeconds, b.approved);
   let access = "none", why = "no_entitlement";
