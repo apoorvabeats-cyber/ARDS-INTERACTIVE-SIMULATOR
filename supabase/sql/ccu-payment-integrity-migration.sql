@@ -2,6 +2,9 @@
 -- Run in Supabase > SQL Editor AFTER ccu-access-migration.sql. Read it first. Nothing here is deployed by the repository.
 -- It is additive and idempotent: it creates tables, columns, indexes and functions, backfills the new ledger from payments that already exist,
 -- and it DROPS NOTHING. If it finds duplicate subscription rows it stops with a clear message and changes nothing.
+-- It is NOT automatically reversible: it rewrites some existing rows (see "What cannot be rolled back" in supabase/README-access.md).
+-- The ORIGINAL state of every payment row and subscription row is copied, before anything is changed, into ccu_legacy_payment_snapshot and
+-- ccu_legacy_subscription_snapshot, and the view ccu_migration_report compares that snapshot with the result (run it before you accept the migration).
 --
 -- What it adds
 --   1. payment_periods      the payment-period ledger: one row per successful payment with the month it pays for
@@ -35,14 +38,64 @@ end $$;
 
 alter table public.payment_transactions add column if not exists kind          text not null default 'order' check (kind in ('order','subscription','renewal','store'));
 alter table public.payment_transactions add column if not exists captured_at   timestamptz;
+alter table public.payment_transactions add column if not exists captured_at_basis     text;       -- where captured_at came from (see below)
+alter table public.payment_transactions add column if not exists captured_at_estimated boolean not null default false;   -- true = an ESTIMATE, false = recorded by our server (or the provider) at the time
 alter table public.payment_transactions add column if not exists applied_at    timestamptz;          -- set in the same transaction that grants the entitlement
 alter table public.payment_transactions add column if not exists apply_error   text;
 alter table public.payment_transactions add column if not exists plan_version  int not null default 1;
+alter table public.payment_transactions add column if not exists store_price_micros bigint;          -- Google Play / App Store: the price the STORE reported (millionths of a currency unit); null = not reported
+alter table public.payment_transactions add column if not exists store_currency     text;
+
+-- 1b. Take the snapshot of the legacy state BEFORE any existing row is updated. Every estimate below is computed from this snapshot, never from a live row:
+--     the updates in this file fire the updated_at trigger, so a live updated_at is NOT evidence of anything once they have run.
+create table if not exists public.ccu_migration_meta (key text primary key, at timestamptz not null);
+insert into public.ccu_migration_meta (key, at) values ('payment_integrity_first_run', clock_timestamp()) on conflict (key) do nothing;
+create table if not exists public.ccu_legacy_payment_snapshot (
+  payment_tx_id uuid primary key, user_id uuid, gateway text, transaction_id text, order_id text, amount_paise int, payment_status text, refunded_paise int,
+  created_at timestamptz, updated_at timestamptz, snapshot_at timestamptz not null default now());
+create table if not exists public.ccu_legacy_subscription_snapshot (
+  sub_id uuid primary key, user_id uuid, platform text, row_data jsonb not null, snapshot_at timestamptz not null default now());
+insert into public.ccu_legacy_payment_snapshot (payment_tx_id, user_id, gateway, transaction_id, order_id, amount_paise, payment_status, refunded_paise, created_at, updated_at)
+  select t.id, t.user_id, t.gateway, t.transaction_id, t.order_id, t.amount_paise, t.payment_status, t.refunded_paise, t.created_at, t.updated_at
+    from public.payment_transactions t where t.created_at <= (select at from public.ccu_migration_meta where key = 'payment_integrity_first_run')
+  on conflict (payment_tx_id) do nothing;
+insert into public.ccu_legacy_subscription_snapshot (sub_id, user_id, platform, row_data)
+  select s.id, s.user_id, s.platform, to_jsonb(s) from public.user_subscriptions s where s.created_at <= (select at from public.ccu_migration_meta where key = 'payment_integrity_first_run')
+  on conflict (sub_id) do nothing;
+alter table public.ccu_migration_meta enable row level security;            revoke all on public.ccu_migration_meta from anon, authenticated;
+alter table public.ccu_legacy_payment_snapshot enable row level security;      revoke all on public.ccu_legacy_payment_snapshot from anon, authenticated;
+alter table public.ccu_legacy_subscription_snapshot enable row level security; revoke all on public.ccu_legacy_subscription_snapshot from anon, authenticated;
+
 update public.payment_transactions set kind = 'subscription' where kind = 'order' and order_id like 'sub\_%' and transaction_id is null;
 update public.payment_transactions set kind = 'renewal'      where kind = 'order' and order_id like 'sub\_%' and transaction_id is not null;
 update public.payment_transactions set kind = 'store'        where gateway <> 'razorpay' and kind <> 'store';
--- The old schema did not store the capture time. A payment that was never changed after capture was last touched AT capture (updated_at); for one that was refunded later, updated_at is the refund time, so the order time is used instead.
-update public.payment_transactions set captured_at = case when payment_status = 'captured' then coalesce(updated_at, created_at) else created_at end where payment_status in ('captured','partially_refunded','refunded') and captured_at is null;
+
+-- 1c. Capture time of payments recorded by the OLD code (the old schema did not store it). Best evidence first; every value says where it came from.
+--       audit_log            our server wrote "payment_captured" for this payment id when it applied the payment: recorded at the time (NOT an estimate)
+--       renewal_row_created  an auto-renewal charge row is inserted by our server when the charge arrives (NOT an estimate)
+--       order_updated_at     an order-based payment: the row was updated when it was captured, but it can also be touched later, so the value is capped at order time + 1 day (ESTIMATE)
+--       order_created_at     a payment that was refunded later (updated_at is then the refund time) or whose evidence is missing: the order time (ESTIMATE)
+update public.payment_transactions t set
+  captured_at = ev.at, captured_at_basis = ev.basis, captured_at_estimated = ev.estimated
+  from (
+    select s.payment_tx_id id,
+           case when a.at is not null then a.at
+                when t2.kind = 'renewal' then s.created_at
+                when s.payment_status = 'captured' then least(s.updated_at, s.created_at + interval '1 day')
+                else s.created_at end as at,
+           case when a.at is not null then 'audit_log'
+                when t2.kind = 'renewal' then 'renewal_row_created'
+                when s.payment_status = 'captured' then 'order_updated_at'
+                else 'order_created_at' end as basis,
+           (a.at is null and t2.kind <> 'renewal') as estimated
+      from public.ccu_legacy_payment_snapshot s
+      join public.payment_transactions t2 on t2.id = s.payment_tx_id
+      left join lateral (select min(l.at) as at from public.access_audit_log l where l.action = 'payment_captured' and l.target = s.transaction_id and l.at >= s.created_at) a on true
+     where t2.captured_at is null and s.payment_status in ('captured','partially_refunded','refunded') and s.gateway = 'razorpay'
+  ) ev
+ where t.id = ev.id;
+update public.payment_transactions t set captured_at = s.created_at, captured_at_basis = 'row_created_at', captured_at_estimated = true
+  from public.ccu_legacy_payment_snapshot s where s.payment_tx_id = t.id and t.captured_at is null and s.gateway <> 'razorpay' and s.payment_status in ('captured','partially_refunded','refunded');
 update public.payment_transactions set applied_at = coalesce(applied_at, captured_at, now()) where gateway <> 'razorpay' and applied_at is null and transaction_id is not null;
 
 -- one OPEN website order per account at a time (check-then-insert is replaced by this constraint)
@@ -93,6 +146,9 @@ create table if not exists public.payment_periods (
   currency        text not null default 'INR' check (currency = 'INR'),
   plan_version    int  not null default 1,
   captured_at     timestamptz not null,                     -- when OUR server verified the capture; fixed once, so replays are stable
+  captured_at_basis     text,                               -- where captured_at came from (audit_log, renewal_row_created, order_updated_at, order_created_at; null = recorded live by the new code)
+  captured_at_estimated boolean not null default false,     -- true = captured_at is an ESTIMATE (historical payment recorded by the old code without a capture time)
+  legacy          boolean not null default false,           -- true = copied in from a payment recorded by the old code
   provider_start  timestamptz,                              -- the provider's own cycle dates, when the provider sent valid ones
   provider_end    timestamptz,
   period_start    timestamptz,                              -- what this payment pays for (recomputed by ccu_replay_web)
@@ -105,6 +161,9 @@ create table if not exists public.payment_periods (
   updated_at      timestamptz not null default now(),
   unique (gateway, payment_id)
 );
+alter table public.payment_periods add column if not exists captured_at_basis text;
+alter table public.payment_periods add column if not exists captured_at_estimated boolean not null default false;
+alter table public.payment_periods add column if not exists legacy boolean not null default false;
 create index if not exists payment_periods_user_idx on public.payment_periods (user_id, captured_at);
 drop trigger if exists payment_periods_touch on public.payment_periods;
 create trigger payment_periods_touch before update on public.payment_periods for each row execute function public.ccu_touch_updated_at();
@@ -114,6 +173,26 @@ create policy payment_periods_read_own on public.payment_periods for select to a
 revoke all on public.payment_periods from anon;
 revoke insert, update, delete, truncate, references, trigger on public.payment_periods from authenticated;
 grant select on public.payment_periods to authenticated;
+
+-- ================================================================ 3b. entitlement floors: paid time that existed BEFORE this migration is never taken away by it
+create table if not exists public.entitlement_floors (
+  id            uuid primary key default gen_random_uuid(),
+  user_id       uuid references auth.users(id) on delete set null,
+  account_ref   uuid not null,
+  paid_through  timestamptz not null,                       -- the paid-through date the account had before the migration (operator adjustments included)
+  grace_until   timestamptz,                                -- a legacy grace period that was still running; PRESERVED, never newly granted
+  computed_through timestamptz,                             -- what the ledger alone would give for the legacy payments (information only: it is NOT applied)
+  source        text not null default 'legacy_expiry',
+  reason        text not null,
+  created_at    timestamptz not null default now(),
+  adjusted_at   timestamptz,
+  adjust_note   text,
+  voided_at     timestamptz,                                -- set only by an auditable reversal or an administrator's written decision
+  voided_reason text
+);
+create unique index if not exists entitlement_floors_one_active_uq on public.entitlement_floors (user_id) where voided_at is null and user_id is not null;
+alter table public.entitlement_floors enable row level security;
+revoke all on public.entitlement_floors from anon, authenticated;
 
 -- ================================================================ 4. reversals and disputes
 create table if not exists public.payment_reversals (
@@ -126,13 +205,32 @@ create table if not exists public.payment_reversals (
   amount_paise  int  not null default 0 check (amount_paise >= 0),
   status        text not null,                              -- as the provider reports it
   counted_paise int  not null default 0 check (counted_paise >= 0),   -- the part that counts: a processed refund, or a LOST dispute. Everything else counts 0
+  over_capture  boolean not null default false,            -- true = the provider reported more than the payment amount in total; only the remainder is counted
   last_event_at timestamptz,
   applied_at    timestamptz,                                -- null while the payment itself is not recorded yet (reversal arrived first)
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now(),
   unique (gateway, reversal_id)
 );
+alter table public.payment_reversals add column if not exists over_capture boolean not null default false;
 create index if not exists payment_reversals_payment_idx on public.payment_reversals (gateway, payment_id);
+do $$ begin                                                -- a reversal is ALWAYS the provider's own refund or dispute id: nothing synthetic can be counted
+  if not exists (select 1 from pg_constraint where conrelid = 'public.payment_reversals'::regclass and conname = 'payment_reversals_id_format') then
+    alter table public.payment_reversals add constraint payment_reversals_id_format check (reversal_id ~ '^(rfnd|disp)_[A-Za-z0-9]{6,60}$');
+  end if;
+end $$;
+/** Database-level invariant: the amounts counted against one payment can never add up to more than the payment itself (checked at commit). */
+create or replace function public.ccu_reversal_invariant() returns trigger language plpgsql set search_path = public as $$
+declare amt int; tot int;
+begin
+  select amount_paise into amt from public.payment_transactions where gateway = new.gateway and transaction_id = new.payment_id;
+  if amt is null then return null; end if;
+  select coalesce(sum(counted_paise), 0) into tot from public.payment_reversals where gateway = new.gateway and payment_id = new.payment_id;
+  if tot > amt then raise exception 'ccu: reversals counted (%) exceed the captured amount (%) of payment %', tot, amt, new.payment_id; end if;
+  return null;
+end $$;
+drop trigger if exists ccu_reversal_invariant_trg on public.payment_reversals;
+create constraint trigger ccu_reversal_invariant_trg after insert or update on public.payment_reversals deferrable initially deferred for each row execute function public.ccu_reversal_invariant();
 
 create table if not exists public.payment_disputes (
   id                    uuid primary key default gen_random_uuid(),
@@ -202,7 +300,11 @@ create table if not exists public.payment_mandates (
   consent_id             uuid references public.auto_renew_consents(id),
   plan_id                text not null default 'CCU_MONTHLY',
   plan_version           int  not null default 1,
-  status                 text not null default 'created' check (status in ('created','authenticated','active','pending','halted','cancel_requested','cancelled','completed','superseded','abandoned')),
+  status                 text not null default 'created' check (status in ('created','authenticated','active','pending','halted','cancel_requested','cancelled','completed','superseded','abandoned','unverified')),
+  reconcile_required     boolean not null default false,    -- true = our record of this mandate is historical; the provider's current status has not been read yet
+  evidence               text,                              -- legacy_row_<status> | legacy_row_auto_renew_flag | recent_renewal | renewal_history_only : why the mandate exists
+  source                 text not null default 'checkout',  -- checkout | legacy_backfill | adopted_on_charge
+  reconciled_at          timestamptz,
   provider_status        text,                              -- the last status the provider itself reported
   activated_at           timestamptz,
   cancel_requested_at    timestamptz,
@@ -214,6 +316,17 @@ create table if not exists public.payment_mandates (
   updated_at             timestamptz not null default now(),
   unique (gateway, provider_ref)
 );
+alter table public.payment_mandates add column if not exists reconcile_required boolean not null default false;
+alter table public.payment_mandates add column if not exists evidence text;
+alter table public.payment_mandates add column if not exists source text not null default 'checkout';
+alter table public.payment_mandates add column if not exists reconciled_at timestamptz;
+do $$ declare c text; begin
+  for c in select conname from pg_constraint where conrelid = 'public.payment_mandates'::regclass and contype = 'c' and pg_get_constraintdef(oid) like '%cancel_requested%' loop
+    execute format('alter table public.payment_mandates drop constraint %I', c);
+  end loop;
+  alter table public.payment_mandates add constraint payment_mandates_status_check
+    check (status in ('created','authenticated','active','pending','halted','cancel_requested','cancelled','completed','superseded','abandoned','unverified'));
+end $$;
 create unique index if not exists payment_mandates_one_open_uq on public.payment_mandates (user_id) where status in ('created','authenticated','active','pending') and user_id is not null;
 create table if not exists public.payment_mandate_events (
   id         bigint generated always as identity primary key,
@@ -254,73 +367,130 @@ $$ insert into public.access_audit_log (actor, action, target, detail) values (c
 create or replace function public.ccu_lock_user(p_user uuid) returns void language sql as
 $$ select pg_advisory_xact_lock(hashtextextended('ccu-user:' || p_user::text, 0)) $$;
 
-/** Replays the account's VALID payments in the order they were captured and assigns each its period. Returns the paid-through instant (null if none). */
+/** Replays the account's VALID payments in the order they were captured and assigns each its period. Returns the paid-through instant (null if none).
+    An active entitlement floor (a paid-through date from before the migration) is the starting point: the old, estimated payments only get an informational period, and new payments chain after it. */
 create or replace function public.ccu_replay_web(p_user uuid) returns timestamptz language plpgsql set search_path = public as $$
-declare r record; cur timestamptz := null; s timestamptz; e timestamptz;
+declare r record; cur timestamptz := null; lcur timestamptz := null; fl timestamptz; s timestamptz; e timestamptz;
 begin
-  for r in select id, captured_at, provider_start, provider_end from public.payment_periods where user_id = p_user and status = 'valid' order by captured_at, created_at, id loop
-    s := greatest(coalesce(r.provider_start, r.captured_at), coalesce(cur, '-infinity'::timestamptz));
-    if r.provider_start is not null and r.provider_end is not null and s = r.provider_start then e := r.provider_end; else e := public.ccu_add_month(s); end if;
+  select paid_through into fl from public.entitlement_floors where user_id = p_user and voided_at is null;
+  cur := fl;
+  for r in select id, captured_at, provider_start, provider_end, legacy from public.payment_periods where user_id = p_user and status = 'valid' order by captured_at, created_at, id loop
+    if fl is not null and r.legacy then
+      s := greatest(coalesce(r.provider_start, r.captured_at), coalesce(lcur, '-infinity'::timestamptz));
+      if r.provider_start is not null and r.provider_end is not null and s = r.provider_start then e := r.provider_end; else e := public.ccu_add_month(s); end if;
+      lcur := e;
+    else
+      s := greatest(coalesce(r.provider_start, r.captured_at), coalesce(cur, '-infinity'::timestamptz));
+      if r.provider_start is not null and r.provider_end is not null and s = r.provider_start then e := r.provider_end; else e := public.ccu_add_month(s); end if;
+      cur := e;
+    end if;
     update public.payment_periods set period_start = s, period_end = e where id = r.id and (period_start is distinct from s or period_end is distinct from e);
-    cur := e;
   end loop;
   return cur;
 end $$;
 
-/** Rebuilds the website subscription row from the ledger and the mandates. The row is a summary; the ledger is the truth. */
+/** Where the OLD (legacy, possibly estimated) payments of an account alone would end, optionally leaving one payment out. Read-only. */
+create or replace function public.ccu_legacy_chain_end(p_user uuid, p_exclude text default null) returns timestamptz language plpgsql set search_path = public as $$
+declare r record; lcur timestamptz := null; s timestamptz;
+begin
+  for r in select payment_id, captured_at, provider_start, provider_end from public.payment_periods where user_id = p_user and legacy and status = 'valid' and payment_id is distinct from p_exclude order by captured_at, created_at, id loop
+    s := greatest(coalesce(r.provider_start, r.captured_at), coalesce(lcur, '-infinity'::timestamptz));
+    if r.provider_start is not null and r.provider_end is not null and s = r.provider_start then lcur := r.provider_end; else lcur := public.ccu_add_month(s); end if;
+  end loop;
+  return lcur;
+end $$;
+
 create or replace function public.ccu_sync_web(p_user uuid) returns jsonb language plpgsql set search_path = public as $$
-declare cur timestamptz; any_valid boolean; last_pay text; first_cap timestamptz; m_status text; has_active boolean; sub_status text; row_exists boolean; old_exp timestamptz;
+declare cur timestamptz; any_valid boolean; any_reversed boolean; last_pay text; first_cap timestamptz; m_status text; has_live boolean; sub_status text; old record; fl record; grace timestamptz := null; had_row boolean;
 begin
   cur := public.ccu_replay_web(p_user);
-  select exists (select 1 from public.payment_periods where user_id = p_user and status = 'valid') into any_valid;
+  select * into fl from public.entitlement_floors where user_id = p_user and voided_at is null;
+  select exists (select 1 from public.payment_periods where user_id = p_user and status = 'valid'), exists (select 1 from public.payment_periods where user_id = p_user and status = 'reversed') into any_valid, any_reversed;
   select payment_id into last_pay from public.payment_periods where user_id = p_user and status = 'valid' order by captured_at desc, id desc limit 1;
   select min(captured_at) into first_cap from public.payment_periods where user_id = p_user and status = 'valid';
-  select exists (select 1 from public.payment_mandates where user_id = p_user and status = 'active') into has_active;
-  select coalesce((select case status when 'active' then 'active' when 'cancel_requested' then 'cancel_requested' when 'pending' then 'pending' when 'authenticated' then 'pending' when 'created' then 'pending'
-                                      when 'halted' then 'halted' when 'cancelled' then 'cancelled' when 'completed' then 'cancelled' else 'none' end
+  -- What the account shows for auto-renewal follows the mandate records. A mandate that is only 'unverified' counts as ON only when there is evidence it is live (a recent charge, or the old row said auto-renew was on).
+  select exists (select 1 from public.payment_mandates where user_id = p_user and (status = 'active' or (status = 'unverified' and evidence in ('recent_renewal','legacy_row_auto_renew_flag')))) into has_live;
+  select coalesce((select case when status = 'unverified' then (case when evidence in ('recent_renewal','legacy_row_auto_renew_flag') then 'active' else 'none' end)
+                               else case status when 'active' then 'active' when 'cancel_requested' then 'cancel_requested' when 'pending' then 'pending' when 'authenticated' then 'pending' when 'created' then 'pending'
+                                      when 'halted' then 'halted' when 'cancelled' then 'cancelled' when 'completed' then 'cancelled' else 'none' end end
                      from public.payment_mandates where user_id = p_user and status not in ('abandoned','superseded')
-                    order by case status when 'active' then 1 when 'pending' then 2 when 'authenticated' then 3 when 'created' then 4 when 'cancel_requested' then 5 when 'halted' then 6 else 7 end, created_at desc limit 1), 'none') into m_status;
-  select true, expiry_date into row_exists, old_exp from public.user_subscriptions where user_id = p_user and platform = 'web';
-  if not found then
-    if not any_valid then return jsonb_build_object('synced', false); end if;
-  end if;
-  sub_status := case when any_valid then (case when cur > now() then 'active' else 'expired' end) else 'refunded' end;
+                    order by case status when 'active' then 1 when 'pending' then 2 when 'authenticated' then 3 when 'created' then 4 when 'cancel_requested' then 5 when 'halted' then 6 when 'unverified' then 7 else 8 end, created_at desc limit 1), 'none') into m_status;
+  select * into old from public.user_subscriptions where user_id = p_user and platform = 'web';
+  had_row := found;
+  if not had_row and cur is null then return jsonb_build_object('synced', false); end if;
+  sub_status := case when cur is null then 'refunded'
+                     when cur > now() then 'active'
+                     when fl.grace_until is not null and fl.grace_until > now() then 'in_grace'                       -- a legacy grace period that was already running: preserved, never newly granted
+                     when had_row and old.subscription_status in ('refunded','revoked') then old.subscription_status
+                     when not any_valid and any_reversed then 'refunded'
+                     else 'expired' end;
+  if sub_status = 'in_grace' then grace := fl.grace_until; end if;
   insert into public.user_subscriptions as us (user_id, account_ref, platform, product_id, purchase_reference, transaction_reference, subscription_status, mandate_status, auto_renew_status,
                                                purchase_date, expiry_date, grace_until, verification_status, last_event_at, version)
-  values (p_user, p_user, 'web', 'CCU_MONTHLY', 'web:' || p_user::text, last_pay, sub_status, m_status, has_active, first_cap, cur, null, 'verified', now(), 0)
+  values (p_user, p_user, 'web', 'CCU_MONTHLY', 'web:' || p_user::text, last_pay, sub_status, m_status, has_live, first_cap, cur, grace, 'verified', now(), 0)
   on conflict (user_id, platform) where user_id is not null do update set
     transaction_reference = coalesce(excluded.transaction_reference, us.transaction_reference),
     subscription_status   = excluded.subscription_status,
     mandate_status        = excluded.mandate_status,
     auto_renew_status     = excluded.auto_renew_status,
-    purchase_date         = coalesce(excluded.purchase_date, us.purchase_date),
-    expiry_date           = case when any_valid then excluded.expiry_date else least(coalesce(us.expiry_date, now()), now()) end,
-    grace_until           = null,
+    purchase_date         = coalesce(us.purchase_date, excluded.purchase_date),                       -- an existing purchase date is kept
+    expiry_date           = case when cur is not null then cur else least(coalesce(us.expiry_date, now()), now()) end,
+    grace_until           = excluded.grace_until,
     verification_status   = 'verified',
     last_event_at         = now(),
-    version               = us.version + 1;
+    version               = us.version + 1
+  where us.subscription_status is distinct from excluded.subscription_status or us.mandate_status is distinct from excluded.mandate_status or us.auto_renew_status is distinct from excluded.auto_renew_status
+     or us.expiry_date is distinct from (case when cur is not null then cur else least(coalesce(us.expiry_date, now()), now()) end) or us.grace_until is distinct from excluded.grace_until
+     or us.transaction_reference is distinct from coalesce(excluded.transaction_reference, us.transaction_reference) or us.verification_status is distinct from 'verified';   -- a recalculation that finds nothing to change writes nothing (no version bump)
   return jsonb_build_object('synced', true, 'expiry', (select expiry_date from public.user_subscriptions where user_id = p_user and platform = 'web'), 'status', sub_status, 'mandate', m_status);
 end $$;
 
-/** Recomputes how much of a payment has been reversed, from ALL its reversal rows, and applies only that payment's effect to the ledger. */
+/** Recomputes how much of a payment has been reversed, from ALL its reversal rows, and applies only that payment's effect to the ledger.
+    The total counted can never exceed the payment amount: rows are counted in the order they were recorded and the remainder is capped (over_capture = true, the administrators are told). */
 create or replace function public.ccu_recompute_payment(p_gateway text, p_payment_id text, p_actor text, p_reason text) returns jsonb language plpgsql set search_path = public as $$
-declare tx record; counted int; total int; full_rev boolean; prev_reversed int; prev_status text; sync jsonb;
+declare tx record; rv record; per record; fl record; total int := 0; raw int; allowed int; over boolean := false; full_rev boolean; prev_reversed int; prev_status text; sync jsonb;
+        before_chain timestamptz; after_chain timestamptz; floor_note jsonb := null; new_floor timestamptz;
 begin
   select * into tx from public.payment_transactions where gateway = p_gateway and transaction_id = p_payment_id;
   if not found or tx.user_id is null then return jsonb_build_object('linked', false); end if;
-  select coalesce(sum(counted_paise), 0) into counted from public.payment_reversals where gateway = p_gateway and payment_id = p_payment_id;
-  total := least(counted, tx.amount_paise); full_rev := total >= tx.amount_paise and tx.amount_paise > 0;
-  select reversed_paise, status into prev_reversed, prev_status from public.payment_periods where gateway = p_gateway and payment_id = p_payment_id;
+  for rv in select * from public.payment_reversals where gateway = p_gateway and payment_id = p_payment_id order by created_at, id loop
+    raw := case when rv.kind = 'refund' and rv.status = 'processed' then rv.amount_paise when rv.kind = 'dispute' and rv.status = 'lost' then rv.amount_paise else 0 end;
+    allowed := least(raw, greatest(tx.amount_paise - total, 0));
+    if allowed is distinct from rv.counted_paise or (allowed < raw) is distinct from rv.over_capture then
+      update public.payment_reversals set counted_paise = allowed, over_capture = (allowed < raw) where id = rv.id;
+    end if;
+    if allowed < raw then over := true; end if;
+    total := total + allowed;
+  end loop;
+  full_rev := total >= tx.amount_paise and tx.amount_paise > 0;
+  select * into per from public.payment_periods where gateway = p_gateway and payment_id = p_payment_id;
+  prev_reversed := per.reversed_paise; prev_status := per.status;
+  if found and per.legacy and prev_status = 'valid' and full_rev then before_chain := public.ccu_legacy_chain_end(tx.user_id); end if;
   update public.payment_transactions set refunded_paise = total, payment_status = case when full_rev then 'refunded' when total > 0 then 'partially_refunded' else 'captured' end where id = tx.id;
   update public.payment_periods set reversed_paise = total, reversal_status = case when full_rev then 'full' when total > 0 then 'partial' else 'none' end,
          status = case when full_rev then 'reversed' else 'valid' end, payment_status = case when full_rev then 'refunded' when total > 0 then 'partially_refunded' else 'captured' end
    where gateway = p_gateway and payment_id = p_payment_id;
   update public.payment_reversals set user_id = tx.user_id, applied_at = coalesce(applied_at, now()) where gateway = p_gateway and payment_id = p_payment_id;
+  -- A verified reversal of a payment that existed BEFORE the migration lowers the preserved paid-through date by exactly what that payment contributed, and nothing else.
+  if before_chain is not null then
+    select * into fl from public.entitlement_floors where user_id = tx.user_id and voided_at is null for update;
+    if found then
+      after_chain := public.ccu_legacy_chain_end(tx.user_id);
+      if after_chain is null then new_floor := least(fl.paid_through, now());
+      elsif before_chain - after_chain > interval '3 days' then new_floor := fl.paid_through - (before_chain - after_chain);          -- a smaller difference is only the rounding between the old 30-day rule and calendar months: it never shortens an account
+      else new_floor := fl.paid_through; end if;
+      if new_floor < fl.paid_through then
+        update public.entitlement_floors set paid_through = new_floor, adjusted_at = now(), adjust_note = left(coalesce(adjust_note || '; ', '') || 'lowered by the verified reversal of ' || p_payment_id, 500) where id = fl.id;
+        perform public.ccu_audit(p_actor, 'floor_lowered_by_reversal', p_payment_id, jsonb_build_object('user_id', tx.user_id, 'from', fl.paid_through, 'to', new_floor));
+        floor_note := jsonb_build_object('lowered', true, 'from', fl.paid_through, 'to', new_floor);
+      end if;
+    end if;
+  end if;
   sync := public.ccu_sync_web(tx.user_id);
   if prev_reversed is distinct from total then
-    perform public.ccu_audit(p_actor, 'reversal_applied', p_payment_id, jsonb_build_object('user_id', tx.user_id, 'reversed_paise', total, 'full', full_rev, 'reason', p_reason));
+    perform public.ccu_audit(p_actor, 'reversal_applied', p_payment_id, jsonb_build_object('user_id', tx.user_id, 'reversed_paise', total, 'full', full_rev, 'reason', p_reason, 'over_capture', over));
   end if;
-  return jsonb_build_object('linked', true, 'user_id', tx.user_id, 'reversed_paise', total, 'full', full_rev, 'partial', total > 0 and not full_rev, 'changed', prev_reversed is distinct from total, 'sync', sync);
+  return jsonb_build_object('linked', true, 'user_id', tx.user_id, 'reversed_paise', total, 'full', full_rev, 'partial', total > 0 and not full_rev, 'changed', prev_reversed is distinct from total, 'over_capture', over, 'floor', floor_note, 'sync', sync);
 end $$;
 
 /** A mandate was charged successfully: it becomes the one active mandate. Any other live mandate of the account is superseded and returned so the caller can cancel it with the provider. */
@@ -329,8 +499,8 @@ declare m record; extra jsonb := '[]'::jsonb; o record;
 begin
   select * into m from public.payment_mandates where gateway = 'razorpay' and provider_ref = p_ref;
   if not found then
-    insert into public.payment_mandates (user_id, account_ref, provider_ref, status, activated_at, provider_status)
-    values (p_user, p_user, p_ref, 'active', now(), 'active') returning * into m;    -- a mandate that predates the mandate table: no consent record exists for it
+    insert into public.payment_mandates (user_id, account_ref, provider_ref, status, activated_at, provider_status, source)
+    values (p_user, p_user, p_ref, 'active', now(), 'active', 'adopted_on_charge') returning * into m;    -- a mandate that predates the mandate table: no consent record exists for it
     insert into public.payment_mandate_events (mandate_id, event, detail) values (m.id, 'adopted_on_charge', '{}'::jsonb);
     return jsonb_build_object('extra', extra);
   end if;
@@ -349,12 +519,12 @@ begin
     insert into public.payment_mandate_events (mandate_id, event, detail) values (m.id, 'revived_on_charge', '{}'::jsonb);
     m.status := 'created';
   end if;
-  if m.status in ('created','authenticated','pending','halted') then
+  if m.status in ('created','authenticated','pending','halted','unverified') then
     for o in update public.payment_mandates set status = 'superseded', last_event_at = now() where user_id = p_user and id <> m.id and status in ('created','authenticated','active','pending','halted') returning id, provider_ref, status loop
       extra := extra || jsonb_build_array(jsonb_build_object('ref', o.provider_ref, 'was_live', true));
       insert into public.payment_mandate_events (mandate_id, event, detail) values (o.id, 'superseded', jsonb_build_object('by', p_ref));
     end loop;
-    update public.payment_mandates set status = 'active', activated_at = coalesce(activated_at, now()), provider_status = 'active' where id = m.id;
+    update public.payment_mandates set status = 'active', activated_at = coalesce(activated_at, now()), provider_status = 'active', reconcile_required = false, reconciled_at = now() where id = m.id;
     insert into public.payment_mandate_events (mandate_id, event, detail) values (m.id, 'activated_on_charge', '{}'::jsonb);
   else
     insert into public.payment_mandate_events (mandate_id, event, detail) values (m.id, 'charge_received_while_' || m.status, '{}'::jsonb);    -- a late renewal never reopens a cancelled mandate
@@ -497,6 +667,9 @@ begin
   if exists (select 1 from public.payment_mandates where user_id = p_user and status in ('active','authenticated','pending')) then
     return jsonb_build_object('error', 'auto_renew_already_active');
   end if;
+  if p_mode = 'auto_renew' and exists (select 1 from public.payment_mandates where user_id = p_user and status = 'unverified') then
+    return jsonb_build_object('error', 'mandate_reconcile_required', 'refs', (select jsonb_agg(provider_ref) from public.payment_mandates where user_id = p_user and status = 'unverified'));   -- the caller reads the provider's status and tries again
+  end if;
   if exists (select 1 from public.payment_transactions where user_id = p_user and gateway = 'razorpay' and payment_status in ('captured','partially_refunded') and captured_at > now() - interval '2 minutes') then
     return jsonb_build_object('error', 'recent_payment');                                                  -- measured from the CAPTURE time, not the order time
   end if;
@@ -576,7 +749,7 @@ begin
       insert into public.payment_mandate_events (mandate_id, event, detail) values (o.id, 'superseded', jsonb_build_object('by', p_ref));
     end loop;
   end if;
-  update public.payment_mandates set status = to_status, provider_status = p_provider_status, last_event_at = coalesce(p_event_at, last_event_at),       -- ordering uses the PROVIDER's event times only, never our own clock
+  update public.payment_mandates set status = to_status, provider_status = p_provider_status, last_event_at = coalesce(p_event_at, last_event_at), reconcile_required = false, reconciled_at = now(),       -- ordering uses the PROVIDER's event times only, never our own clock
          activated_at = case when to_status = 'active' then coalesce(activated_at, now()) else activated_at end,
          cancelled_at = case when to_status in ('cancelled','completed') then coalesce(cancelled_at, now()) else cancelled_at end,
          provider_confirmed_at = case when to_status in ('cancelled','completed') then coalesce(provider_confirmed_at, now()) else provider_confirmed_at end
@@ -590,7 +763,7 @@ end $$;
 /** Which mandate would a "turn off auto-renewal" act on? */
 create or replace function public.ccu_mandate_for_cancel(p_user uuid) returns jsonb language sql set search_path = public as $$
   select coalesce((select jsonb_build_object('ref', provider_ref, 'status', status) from public.payment_mandates
-                    where user_id = p_user and status in ('active','authenticated','pending','halted') order by created_at desc limit 1), 'null'::jsonb)
+                    where user_id = p_user and status in ('active','authenticated','pending','halted','unverified') order by case when status = 'unverified' then 1 else 0 end, created_at desc limit 1), 'null'::jsonb)
 $$;
 
 /** The result of asking the provider to cancel. The mandate is only marked cancelled once the provider says so. */
@@ -716,26 +889,329 @@ create or replace function public.ccu_unapplied() returns jsonb language sql set
     'disputes_open', coalesce((select jsonb_agg(jsonb_build_object('dispute_id', dispute_id, 'payment_id', payment_id, 'status', status, 'linked', linked, 'conflict', conflict)) from public.payment_disputes where status not in ('won','lost','closed') or conflict or not linked), '[]'::jsonb))
 $$;
 
+/** Every mandate of the account that a "turn off auto-renewal" must deal with (a legacy account can have more than one unverified reference). */
+create or replace function public.ccu_mandates_for_cancel(p_user uuid) returns jsonb language sql set search_path = public as $$
+  select coalesce((select jsonb_agg(jsonb_build_object('ref', provider_ref, 'status', status) order by created_at desc) from public.payment_mandates
+                    where user_id = p_user and status in ('active','authenticated','pending','halted','unverified') and provider_ref not like 'pending:%'), '[]'::jsonb)
+$$;
+
+/** Mandates whose status came from the old records and still has to be read from the provider (read-only at the provider). */
+create or replace function public.ccu_mandates_to_reconcile(p_limit int default 25, p_user uuid default null) returns jsonb language sql set search_path = public as $$
+  select coalesce((select jsonb_agg(jsonb_build_object('ref', provider_ref, 'user_id', user_id, 'status', status, 'evidence', evidence) order by created_at) from (
+           select provider_ref, user_id, status, evidence, created_at from public.payment_mandates
+            where reconcile_required and provider_ref not like 'pending:%' and (p_user is null or user_id = p_user) order by created_at limit greatest(p_limit, 1)) x), '[]'::jsonb)
+$$;
+
+/** The provider's own current status of a legacy mandate was read: record it. The provider is never modified by this. */
+create or replace function public.ccu_mandate_reconciled(p_ref text, p_provider_status text, p_found boolean, p_actor text) returns jsonb language plpgsql set search_path = public as $$
+declare m record; to_status text; sync jsonb; clash boolean := false;
+begin
+  select * into m from public.payment_mandates where gateway = 'razorpay' and provider_ref = p_ref for update;
+  if not found then return jsonb_build_object('unknown', true); end if;
+  if m.user_id is not null then perform public.ccu_lock_user(m.user_id); end if;
+  to_status := case when not p_found then 'cancelled'
+                    else case p_provider_status when 'active' then 'active' when 'authenticated' then 'authenticated' when 'pending' then 'pending' when 'halted' then 'halted'
+                                                when 'cancelled' then 'cancelled' when 'completed' then 'completed' when 'expired' then 'completed' when 'created' then 'abandoned' else null end end;
+  if to_status is null then
+    update public.payment_mandates set last_error = left('unrecognised provider status: ' || coalesce(p_provider_status, ''), 200) where id = m.id;
+    return jsonb_build_object('unrecognised', true, 'status', m.status);
+  end if;
+  if to_status in ('created','authenticated','active','pending') and m.user_id is not null
+     and exists (select 1 from public.payment_mandates where user_id = m.user_id and id <> m.id and status in ('created','authenticated','active','pending')) then
+    clash := true;                                                                                         -- two live references for one account: left for the administrator, nothing is guessed
+    update public.payment_mandates set provider_status = p_provider_status, last_error = 'another_open_mandate' where id = m.id;
+    insert into public.payment_mandate_events (mandate_id, event, detail) values (m.id, 'reconcile_conflict', jsonb_build_object('provider_status', p_provider_status));
+    return jsonb_build_object('conflict', true, 'status', m.status);
+  end if;
+  update public.payment_mandates set status = case when m.status = 'cancel_requested' and to_status in ('active','pending','authenticated') then m.status else to_status end,
+         provider_status = case when p_found then p_provider_status else 'not_found' end, reconcile_required = false, reconciled_at = now(), last_error = null,
+         cancelled_at = case when to_status in ('cancelled','completed') then coalesce(cancelled_at, now()) else cancelled_at end,
+         activated_at = case when to_status = 'active' then coalesce(activated_at, now()) else activated_at end where id = m.id;
+  insert into public.payment_mandate_events (mandate_id, event, detail) values (m.id, 'reconciled', jsonb_build_object('provider_status', p_provider_status, 'found', p_found, 'was', m.status, 'now', to_status));
+  if m.user_id is not null then sync := public.ccu_sync_web(m.user_id); end if;
+  perform public.ccu_audit(p_actor, 'mandate_reconciled', p_ref, jsonb_build_object('user_id', m.user_id, 'was', m.status, 'now', to_status, 'provider_status', p_provider_status, 'found', p_found));
+  return jsonb_build_object('status', to_status, 'was', m.status, 'user_id', m.user_id, 'sync', sync);
+end $$;
+
+/** An administrator's written decision to stop preserving an account's pre-migration paid-through date (for example: every payment behind it was refunded). The account is then recalculated from the ledger. */
+create or replace function public.ccu_admin_void_floor(p_user uuid, p_admin text, p_reason text) returns jsonb language plpgsql set search_path = public as $$
+declare fl record; before_exp timestamptz; sync jsonb;
+begin
+  if p_admin is null or length(trim(p_admin)) < 3 then raise exception 'ccu: administrator identity required'; end if;
+  if p_reason is null or length(trim(p_reason)) < 10 then raise exception 'ccu: a reason of at least 10 characters is required'; end if;
+  perform public.ccu_lock_user(p_user);
+  select * into fl from public.entitlement_floors where user_id = p_user and voided_at is null for update;
+  if not found then return jsonb_build_object('no_floor', true); end if;
+  select expiry_date into before_exp from public.user_subscriptions where user_id = p_user and platform = 'web';
+  update public.entitlement_floors set voided_at = now(), voided_reason = left(p_admin || ': ' || p_reason, 500) where id = fl.id;
+  sync := public.ccu_sync_web(p_user);
+  perform public.ccu_audit(p_admin, 'admin_floor_voided', p_user::text, jsonb_build_object('user_id', p_user, 'reason', p_reason, 'floor', fl.paid_through, 'before_expiry', before_exp, 'after', sync));
+  return jsonb_build_object('user_id', p_user, 'floor', fl.paid_through, 'before_expiry', before_exp, 'after', sync);
+end $$;
+
 -- ---------------------------------------------------------------- who may call these: the server key only
 do $$ declare f record; begin
   for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.proname in ('ccu_audit','ccu_lock_user','ccu_replay_web','ccu_sync_web','ccu_recompute_payment','ccu_mandate_charged','ccu_settle_payment','ccu_record_reversal','ccu_record_dispute',
               'ccu_begin_checkout','ccu_attach_checkout','ccu_fail_checkout','ccu_mandate_event','ccu_mandate_for_cancel','ccu_mandate_cancel_result','ccu_mandates_to_cleanup','ccu_mandate_cleanup_result',
-              'ccu_admin_recalc','ccu_admin_inspect_payment','ccu_unapplied','ccu_active_plan','ccu_expected_amount','ccu_resolve_owner','ccu_payment_failed') loop
+              'ccu_admin_recalc','ccu_admin_inspect_payment','ccu_unapplied','ccu_legacy_chain_end','ccu_mandates_for_cancel','ccu_mandates_to_reconcile','ccu_mandate_reconciled','ccu_admin_void_floor','ccu_reversal_invariant','ccu_active_plan','ccu_expected_amount','ccu_resolve_owner','ccu_payment_failed') loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
     if exists (select 1 from pg_roles where rolname = 'service_role') then execute format('grant execute on function %s to service_role', f.sig); end if;
   end loop;
 end $$;
 
--- ================================================================ 7. backfill: payments that already exist enter the ledger, then every affected website subscription is rebuilt from it
-insert into public.payment_periods (user_id, account_ref, gateway, payment_id, order_ref, tx_id, amount_paise, plan_version, captured_at, payment_status, status, reversal_status, reversed_paise)
-select t.user_id, t.account_ref, 'razorpay', t.transaction_id, t.order_id, t.id, t.amount_paise, t.plan_version, coalesce(t.captured_at, t.created_at), t.payment_status,
+-- ================================================================ 7. backfill: payments that already exist enter the ledger; existing paid time, grace and auto-renewal state are carried over
+-- 7a. payments (the capture time and its provenance were fixed in section 1: nothing here reads a live updated_at)
+insert into public.payment_periods (user_id, account_ref, gateway, payment_id, order_ref, tx_id, amount_paise, plan_version, captured_at, captured_at_basis, captured_at_estimated, legacy, payment_status, status, reversal_status, reversed_paise)
+select t.user_id, t.account_ref, 'razorpay', t.transaction_id, t.order_id, t.id, t.amount_paise, t.plan_version, t.captured_at, t.captured_at_basis, t.captured_at_estimated, true, t.payment_status,
        case when t.payment_status = 'refunded' then 'reversed' else 'valid' end,
        case when t.payment_status = 'refunded' then 'full' when t.payment_status = 'partially_refunded' then 'partial' else 'none' end, t.refunded_paise
   from public.payment_transactions t
- where t.gateway = 'razorpay' and t.transaction_id is not null and t.user_id is not null and t.payment_status in ('captured','partially_refunded','refunded')
+ where t.gateway = 'razorpay' and t.transaction_id is not null and t.user_id is not null and t.captured_at is not null and t.payment_status in ('captured','partially_refunded','refunded')
 on conflict (gateway, payment_id) do nothing;
 update public.payment_transactions t set applied_at = coalesce(t.applied_at, now()) where t.gateway = 'razorpay' and t.transaction_id is not null and exists (select 1 from public.payment_periods p where p.gateway = 'razorpay' and p.payment_id = t.transaction_id);
+
+-- 7b. entitlement floors: every account that HAD a website subscription row keeps the paid-through date it had (operator adjustments included).
+--     A row that was refunded or revoked keeps only what it already had (never more than the migration time). A running legacy grace period is carried over as it was.
+insert into public.entitlement_floors (user_id, account_ref, paid_through, grace_until, source, reason)
+select sn.user_id, (sn.row_data ->> 'account_ref')::uuid,
+       case when sn.row_data ->> 'subscription_status' in ('refunded','revoked') then least((sn.row_data ->> 'expiry_date')::timestamptz, (select at from public.ccu_migration_meta where key = 'payment_integrity_first_run'))
+            else (sn.row_data ->> 'expiry_date')::timestamptz end,
+       case when sn.row_data ->> 'subscription_status' = 'in_grace' and (sn.row_data ->> 'grace_until')::timestamptz > (select at from public.ccu_migration_meta where key = 'payment_integrity_first_run')
+            then (sn.row_data ->> 'grace_until')::timestamptz end,
+       'legacy_expiry', 'paid-through date that existed before the payment-integrity migration'
+  from public.ccu_legacy_subscription_snapshot sn
+ where sn.platform = 'web' and sn.user_id is not null and sn.row_data ->> 'expiry_date' is not null
+   and exists (select 1 from auth.users u where u.id = sn.user_id)
+   and not exists (select 1 from public.entitlement_floors f where f.user_id = sn.user_id);
+
+-- 7c. auto-renewal mandates. The old schema kept the provider subscription id on the website subscription row (and on each renewal payment) but there was no mandate record.
+--     Nothing here calls the provider and nothing is invented: the status is what the old row recorded, and anything that could still be charging is marked reconcile_required.
+insert into public.payment_mandates (user_id, account_ref, gateway, provider_ref, plan_id, status, provider_status, activated_at, cancelled_at, last_event_at, reconcile_required, evidence, source, created_at)
+select sn.user_id, (sn.row_data ->> 'account_ref')::uuid, 'razorpay', sn.row_data ->> 'purchase_reference', 'CCU_MONTHLY',
+       case sn.row_data ->> 'mandate_status' when 'active' then 'active' when 'pending' then 'pending' when 'halted' then 'halted' when 'cancelled' then 'cancelled' else 'unverified' end,
+       case sn.row_data ->> 'mandate_status' when 'none' then null else sn.row_data ->> 'mandate_status' end,
+       null,
+       case when sn.row_data ->> 'mandate_status' = 'cancelled' then coalesce((sn.row_data ->> 'last_event_at')::timestamptz, (sn.row_data ->> 'updated_at')::timestamptz) end,
+       null,
+       (sn.row_data ->> 'mandate_status') is distinct from 'cancelled',
+       case when sn.row_data ->> 'mandate_status' in ('active','pending','halted','cancelled') then 'legacy_row_' || (sn.row_data ->> 'mandate_status')
+            when (sn.row_data ->> 'auto_renew_status')::boolean then 'legacy_row_auto_renew_flag'
+            else 'legacy_row_' || coalesce(sn.row_data ->> 'mandate_status', 'none') end,
+       'legacy_backfill', coalesce((sn.row_data ->> 'created_at')::timestamptz, now())
+  from public.ccu_legacy_subscription_snapshot sn
+ where sn.platform = 'web' and sn.user_id is not null and sn.row_data ->> 'purchase_reference' ~ '^sub_[A-Za-z0-9]{6,40}$'
+   and exists (select 1 from auth.users u where u.id = sn.user_id)
+on conflict do nothing;
+-- ... and every other subscription id that appears on a charged renewal payment (a customer can have had more than one)
+insert into public.payment_mandates (user_id, account_ref, gateway, provider_ref, plan_id, status, reconcile_required, evidence, source, created_at)
+select x.user_id, x.user_id, 'razorpay', x.ref, 'CCU_MONTHLY', 'unverified', true,
+       case when x.last_charge >= (select at from public.ccu_migration_meta where key = 'payment_integrity_first_run') - interval '62 days' then 'recent_renewal' else 'renewal_history_only' end,
+       'legacy_backfill', x.first_seen
+  from (select s.user_id, s.order_id as ref, max(coalesce(t.captured_at, s.created_at)) as last_charge, min(s.created_at) as first_seen
+          from public.ccu_legacy_payment_snapshot s join public.payment_transactions t on t.id = s.payment_tx_id
+         where s.gateway = 'razorpay' and s.user_id is not null and s.transaction_id is not null and s.order_id ~ '^sub_[A-Za-z0-9]{6,40}$' and s.payment_status in ('captured','partially_refunded','refunded')
+           and exists (select 1 from auth.users u where u.id = s.user_id)
+         group by s.user_id, s.order_id) x
+ where not exists (select 1 from public.payment_mandates m where m.gateway = 'razorpay' and m.provider_ref = x.ref)
+on conflict do nothing;
+insert into public.payment_mandate_events (mandate_id, event, detail)
+select m.id, 'legacy_backfill', jsonb_build_object('status', m.status, 'evidence', m.evidence, 'reconcile_required', m.reconcile_required)
+  from public.payment_mandates m where m.source = 'legacy_backfill' and not exists (select 1 from public.payment_mandate_events e where e.mandate_id = m.id and e.event = 'legacy_backfill');
+
+-- 7d. rebuild every website subscription that has payments (floors keep what the account already had), then note what the ledger alone would have computed
 do $$ declare u uuid; begin
   for u in select distinct user_id from public.payment_periods where user_id is not null loop perform public.ccu_sync_web(u); end loop;
+end $$;
+update public.entitlement_floors f set computed_through = (select max(p.period_end) from public.payment_periods p where p.user_id = f.user_id and p.legacy and p.status = 'valid') where f.computed_through is null and f.voided_at is null;
+
+-- ================================================================ 8. the migration report (read-only): what changed for whom, measured against the snapshot taken before anything was touched
+create or replace view public.ccu_migration_report with (security_invoker = true) as
+with old as (select sn.user_id, (sn.row_data ->> 'expiry_date')::timestamptz as exp, sn.row_data ->> 'subscription_status' as st, (sn.row_data ->> 'grace_until')::timestamptz as gr from public.ccu_legacy_subscription_snapshot sn where sn.platform = 'web' and sn.user_id is not null),
+     cur as (select s.user_id, s.expiry_date as exp, s.subscription_status as st, s.grace_until as gr from public.user_subscriptions s where s.platform = 'web' and s.user_id is not null)
+select c.user_id, 'extended'::text as category, o.exp as old_expiry, c.exp as new_expiry, case when o.user_id is null then 'no website row before: payments that were never applied now give access' else 'paid-through date is later than before' end as detail
+  from cur c left join old o on o.user_id = c.user_id where c.exp is not null and (o.exp is null or c.exp > o.exp)
+union all
+select c.user_id, 'shortened', o.exp, c.exp, 'paid-through date is EARLIER than before: needs a documented reason' from cur c join old o on o.user_id = c.user_id where o.exp is not null and (c.exp is null or c.exp < o.exp)
+union all
+select c.user_id, 'unchanged', o.exp, c.exp, 'paid-through date kept' from cur c join old o on o.user_id = c.user_id where o.exp is not null and c.exp = o.exp
+union all
+select p.user_id, 'estimated_period', null::timestamptz, null::timestamptz, count(*) || ' historical payment(s) have an ESTIMATED capture time (' || string_agg(distinct p.captured_at_basis, ', ') || ')'
+  from public.payment_periods p where p.legacy and p.captured_at_estimated and p.user_id is not null group by p.user_id
+union all
+select m.user_id, 'mandate_requires_reconciliation', null, null, m.provider_ref || ' status=' || m.status || ' evidence=' || coalesce(m.evidence, '-') from public.payment_mandates m where m.reconcile_required and m.user_id is not null
+union all
+select c.user_id, 'legacy_grace_preserved', o.exp, c.exp, 'grace until ' || o.gr::text from cur c join old o on o.user_id = c.user_id where o.gr is not null and c.gr = o.gr
+union all
+select f.user_id, 'shortening_proposed_needs_review', f.paid_through, null, 'every payment behind this paid-through date was refunded; access kept until an administrator decides (ccu_admin_void_floor)'
+  from public.entitlement_floors f where f.voided_at is null and f.user_id is not null
+   and exists (select 1 from public.payment_periods p where p.user_id = f.user_id and p.legacy and p.status = 'reversed') and not exists (select 1 from public.payment_periods p where p.user_id = f.user_id and p.legacy and p.status = 'valid')
+union all
+select f.user_id, 'ledger_would_be_later_not_applied', f.paid_through, f.computed_through, 'the preserved date was kept; the ledger of the (partly estimated) payments alone would end later' from public.entitlement_floors f where f.voided_at is null and f.computed_through > f.paid_through
+union all
+select sn.user_id, 'duplicate_mandate_reference', null, null, (sn.row_data ->> 'purchase_reference') || ' is already recorded for another account' from public.ccu_legacy_subscription_snapshot sn
+  where sn.platform = 'web' and sn.row_data ->> 'purchase_reference' ~ '^sub_' and exists (select 1 from public.payment_mandates m where m.provider_ref = sn.row_data ->> 'purchase_reference' and m.user_id is distinct from sn.user_id)
+union all
+select s.user_id, 'duplicate_mandate_reference', null, null, s.order_id || ' appears on this account''s payments but its mandate belongs to another account' from public.ccu_legacy_payment_snapshot s
+  where s.gateway = 'razorpay' and s.user_id is not null and s.order_id ~ '^sub_[A-Za-z0-9]{6,40}$' and s.transaction_id is not null
+    and exists (select 1 from public.payment_mandates m where m.provider_ref = s.order_id and m.user_id is distinct from s.user_id)
+  group by s.user_id, s.order_id;
+revoke all on public.ccu_migration_report from anon, authenticated;
+
+-- ================================================================ 9. native billing (Google Play and App Store)
+-- The stores decide when a month starts and ends and what it costs: nothing here applies the website's calendar-month rule or the website's price.
+-- Each store ORDER (Google order id, Apple transaction id) is one row with the store's own expiry for it and the store's own price and currency (null = the store did not report one).
+-- A refund / void / revocation affects only its own order. The subscription row's expiry follows the store, and falls back to the latest still-valid order if one order is reversed.
+create table if not exists public.store_periods (
+  id            uuid primary key default gen_random_uuid(),
+  user_id       uuid references auth.users(id) on delete set null,
+  account_ref   uuid not null,
+  platform      text not null check (platform in ('google_play','apple')),
+  purchase_ref  text not null,                              -- Google purchase token / Apple originalTransactionId
+  order_id      text not null,                              -- Google order id / Apple transactionId
+  purchased_at  timestamptz,                                -- when the store says this order was purchased or renewed
+  period_end    timestamptz not null,                       -- the store's own expiry for this order
+  price_micros  bigint,                                     -- the store's reported price, millionths of a currency unit (null = not reported)
+  currency      text,
+  status        text not null default 'valid' check (status in ('valid','reversed')),
+  reversed_at   timestamptz,
+  reversal_kind text check (reversal_kind in ('refund','revoke','void')),
+  restored_at   timestamptz,                                -- when a refund of this order was itself reversed (an older reversal event can then never undo it)
+  created_at    timestamptz not null default now(),
+  unique (platform, order_id)
+);
+create index if not exists store_periods_user_idx on public.store_periods (user_id, platform, status);
+alter table public.store_periods add column if not exists restored_at timestamptz;
+alter table public.store_periods enable row level security;
+drop policy if exists store_periods_read_own on public.store_periods;
+create policy store_periods_read_own on public.store_periods for select to authenticated using (auth.uid() = user_id);
+revoke all on public.store_periods from anon;
+revoke insert, update, delete, truncate, references, trigger on public.store_periods from authenticated;
+grant select on public.store_periods to authenticated;
+
+create or replace function public.ccu_store_owner(p_platform text, p_ref text) returns uuid language sql set search_path = public as $$
+  select user_id from public.user_subscriptions where platform = p_platform and purchase_reference = p_ref limit 1
+$$;
+create or replace function public.ccu_store_load(p_user uuid, p_platform text) returns jsonb language sql set search_path = public as $$
+  select to_jsonb(s) from public.user_subscriptions s where s.user_id = p_user and s.platform = p_platform
+$$;
+
+/**
+ * Records one store order (once) and updates the subscription row, in ONE transaction. Compare-and-swap on the row version: a concurrent change makes it return conflict and the caller recalculates.
+ * p_period: {order_id, purchased_at, period_end, price_micros, currency, event_at, restore, reversed_kind}. reversed_kind records an order that was voided/refunded BEFORE we ever saw it paid (the notice arrived first):
+ * the order is stored already reversed, so verifying the purchase later cannot grant it.
+ * A row update whose event time is older than the row's last event is ignored (stale): an old notice never changes a newer state.
+ */
+create or replace function public.ccu_store_commit(p_user uuid, p_platform text, p_ref text, p_expected_version int, p_row jsonb, p_period jsonb, p_actor text default 'system')
+returns jsonb language plpgsql set search_path = public as $$
+declare cur record; per record; new_order boolean := false; restored boolean := false; out_row record; changed boolean := false; amt int := 0; ord text; order_reversed boolean := false; ev timestamptz;
+begin
+  if p_platform not in ('google_play','apple') then raise exception 'ccu: store platforms only'; end if;
+  perform public.ccu_lock_user(p_user);
+  if exists (select 1 from public.user_subscriptions where platform = p_platform and purchase_reference = p_ref and user_id is distinct from p_user) then
+    return jsonb_build_object('error', 'purchase_belongs_to_another_account');
+  end if;
+  if p_period is not null then
+    ord := p_period ->> 'order_id';
+    ev := (p_period ->> 'event_at')::timestamptz;
+    if exists (select 1 from public.store_periods where platform = p_platform and order_id = ord and user_id is distinct from p_user) then return jsonb_build_object('error', 'order_belongs_to_another_account'); end if;
+    insert into public.store_periods (user_id, account_ref, platform, purchase_ref, order_id, purchased_at, period_end, price_micros, currency, status, reversed_at, reversal_kind)
+    values (p_user, p_user, p_platform, p_ref, ord, (p_period ->> 'purchased_at')::timestamptz, (p_period ->> 'period_end')::timestamptz, (p_period ->> 'price_micros')::bigint, nullif(p_period ->> 'currency', ''),
+            case when p_period ->> 'reversed_kind' is not null then 'reversed' else 'valid' end, case when p_period ->> 'reversed_kind' is not null then coalesce(ev, now()) end, nullif(p_period ->> 'reversed_kind', ''))
+    on conflict (platform, order_id) do nothing returning * into per;
+    new_order := found;
+    if new_order then
+      amt := case when coalesce(p_period ->> 'currency', '') = 'INR' and (p_period ->> 'price_micros') is not null then round(((p_period ->> 'price_micros')::numeric) / 10000)::int else 0 end;
+      insert into public.payment_transactions (user_id, account_ref, gateway, transaction_id, order_id, amount_paise, payment_status, plan_id, purchase_reference, settlement_status, refunded_paise, kind, captured_at, captured_at_basis, captured_at_estimated, applied_at, store_price_micros, store_currency)
+      values (p_user, p_user, p_platform, ord, null, amt, case when p_period ->> 'reversed_kind' is not null then 'refunded' else 'captured' end, 'CCU_MONTHLY', p_ref, 'captured', case when p_period ->> 'reversed_kind' is not null then amt else 0 end, 'store',
+              coalesce((p_period ->> 'purchased_at')::timestamptz, now()), 'store_reported', false, now(), (p_period ->> 'price_micros')::bigint, nullif(p_period ->> 'currency', ''))
+      on conflict do nothing;
+    else
+      select * into per from public.store_periods where platform = p_platform and order_id = ord for update;
+      if per.status = 'reversed' and per.reversal_kind = 'refund' and coalesce((p_period ->> 'restore')::boolean, false) and ev is not null and ev > coalesce(per.reversed_at, '-infinity') then
+        update public.store_periods set status = 'valid', reversed_at = null, reversal_kind = null, restored_at = ev, period_end = greatest(period_end, (p_period ->> 'period_end')::timestamptz) where id = per.id;
+        update public.payment_transactions set payment_status = 'captured', refunded_paise = 0 where gateway = p_platform and transaction_id = ord;
+        restored := true;
+      elsif per.status = 'valid' and (p_period ->> 'period_end')::timestamptz > per.period_end then
+        update public.store_periods set period_end = (p_period ->> 'period_end')::timestamptz where id = per.id;                -- the store moved this order's expiry later (for example an extension)
+      end if;
+    end if;
+    select (status = 'reversed') into order_reversed from public.store_periods where platform = p_platform and order_id = ord;
+  end if;
+  if p_row is not null and not coalesce(order_reversed, false) then
+    select * into cur from public.user_subscriptions where user_id = p_user and platform = p_platform for update;
+    if found then
+      if cur.version is distinct from p_expected_version then return jsonb_build_object('conflict', true); end if;
+      if cur.last_event_at is not null and (p_row ->> 'last_event_at')::timestamptz < cur.last_event_at then
+        select * into out_row from public.user_subscriptions where id = cur.id;
+        perform public.ccu_audit(p_actor, 'store_commit_stale', p_ref, jsonb_build_object('platform', p_platform, 'order_id', ord, 'new_order', new_order));
+        return jsonb_build_object('ok', true, 'stale', true, 'new_order', new_order, 'restored', restored, 'changed', false, 'sub', to_jsonb(out_row));
+      end if;
+      update public.user_subscriptions set purchase_reference = p_ref, transaction_reference = coalesce(p_row ->> 'transaction_reference', transaction_reference),
+             subscription_status = p_row ->> 'subscription_status', mandate_status = p_row ->> 'mandate_status', auto_renew_status = (p_row ->> 'auto_renew_status')::boolean,
+             purchase_date = coalesce(purchase_date, (p_row ->> 'purchase_date')::timestamptz), expiry_date = (p_row ->> 'expiry_date')::timestamptz, grace_until = (p_row ->> 'grace_until')::timestamptz,
+             verification_status = p_row ->> 'verification_status', last_event_at = (p_row ->> 'last_event_at')::timestamptz, version = cur.version + 1
+       where id = cur.id returning * into out_row;
+      changed := cur.subscription_status is distinct from out_row.subscription_status or cur.expiry_date is distinct from out_row.expiry_date or cur.auto_renew_status is distinct from out_row.auto_renew_status or cur.grace_until is distinct from out_row.grace_until;
+    else
+      if p_expected_version is not null then return jsonb_build_object('conflict', true); end if;
+      insert into public.user_subscriptions (user_id, account_ref, platform, product_id, purchase_reference, transaction_reference, subscription_status, mandate_status, auto_renew_status, purchase_date, expiry_date, grace_until, verification_status, last_event_at, version)
+      values (p_user, p_user, p_platform, coalesce(p_row ->> 'product_id', 'CCU_MONTHLY'), p_ref, p_row ->> 'transaction_reference', p_row ->> 'subscription_status', p_row ->> 'mandate_status', (p_row ->> 'auto_renew_status')::boolean,
+              (p_row ->> 'purchase_date')::timestamptz, (p_row ->> 'expiry_date')::timestamptz, (p_row ->> 'grace_until')::timestamptz, p_row ->> 'verification_status', (p_row ->> 'last_event_at')::timestamptz, 1)
+      returning * into out_row;
+      changed := true;
+    end if;
+  else
+    select * into out_row from public.user_subscriptions where user_id = p_user and platform = p_platform;
+  end if;
+  perform public.ccu_audit(p_actor, 'store_commit', p_ref, jsonb_build_object('platform', p_platform, 'order_id', ord, 'new_order', new_order, 'restored', restored, 'changed', changed, 'order_reversed', coalesce(order_reversed, false)));
+  return jsonb_build_object('ok', true, 'new_order', new_order, 'restored', restored, 'changed', changed, 'order_reversed', coalesce(order_reversed, false), 'sub', case when out_row.id is null then null else to_jsonb(out_row) end);
+end $$;
+
+/**
+ * A refund / void / revocation. With an order id it reverses ONLY that order. Without one (a Google "subscription revoked" notice names the purchase token, not an order) it reverses the
+ * still-valid orders of that purchase token. A newer valid order keeps the account's access. Safe to repeat, and an event older than a later restoration of the order is ignored.
+ */
+create or replace function public.ccu_store_reverse(p_user uuid, p_platform text, p_order_id text, p_kind text, p_actor text default 'system', p_event_at timestamptz default null, p_ref text default null)
+returns jsonb language plpgsql set search_path = public as $$
+declare per record; cur record; best timestamptz; new_exp timestamptz; ended boolean := false; new_status text; n int := 0; ev timestamptz := coalesce(p_event_at, now());
+begin
+  if p_kind not in ('refund','revoke','void') then raise exception 'ccu: bad store reversal kind'; end if;
+  if p_order_id is null and p_ref is null then raise exception 'ccu: an order id or a purchase reference is required'; end if;
+  perform public.ccu_lock_user(p_user);
+  if exists (select 1 from public.store_periods where platform = p_platform and user_id is distinct from p_user and ((p_order_id is not null and order_id = p_order_id) or (p_order_id is null and purchase_ref = p_ref))) then
+    return jsonb_build_object('error', 'order_belongs_to_another_account');
+  end if;
+  if not exists (select 1 from public.store_periods where platform = p_platform and ((p_order_id is not null and order_id = p_order_id) or (p_order_id is null and purchase_ref = p_ref))) then
+    return jsonb_build_object('unknown_order', true, 'changed', false);
+  end if;
+  if not exists (select 1 from public.store_periods where platform = p_platform and status = 'valid' and ((p_order_id is not null and order_id = p_order_id) or (p_order_id is null and purchase_ref = p_ref))) then
+    return jsonb_build_object('duplicate', true, 'changed', false);
+  end if;
+  for per in select * from public.store_periods where platform = p_platform and status = 'valid' and ((p_order_id is not null and order_id = p_order_id) or (p_order_id is null and purchase_ref = p_ref)) for update loop
+    if per.restored_at is not null and ev <= per.restored_at then continue; end if;                       -- this reversal is older than the order's restoration
+    update public.store_periods set status = 'reversed', reversed_at = ev, reversal_kind = p_kind where id = per.id;
+    update public.payment_transactions set payment_status = 'refunded', refunded_paise = amount_paise where gateway = p_platform and transaction_id = per.order_id;
+    n := n + 1;
+  end loop;
+  if n = 0 then return jsonb_build_object('stale', true, 'changed', false); end if;
+  select max(period_end) into best from public.store_periods where user_id = p_user and platform = p_platform and status = 'valid';
+  select * into cur from public.user_subscriptions where user_id = p_user and platform = p_platform for update;
+  if found then
+    new_exp := case when best is null then least(coalesce(cur.expiry_date, now()), now()) else least(coalesce(cur.expiry_date, best), best) end;
+    ended := new_exp <= now();
+    new_status := case when ended then (case p_kind when 'refund' then 'refunded' else 'revoked' end) else cur.subscription_status end;
+    update public.user_subscriptions set expiry_date = new_exp, subscription_status = new_status, auto_renew_status = case when ended then false else auto_renew_status end,
+           grace_until = case when ended then null else grace_until end, version = version + 1 where id = cur.id;
+  end if;
+  perform public.ccu_audit(p_actor, 'store_reversal', coalesce(p_order_id, p_ref), jsonb_build_object('platform', p_platform, 'kind', p_kind, 'user_id', p_user, 'orders', n, 'ended', ended, 'expiry', new_exp));
+  return jsonb_build_object('changed', true, 'reversed_now', true, 'orders', n, 'ended', ended, 'expiry', new_exp, 'user_id', p_user);
+end $$;
+
+do $$ declare f record; begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'public' and p.proname in ('ccu_store_owner','ccu_store_load','ccu_store_commit','ccu_store_reverse') loop
+    execute format('revoke all on function %s from public, anon, authenticated', f.sig);
+    if exists (select 1 from pg_roles where rolname = 'service_role') then execute format('grant execute on function %s to service_role', f.sig); end if;
+  end loop;
 end $$;

@@ -13,6 +13,8 @@ export function fakeRazorpay() {
     async get(path) {
       s.calls.push(['GET', path]);
       if (s.readFailures > 0) { s.readFailures--; return res(false, 502, { error: { description: 'down' } }); }
+      const lst = path.match(/^\/payments\/([^/]+)\/refunds$/);
+      if (lst) { if (!s.payments[lst[1]]) return res(false, 404, { error: { description: 'not found' } }); const items = Object.values(s.refunds).filter((r) => r.payment_id === lst[1]); return res(true, 200, structuredClone({ entity: 'collection', count: items.length, items })); }
       const [, kind, key] = path.match(/^\/(\w+)\/([^/]+)$/) || [];
       const bag = { payments: s.payments, refunds: s.refunds, disputes: s.disputes, subscriptions: s.subs }[kind];
       return bag && bag[key] ? res(true, 200, structuredClone(bag[key])) : res(false, 404, { error: { description: 'not found' } });
@@ -125,3 +127,77 @@ export async function payLate(db, fp, w, userId, o = {}) {
   return { pay, result: r };
 }
 export const near = (assert, a, b, ms = 60000) => assert.ok(Math.abs(a - b) <= ms, `${new Date(a).toISOString()} should be within ${ms}ms of ${new Date(b).toISOString()}`);
+
+// ---------------------------------------------------------------------------------------------------------------- Google Play and App Store (fakes shaped like their server APIs)
+import * as storeflow from '../../supabase/functions/_shared/storeflow.mjs';
+export { storeflow };
+const clone = (x) => structuredClone(x);
+
+/**
+ * Stand-ins for the Play Developer API (purchases.subscriptionsv2.get) and the App Store Server API. They hold the STORE's side of the truth and the tests change it,
+ * exactly as the store would. A fake can only be as right as its reading of the documentation: these are not evidence that Google or Apple behave this way.
+ */
+export function fakeStores() {
+  const g = { tokens: {}, acks: [], reads: 0, readFailures: 0 }, a = { txs: {}, renewals: {}, reads: 0, readFailures: 0 };
+  const google = {
+    async subscription(token) {
+      g.reads++;
+      if (g.readFailures > 0) { g.readFailures--; return { ok: false, status: 502, data: null }; }
+      return g.tokens[token] ? { ok: true, status: 200, data: clone(g.tokens[token]) } : { ok: false, status: 404, data: null };
+    },
+    async acknowledge(product, token) { g.acks.push([product, token]); if (g.tokens[token]) g.tokens[token].acknowledgementState = 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED'; return true; },
+  };
+  const apple = {
+    async current(id) {
+      a.reads++;
+      if (a.readFailures > 0) { a.readFailures--; return null; }
+      const tx = a.txs[id]; if (!tx) return null;
+      const latest = Object.values(a.txs).filter((x) => x.originalTransactionId === tx.originalTransactionId).sort((x, y) => y.purchaseDate - x.purchaseDate)[0];
+      return { tx: clone(latest), renewal: a.renewals[tx.originalTransactionId] ? clone(a.renewals[tx.originalTransactionId]) : null, originalId: tx.originalTransactionId };
+    },
+    async transaction(id) { a.reads++; return a.txs[id] ? clone(a.txs[id]) : null; },
+  };
+  /** A Google subscription purchase token. state: ACTIVE | CANCELED | IN_GRACE_PERIOD | ON_HOLD | EXPIRED. price: {code, units, nanos} or null (not reported). */
+  g.sub = (token, o = {}) => {
+    const t = g.tokens[token] || { kind: 'androidpublisher#subscriptionPurchaseV2', startTime: new Date(o.start ?? Date.now()).toISOString(), acknowledgementState: 'ACKNOWLEDGEMENT_STATE_PENDING', externalAccountIdentifiers: { obfuscatedExternalAccountId: o.account }, lineItems: [{ productId: 'ccu_monthly', autoRenewingPlan: {} }] };
+    const li = t.lineItems[0];
+    if (o.account !== undefined) t.externalAccountIdentifiers.obfuscatedExternalAccountId = o.account;
+    if (o.state) t.subscriptionState = 'SUBSCRIPTION_STATE_' + o.state;
+    if (o.expiry !== undefined) li.expiryTime = new Date(o.expiry).toISOString();
+    if (o.order) { li.latestSuccessfulOrderId = o.order; t.latestOrderId = o.order; }
+    if (o.autoRenew !== undefined) li.autoRenewingPlan.autoRenewEnabled = o.autoRenew;
+    if ('price' in o) { if (o.price === null) delete li.autoRenewingPlan.recurringPrice; else li.autoRenewingPlan.recurringPrice = { currencyCode: o.price.code, units: String(o.price.units), nanos: o.price.nanos ?? 0 }; }
+    g.tokens[token] = t; return t;
+  };
+  /** An Apple transaction. All transactions with the same originalTransactionId are one subscription. */
+  a.tx = (id, o = {}) => {
+    const t = { transactionId: id, originalTransactionId: o.original ?? id, productId: 'ccu_monthly', purchaseDate: o.purchased ?? Date.now(), expiresDate: o.expiry, appAccountToken: o.account, environment: 'Sandbox', ...(o.price !== undefined ? { price: o.price, currency: o.currency } : {}) };
+    if (o.revoked) { t.revocationDate = o.revoked; t.revocationReason = o.reason ?? 0; }
+    const prev = a.txs[id]; for (const k of Object.keys(t)) if (t[k] === undefined) delete t[k];
+    if (prev) { for (const k of ['purchaseDate', 'expiresDate', 'originalTransactionId']) if (!(k === 'purchaseDate' ? 'purchased' in o : k === 'expiresDate' ? 'expiry' in o : 'original' in o)) delete t[k]; }   // an update changes only what it names
+    a.txs[id] = { ...(prev || {}), ...t }; return a.txs[id];
+  };
+  a.renewal = (original, o = {}) => { a.renewals[original] = { originalTransactionId: original, autoRenewStatus: o.autoRenew ? 1 : 0, ...(o.grace ? { gracePeriodExpiresDate: o.grace } : {}), ...(o.retry ? { isInBillingRetryPeriod: true } : {}) }; return a.renewals[original]; };
+  return { google, apple, g, a };
+}
+
+/** storeflow's dependencies, wired to a real database and the fake stores. setNow(ms) controls the clock. */
+export function wireStore(db, fs, extra = {}) {
+  const sent = [], alerts = []; let clock = null;
+  const deps = {
+    rpc: db.rpc, google: fs.google, apple: fs.apple,
+    notify: async (userId, kind, o) => { sent.push({ userId, kind, ...o }); },
+    alertAdmins: async (subject, text) => { alerts.push({ subject, text }); },
+    audit: async (actor, action, target, detail) => { await db.q(`insert into access_audit_log (actor, action, target, detail) values ($1,$2,$3,$4)`, [actor, action, target, JSON.stringify(detail || {})]); },
+    cfg: async () => ({ planId: 'CCU_MONTHLY', graceDays: 3 }), now: () => clock ?? Date.now(),
+    events: {
+      async begin(key, type) { const r = await db.q(`insert into payment_events (event_key, gateway, event_type) values ($1,$2,$3) on conflict do nothing returning 1`, [key, key.split(':')[0], type]); if (r.length) return { duplicate: false }; const p = await db.q(`select processed_at from payment_events where event_key=$1`, [key]); return { duplicate: !!p[0]?.processed_at }; },
+      async finish(key, outcome) { await db.q(`update payment_events set processed_at = now(), outcome = $2 where event_key = $1`, [key, outcome]); },
+      async fail(key, why) { await db.q(`update payment_events set processed_at = null, outcome = $2 where event_key = $1`, [key, 'failed:' + why]); },
+    },
+    ...extra,
+  };
+  const google = (messageId, data) => storeflow.handleGoogleMessage(deps, { messageId, data });
+  const apple = (uuid, notificationType, info, signedDateMs) => storeflow.handleAppleNotification(deps, { uuid, notificationType, signedDateMs, info });
+  return { deps, sent, alerts, setNow: (ms) => { clock = ms; }, flow: storeflow, google, apple };
+}

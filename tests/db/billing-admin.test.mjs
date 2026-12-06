@@ -145,16 +145,17 @@ test('20. admin actions are narrow and audited: reconcile, inspect, recalculate,
   // reason required
   assert.equal((await w.flow.adminRevokePayment(w.deps, { paymentId: p[0].id, admin, reason: 'no' })).status, 400);
   // evidence: the provider shows the money returned (a refund whose webhook we never received)
-  fp.state.payments[p[0].id].amount_refunded = PRICE;
+  const realRefund = fp.state.refund(p[0].id);                                             // the provider's real refund object: it has its own refund id
   const rv = await w.flow.adminRevokePayment(w.deps, { paymentId: p[0].id, admin, reason: 'provider shows full refund; the webhook was missed' });
   assert.equal(rv.status, 200); assert.equal(rv.body.result, 'revoked');
   assert.deepEqual((await periods(db, u)).map((x) => x.status), ['reversed', 'valid', 'valid'], 'only that payment\'s month');
   near(assert, await expiryOf(db, u), addMonth(addMonth(Date.now())));
   const rev = (await db.q(`select actor, target, detail from access_audit_log where action='reversal_applied' and target=$1`, [p[0].id]))[0];
   assert.equal(rev.actor, admin); assert.equal(rev.detail.user_id, u); assert.match(rev.detail.reason, /webhook was missed/);
+  assert.equal((await db.q(`select reversal_id from payment_reversals where payment_id=$1`, [p[0].id])).map((x) => x.reversal_id).join(), realRefund.id, 'recorded under the provider\'s REAL refund id, never a synthetic one');
   assert.equal((await w.flow.adminRevokePayment(w.deps, { paymentId: p[0].id, admin, reason: 'running it a second time must do nothing' })).body.result, 'already_reflected');
   // partial evidence: partial only
-  fp.state.payments[p[1].id].amount_refunded = 20000;
+  fp.state.refund(p[1].id, { amount: 20000 });
   assert.equal((await w.flow.adminRevokePayment(w.deps, { paymentId: p[1].id, admin, reason: 'provider shows a partial refund' })).body.result, 'partially_reversed');
   assert.equal((await periods(db, u))[1].status, 'valid');
   // a payment we never recorded can never be granted by hand; neither can one with the wrong amount or a failed one

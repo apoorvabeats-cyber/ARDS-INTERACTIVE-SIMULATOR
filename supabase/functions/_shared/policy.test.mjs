@@ -91,7 +91,7 @@ test('11 legally required reversals and chargebacks can still be recorded', () =
   assert.equal(rf.type, 'refund_update'); assert.equal(rf.status, 'processed');
   assert.equal(normaliseRazorpay({ event: 'payment.dispute.lost', payload: { dispute: { entity: { id: 'disp_1', payment_id: 'pay_1' } } } })[0].type, 'dispute');
   const flow = read('../_shared/payflow.mjs'); assert.match(flow, /ccu_record_reversal/); assert.match(flow, /ccu_record_dispute/);       // behaviour: tests/db/reversals.test.mjs
-  assert.match(read('../_shared/storeio.ts'), /reversal/);
+  assert.match(read('../_shared/storeflow.mjs'), /ccu_store_reverse|reverseStoreOrder/); assert.match(read('../_shared/payio.ts'), /reversal/);   // store reversals: storeflow.mjs -> SQL ccu_store_reverse (behaviour: tests/db/store-billing.test.mjs)
   assert.match(read('../../../critical-care-universe/admin/index.html'), /provider or an app store requires/);
 });
 test('12 beta and the 15-minute trial are unchanged by the payment policy', () => {

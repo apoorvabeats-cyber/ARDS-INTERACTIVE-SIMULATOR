@@ -26,8 +26,11 @@ test('existing production rows are kept; captured payments enter the ledger (inc
   const ps = await db.q(`select payment_id, status from payment_periods order by captured_at`);
   assert.deepEqual(ps.map((x) => [x.payment_id, x.status]), [['pay_a1', 'valid'], ['pay_a2', 'valid'], ['pay_b1', 'reversed']]);
   const subA = (await db.q(`select expiry_date, subscription_status from user_subscriptions where user_id=$1 and platform='web'`, [a]))[0];
-  const p1 = Date.now() - 10 * DAY; const expected = addMonth(addMonth(p1));                             // two consecutive months from the first payment
-  assert.ok(Math.abs(new Date(subA.expiry_date).getTime() - expected) < 5000, 'rebuilt from the ledger: both months count');
+  assert.ok(Math.abs(new Date(subA.expiry_date).getTime() - (Date.now() + 20 * DAY)) < 60000, 'the paid-through date the account already had (+20 days) is PRESERVED: the migration does not overwrite an existing valid expiry');
+  const rep = await db.q(`select category from ccu_migration_report where user_id=$1`, [a]);
+  assert.ok(rep.some((x) => x.category === 'ledger_would_be_later_not_applied'), 'the report says the ledger would give a later date, and that it was NOT applied');
+  assert.ok(rep.some((x) => x.category === 'unchanged'), 'the report lists the account as unchanged');
+  assert.equal((await db.q(`select count(*)::int n from payment_periods where legacy`))[0].n, 3, 'the three legacy payments are in the ledger, marked legacy');
   assert.equal(subA.subscription_status, 'active');
   assert.equal((await db.q(`select count(*)::int n from user_subscriptions where user_id=$1`, [a]))[0].n, 1);
   assert.equal((await db.q(`select count(*)::int n from payment_transactions where applied_at is null`))[0].n, 0);

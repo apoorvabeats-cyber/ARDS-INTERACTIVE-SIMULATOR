@@ -1,7 +1,7 @@
 // Google Play and Apple App Store server calls. Server only. Purchase state always comes from the store's own API over TLS,
 // never from the app and never from a notification's contents. Credentials come from Edge Function secrets and are never logged.
-import { env, db, audit } from "./server.ts";
-import { applyToSub, claimCapture, loadCfg, notify } from "./payio.ts";
+import { env, audit } from "./server.ts";
+import { loadCfg, notify, rpc, alertAdmins, events } from "./payio.ts";
 
 const b64u = (b: ArrayBuffer | Uint8Array | string) => { const u = typeof b === "string" ? new TextEncoder().encode(b) : new Uint8Array(b); let s = ""; for (const c of u) s += String.fromCharCode(c); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
 const pem = (p: string) => Uint8Array.from(atob(p.replace(/-----[A-Z ]+-----/g, "").replace(/\s+/g, "")), (c) => c.charCodeAt(0));
@@ -60,20 +60,20 @@ export async function appleSubscriptionByTransaction(transactionId: string) {
   return null;
 }
 
-/** Common tail for both stores: bind to the account, record the transaction once, apply the mapped event, notify. */
-export async function settleStore(o: { userId: string; platform: "google_play" | "apple"; ref: string; mapped: any; actor: string }) {
-  const m = o.mapped;
-  if (m.type === "ignore") return { ok: false, error: m.reason ?? "ignored" };
-  const { data: other } = await db!.from("user_subscriptions").select("user_id").eq("platform", o.platform).eq("purchase_reference", o.ref).maybeSingle();
-  if (other && other.user_id !== o.userId) return { ok: false, error: "purchase_belongs_to_another_account" };
-  const cfg = await loadCfg();
-  if (m.type === "payment_captured" && m.orderId) {
-    const c = await claimCapture({ userId: o.userId, gateway: o.platform, paymentId: String(m.orderId), orderId: null, amountPaise: cfg.pricePaise, method: o.platform, planId: cfg.planId });
-    if (c) await notify(o.userId, "success", { amountPaise: cfg.pricePaise, expiry: m.expiryMs ? new Date(m.expiryMs).toISOString() : null });
-  }
-  const { sub } = await applyToSub(o.userId, o.platform, o.ref, { type: m.type, expiryMs: m.expiryMs, autoRenew: m.autoRenew, paymentId: m.orderId });
-  await audit(o.actor, "store_event:" + m.type, o.ref, { platform: o.platform });
-  if (m.type === "refunded" || m.type === "revoked") await notify(o.userId, "reversal", { amountPaise: cfg.pricePaise });
-  if (m.type === "expired") await notify(o.userId, "expiry");
-  return { ok: true, sub };
+/** The one decoded transaction with this exact id (a refunded OLDER transaction is only visible this way). */
+export async function appleTransaction(transactionId: string) {
+  const t = await appleGet("/inApps/v1/transactions/" + encodeURIComponent(transactionId));
+  return t.ok ? decodeJws(t.data.signedTransactionInfo) : null;
+}
+
+/** Everything storeflow.mjs needs, wired to the real database and the real stores. */
+export function storeDeps() {
+  return {
+    rpc, notify, alertAdmins, audit, events,
+    cfg: async () => { const c = await loadCfg(); return { planId: c.planId, graceDays: c.graceDays }; },
+    now: () => Date.now(),
+    googleProduct: env("GOOGLE_PRODUCT_ID") || undefined, appleProduct: env("APPLE_PRODUCT_ID") || undefined,
+    google: { subscription: googleSubscription, acknowledge: googleAcknowledge },
+    apple: { current: appleSubscriptionByTransaction, transaction: appleTransaction },
+  };
 }

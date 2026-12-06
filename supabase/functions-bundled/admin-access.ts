@@ -184,7 +184,10 @@ function applyEvent({ sub, seen = new Set(), event, now, cfg }) {
       s.subscription_status = "active"; s.verification_status = "verified"; s.grace_until = null;
       s.expiry_date = iso(to); s.purchase_date = s.purchase_date || iso(nowMs); s.transaction_reference = event.paymentId || s.transaction_reference;
       if (event.autoRenew === true) { s.auto_renew_status = true; s.mandate_status = "active"; }
-      if (event.autoRenew === false && s.mandate_status !== "active") { s.auto_renew_status = false; s.mandate_status = "none"; }   // a one-time payment never creates a mandate
+      if (event.autoRenew === false) {
+        if (s.platform === "web") { if (s.mandate_status !== "active") { s.auto_renew_status = false; s.mandate_status = "none"; } }   // website: a one-time payment never creates a mandate, and it never switches a live mandate off (the provider's cancel does)
+        else { s.auto_renew_status = false; s.mandate_status = s.mandate_status === "none" ? "none" : "cancelled"; }                    // a store that reports auto-renew OFF is believed: access stays until the store's own expiry, and nothing re-enables it
+      }
       return { sub: s };
     }
     case "pending": s.subscription_status = s.subscription_status === "active" ? "active" : "pending"; if (s.mandate_status === "none" && event.autoRenew) s.mandate_status = "pending"; return { sub: s };
@@ -384,10 +387,19 @@ async function sha256Hex(text) {
 
 
 
+/** Tells the person and the administrators what a recorded reversal did. A PARTIAL refund never shortens access, and the email says so. */
+async function reversalFollowUp(deps, r, what) {
+  if (!r || !r.user_id) return;
+  if (r.changed) await deps.notify(r.user_id, r.full ? "reversal" : "partial_reversal", { amountPaise: r.reversed_paise });
+  if (r.changed && r.partial) await deps.alertAdmins("Partial refund on " + what.paymentId, `A partial refund (${r.reversed_paise} paise counted in total, ${what.ref}) was recorded on payment ${what.paymentId}. Access is NOT shortened automatically: a partial refund does not by itself end a month. Review in the admin Payments tab.`);
+  if (r.over_capture) await deps.alertAdmins("Refunds exceed the captured amount on " + what.paymentId, `The provider's refunds on payment ${what.paymentId} add up to more than was captured. Only the captured amount is counted. Review in the admin Payments tab (${what.ref}).`);
+  if (r.floor?.lowered) await deps.alertAdmins("Paid-through date lowered on " + what.paymentId, `A verified full reversal of a payment made before the migration lowered the account's preserved paid-through date from ${r.floor.from} to ${r.floor.to} (${what.ref}). It is recorded in the audit log.`);
+}
+
 const need = (r, what) => { if (!r || !r.ok) throw new Error("gateway_read_failed:" + what); return r.data; };
 
 /** ---------------------------------------------------------------- checkout */
-async function beginCheckout(deps, { userId, email, mode, body }) {
+async function beginCheckout(deps, { userId, email, mode, body }, opts = {}) {
   if (mode !== "one_time" && mode !== "auto_renew") return { status: 400, body: { error: "bad_mode" } };
   const plan = await deps.rpc("ccu_active_plan");
   if (!plan) return { status: 409, body: { error: "plan_not_available" } };
@@ -399,6 +411,10 @@ async function beginCheckout(deps, { userId, email, mode, body }) {
   }
   const r = await deps.rpc("ccu_begin_checkout", { p_user: userId, p_mode: mode, p_amount: plan.price_paise, p_plan_id: plan.plan_id, p_plan_version: plan.version, p_terms_version: termsVersion || TERMS_VERSION, p_consent_version: consentVersion, p_consent_sha: consentSha });
   for (const ref of r.stale_mandates ?? []) await cancelAtProvider(deps, ref, false);                          // best effort: a subscription nobody paid for
+  if (r.error === "mandate_reconcile_required" && !opts.reconciled) {                                           // a migrated account: read the provider's status for its old reference(s), then decide again
+    await reconcileMandates(deps, { userId, actor: "system:checkout" });
+    return beginCheckout(deps, { userId, email, mode, body }, { reconciled: true });
+  }
   if (r.error) return { status: 409, body: { error: r.error } };
   const common = { name: "Critical Care Universe", currency: "INR", prefill_email: email };
   if (r.reuse) {
@@ -443,6 +459,7 @@ async function settleRazorpayPayment(deps, o) {
     p_provider_start: hint?.start ?? null, p_provider_end: hint?.end ?? null, p_actor: o.actor, p_reason: o.reason ?? null });
   for (const x of res.extra_mandates ?? []) await cancelAtProvider(deps, x.ref, true);                           // a second live mandate: end it so the person is never billed twice
   if (res.status === "applied" || res.status === "recovered") await deps.notify(exp.user_id, "success", { amountPaise: pay.amount, expiry: res.sync?.expiry });
+  if (res.reversal?.changed) await reversalFollowUp(deps, res.reversal, { paymentId: o.paymentId, ref: "applied at settlement" });         // a refund that arrived before its payment
   return { ok: true, status: res.status, userId: exp.user_id, expiry: res.sync?.expiry ?? null };
 }
 
@@ -460,18 +477,51 @@ async function cancelAtProvider(deps, ref, atCycleEnd) {
   return { ok, providerStatus };
 }
 
-/** The person turned auto-renewal off. The mandate is marked cancelled ONLY after the provider confirms; a failure leaves it active and can simply be retried. */
-async function cancelAutoRenew(deps, { userId, actor }) {
-  const m = await deps.rpc("ccu_mandate_for_cancel", { p_user: userId });
-  if (!m) return { status: 409, body: { error: "no_auto_renew" } };
-  let r = await deps.provider.post("/subscriptions/" + encodeURIComponent(m.ref) + "/cancel", { cancel_at_cycle_end: 1 });
-  if (!r.ok && r.status === 400) r = await deps.provider.post("/subscriptions/" + encodeURIComponent(m.ref) + "/cancel", { cancel_at_cycle_end: 0 });       // no billing cycle yet (nothing charged)
+/** Stops ONE subscription at the provider for a person's own cancel. A reference the provider has never heard of (404) is already gone. Returns { ok, status, error }. */
+async function cancelOne(deps, ref) {
+  let r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 1 });
+  if (!r.ok && r.status === 400) r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 0 });       // no billing cycle yet (nothing charged)
   let ok = r.ok, st = r.data?.status ?? null, err = ok ? null : (r.data?.error?.description || "provider_error");
-  if (!ok) { const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(m.ref)); if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; st = g.data.status; err = null; } }
-  const res = await deps.rpc("ccu_mandate_cancel_result", { p_user: userId, p_ref: m.ref, p_ok: ok, p_provider_status: st, p_error: err, p_actor: actor });
-  if (!ok) return { status: 502, body: { error: "gateway_error" } };
-  await deps.notify(userId, "cancelled", { expiry: res.sync?.expiry });
-  return { status: 200, body: { ok: true, accessUntil: res.sync?.expiry ?? null, mandate: res.status } };
+  if (!ok) {
+    const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
+    if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; st = g.data.status; err = null; }
+    else if (!g.ok && g.status === 404) { ok = true; st = "cancelled"; err = null; }                              // the provider has no such subscription: nothing can bill it
+  }
+  return { ok, st, err };
+}
+
+/**
+ * The person turned auto-renewal off. EVERY open mandate of the account is dealt with (a migrated legacy account can carry more than one unverified reference).
+ * Each is marked cancelled ONLY after the provider confirms; a failure leaves that one open and the whole call can simply be retried.
+ */
+async function cancelAutoRenew(deps, { userId, actor }) {
+  const list = (await deps.rpc("ccu_mandates_for_cancel", { p_user: userId })) ?? [];
+  if (!list.length) return { status: 409, body: { error: "no_auto_renew" } };
+  let failed = 0, last = null;
+  for (const m of list) {
+    const c = await cancelOne(deps, m.ref);
+    const res = await deps.rpc("ccu_mandate_cancel_result", { p_user: userId, p_ref: m.ref, p_ok: c.ok, p_provider_status: c.st, p_error: c.err, p_actor: actor });
+    if (!c.ok) failed++; else last = res;
+  }
+  if (failed) return { status: 502, body: { error: "gateway_error", remaining: failed } };
+  await deps.notify(userId, "cancelled", { expiry: last?.sync?.expiry });
+  return { status: 200, body: { ok: true, accessUntil: last?.sync?.expiry ?? null, mandate: last?.status ?? "cancelled" } };
+}
+
+/**
+ * Legacy mandates (reconstructed by the migration from old rows) have an UNVERIFIED status. This reads the provider's own current status (read only, nothing at the provider changes)
+ * and records it. userId limits it to one account (used before a new auto-renew checkout).
+ */
+async function reconcileMandates(deps, { userId, limit = 25, actor = "system:reconcile" } = {}) {
+  const list = (await deps.rpc("ccu_mandates_to_reconcile", { p_limit: limit, p_user: userId ?? null })) ?? [];
+  const out = [];
+  for (const m of list) {
+    const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(m.ref));
+    if (!g.ok && g.status !== 404) { out.push({ ref: m.ref, result: "provider_unreachable" }); continue; }          // try again later; nothing is guessed
+    const r = await deps.rpc("ccu_mandate_reconciled", { p_ref: m.ref, p_provider_status: g.ok ? String(g.data?.status ?? "") : null, p_found: g.ok, p_actor: actor });
+    out.push({ ref: m.ref, result: r.conflict ? "conflict" : r.unrecognised ? "unrecognised" : r.status });
+  }
+  return out;
 }
 
 async function cleanupMandates(deps) {
@@ -486,10 +536,9 @@ async function handleRefundEvent(deps, ev) {
   const rf = need(await deps.provider.get("/refunds/" + encodeURIComponent(ev.refundId)), "refund");                      // the provider's own current state, not the webhook's
   if (rf.payment_id !== ev.paymentId) return "refund_payment_mismatch";
   const r = await deps.rpc("ccu_record_reversal", { p_gateway: "razorpay", p_reversal_id: rf.id, p_kind: "refund", p_payment_id: rf.payment_id, p_amount: rf.amount, p_status: rf.status, p_event_at: null, p_actor: "gateway:razorpay" });
-  if (r.changed && r.user_id) await deps.notify(r.user_id, "reversal", { amountPaise: r.reversed_paise });
-  if (r.changed && r.partial) await deps.alertAdmins("Partial refund on " + rf.payment_id, `Razorpay reports a partial refund (${rf.amount} paise, refund ${rf.id}) on payment ${rf.payment_id}. Access is NOT shortened automatically: a partial refund does not by itself end a month. Review in the admin Payments tab.`);
+  await reversalFollowUp(deps, r, { paymentId: rf.payment_id, ref: "refund " + rf.id });
   if (r.pending_payment) return "reversal_waiting_for_payment";
-  return r.changed ? (r.full ? "refunded" : r.partial ? "partially_refunded" : "refund_pending") : "refund_unchanged";
+  return r.changed ? (r.full ? "refunded" : r.partial ? "partially_refunded" : "refund_pending") : r.new ? "refund_" + String(rf.status) : "refund_unchanged";
 }
 
 async function handleDisputeEvent(deps, ev, eventId) {
@@ -502,7 +551,7 @@ async function handleDisputeEvent(deps, ev, eventId) {
   if (r.duplicate) return "duplicate_dispute_event";
   if (r.alert) await deps.alertAdmins("Dispute " + ev.eventName.replace("payment.dispute.", "") + ": " + d.id, `Razorpay reports dispute ${d.id} on payment ${d.payment_id} (status ${d.status}, phase ${d.phase ?? "n/a"}, amount ${d.amount ?? "n/a"} paise${r.linked ? "" : ", payment NOT found in our records"}${r.conflict ? ", CONFLICTING final outcomes" : ""}). Respond-by: ${ts(d.respond_by) ?? "n/a"}. Open the admin Payments tab to inspect.`);
   const rev = r.reversal;
-  if (rev?.changed && rev.user_id) await deps.notify(rev.user_id, "reversal", { amountPaise: rev.reversed_paise });
+  if (rev?.changed) await reversalFollowUp(deps, rev, { paymentId: d.payment_id, ref: "dispute " + d.id });
   return "dispute_" + d.status + (rev?.changed ? "_reversed" : "");
 }
 
@@ -563,20 +612,31 @@ async function adminReconcilePayment(deps, { paymentId, admin, reason }) {
   return { status: 200, body: { ok: true, result: r.status, expiry: r.expiry } };
 }
 
-/** Revoke only what the PROVIDER confirms was returned: the payment's real refunded amount, minus what refund events already recorded. */
+/**
+ * An administrator asks us to reflect refunds the provider has ALREADY made (a missed or late webhook). Nothing is invented: the provider's own refund list for the payment is read and
+ * every refund is recorded under its REAL refund id, exactly as the webhook would have recorded it, so a webhook arriving later is the same refund and is counted once.
+ * (Changing an account's date by hand is a different, separately audited action: floor_void. It never creates a refund record.)
+ */
 async function adminRevokePayment(deps, { paymentId, admin, reason }) {
   if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
-  const pay = need(await deps.provider.get("/payments/" + encodeURIComponent(paymentId)), "payment");
-  const refunded = Number.isInteger(pay.amount_refunded) ? pay.amount_refunded : 0;
-  if (refunded <= 0) return { status: 409, body: { error: "no_provider_evidence" } };
   const insp = await deps.rpc("ccu_admin_inspect_payment", { p_payment_id: paymentId, p_admin: admin });
   if (!insp.found) return { status: 404, body: { error: "unknown_payment" } };
-  const others = (insp.reversals ?? []).filter((x) => x.reversal_id !== "admin:" + paymentId).reduce((a, x) => a + (x.counted_paise || 0), 0);
-  const mine = (insp.reversals ?? []).filter((x) => x.reversal_id === "admin:" + paymentId).reduce((a, x) => a + (x.counted_paise || 0), 0);
-  const delta = Math.max(0, Math.min(refunded, pay.amount) - others);                                       // only what the provider returned and our records do not already show
-  if (delta === mine) return { status: 200, body: { ok: true, result: "already_reflected" } };
-  const r = await deps.rpc("ccu_record_reversal", { p_gateway: "razorpay", p_reversal_id: "admin:" + paymentId, p_kind: "refund", p_payment_id: paymentId, p_amount: delta, p_status: "processed", p_event_at: null, p_actor: admin, p_reason: reason });
-  return { status: 200, body: { ok: true, result: r.full ? "revoked" : "partially_reversed", reversed_paise: r.reversed_paise } };
+  const pay = need(await deps.provider.get("/payments/" + encodeURIComponent(paymentId)), "payment");
+  const list = need(await deps.provider.get("/payments/" + encodeURIComponent(paymentId) + "/refunds"), "refunds");
+  const items = (Array.isArray(list?.items) ? list.items : []).filter((x) => x && /^rfnd_[A-Za-z0-9]{6,60}$/.test(String(x.id)) && x.payment_id === paymentId);
+  if (!items.length) return { status: 409, body: { error: "no_provider_evidence" } };
+  let last = null, changed = false;
+  for (const rf of items) {
+    const r = await deps.rpc("ccu_record_reversal", { p_gateway: "razorpay", p_reversal_id: rf.id, p_kind: "refund", p_payment_id: paymentId, p_amount: rf.amount, p_status: rf.status, p_event_at: null, p_actor: admin, p_reason: reason });
+    changed = changed || !!r.changed || !!r.new;
+    last = r;
+    await reversalFollowUp(deps, r, { paymentId, ref: "refund " + rf.id });
+  }
+  const processed = items.filter((x) => x.status === "processed").reduce((a, x) => a + (x.amount || 0), 0);
+  const mismatch = Number.isInteger(pay.amount_refunded) && pay.amount_refunded !== processed;                    // the payment says more (or less) was returned than its refund list: surfaced, never guessed
+  await deps.audit?.(admin, "admin_refunds_synced", paymentId, { reason, refunds: items.map((x) => x.id), mismatch });
+  if (mismatch) await deps.alertAdmins("Refund total mismatch on " + paymentId, `The provider reports ${pay.amount_refunded} paise refunded but its refund list adds up to ${processed} paise. Only the listed refunds were recorded.`);
+  return { status: 200, body: { ok: true, result: !changed ? "already_reflected" : last?.full ? "revoked" : last?.partial ? "partially_reversed" : "recorded", reversed_paise: last?.reversed_paise ?? 0, provider_total_mismatch: mismatch } };
 }
 
 async function adminRecalc(deps, { userId, admin, reason }) {
@@ -593,10 +653,24 @@ async function adminRefreshDispute(deps, { disputeId, admin, reason }) {
   return { status: 200, body: { ok: true, result: out } };
 }
 
+/** An administrator's written decision to stop preserving an account's pre-migration paid-through date. The account is then recalculated from its payment ledger. Never touches a refund record. */
+async function adminVoidFloor(deps, { userId, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  const r = await deps.rpc("ccu_admin_void_floor", { p_user: userId, p_admin: admin, p_reason: reason });
+  return { status: 200, body: r };
+}
+
+/** Reads the provider's status for every migrated mandate that still needs it (read only at the provider). */
+async function adminReconcileMandates(deps, { userId, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  const out = await reconcileMandates(deps, { userId, limit: 50, actor: admin });
+  await deps.audit?.(admin, "admin_mandates_reconciled", userId ?? "all", { reason, count: out.length });
+  return { status: 200, body: { ok: true, results: out } };
+}
+
 // ===== _shared/payio.ts =====
 // Database side of payments: turns a VERIFIED payment or store event into a subscription row. Server only.
 // Nothing here is reachable from a browser, and nothing here trusts a browser's word that a payment succeeded.
-
 
 
 
@@ -632,7 +706,7 @@ async function alertAdmins(subject: string, text: string) {
 /** payment_events: every webhook delivery is logged once. A delivery that FAILED part-way is processed again when Razorpay retries it. */
 const events = {
   async begin(key: string, type: string) {
-    const { error } = await db!.from("payment_events").insert({ event_key: key, gateway: "razorpay", event_type: type });
+    const { error } = await db!.from("payment_events").insert({ event_key: key, gateway: key.split(":")[0], event_type: type });
     if (!error) return { duplicate: false };
     const { data: prev } = await db!.from("payment_events").select("processed_at").eq("event_key", key).maybeSingle();
     return { duplicate: !!prev?.processed_at };
@@ -646,60 +720,21 @@ function payDeps() {
   return { rpc, provider, notify, alertAdmins, events, audit, planRef: env("RAZORPAY_PLAN_ID") };
 }
 
-async function loadSub(userId: string, platform: string) {
-  const { data } = await db!.from("user_subscriptions").select("*").eq("user_id", userId).eq("platform", platform).limit(1).maybeSingle();
-  return data;
-}
-
-/**
- * Google Play / App Store events only. (Website payments never come through here: they are applied by ccu_settle_payment, in the database.)
- * Compare-and-swap on the row's version, so two events for the same account cannot overwrite each other; the unique (user_id, platform) index
- * means two first-time events cannot create two rows.
- */
-async function applyToSub(userId: string, platform: "google_play" | "apple", ref: string, event: Record<string, unknown>) {
-  if ((platform as string) === "web") throw new Error("web_payments_are_applied_in_sql");
-  const cfg = await loadCfg();
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const existing = await loadSub(userId, platform);
-    const { sub, duplicate } = applyEvent({ sub: existing, seen: new Set(), event: { ...event, userId, platform, purchaseReference: ref }, now: Date.now(), cfg });
-    if (duplicate) return { sub: existing, changed: false };
-    const row: Record<string, unknown> = { user_id: userId, account_ref: userId, platform, product_id: cfg.planId, purchase_reference: ref || sub.purchase_reference, transaction_reference: sub.transaction_reference, subscription_status: sub.subscription_status, mandate_status: sub.mandate_status, auto_renew_status: !!sub.auto_renew_status, purchase_date: sub.purchase_date, expiry_date: sub.expiry_date, grace_until: sub.grace_until, verification_status: sub.verification_status, last_event_at: sub.last_event_at };
-    if (existing) {
-      const { data, error } = await db!.from("user_subscriptions").update({ ...row, version: (existing.version ?? 0) + 1 }).eq("id", existing.id).eq("version", existing.version ?? 0).select("*");
-      if (error) throw new Error("db_write_failed");
-      if (data && data.length) return { sub: data[0], changed: true };
-      continue;                                                                                                // someone else changed the row first: read it again and redo the calculation
-    }
-    const { data, error } = await db!.from("user_subscriptions").insert({ ...row, version: 1 }).select("*");
-    if (!error && data && data.length) return { sub: data[0], changed: true };
-    if (error && error.code !== "23505") throw new Error("db_write_failed");                                  // 23505: another first-time event created the row; loop and update it
-  }
-  throw new Error("db_conflict");
-}
-
-/** Store purchase records (Google Play / App Store). The entitlement itself comes from the store's own state and does not depend on this row. */
-async function claimCapture(o: { userId: string; gateway: string; paymentId: string; orderId: string | null; amountPaise: number; method: string | null; planId: string }) {
-  const d = db!;
-  const { data: same } = await d.from("payment_transactions").select("id").eq("gateway", o.gateway).eq("transaction_id", o.paymentId).maybeSingle();
-  if (same) return null;
-  const now = new Date().toISOString();
-  const { data: ins, error } = await d.from("payment_transactions").insert({ user_id: o.userId, account_ref: o.userId, gateway: o.gateway, transaction_id: o.paymentId, order_id: o.orderId, amount_paise: o.amountPaise, payment_method: o.method, payment_status: "captured", plan_id: o.planId, purchase_reference: o.orderId, settlement_status: "captured", kind: "store", captured_at: now, applied_at: now }).select("*").maybeSingle();
-  if (error) return null;
-  return ins;
-}
-
 async function emailOf(userId: string): Promise<string> {
   const { data } = await db!.auth.admin.getUserById(userId);
   return data?.user?.email ?? "";
 }
 
-async function notify(userId: string, kind: "success" | "failed" | "reversal" | "cancelled" | "expiry" | "renewal_failed", o: { amountPaise?: number; expiry?: string | null; ref?: string | null } = {}) {
+async function notify(userId: string, kind: "success" | "failed" | "reversal" | "partial_reversal" | "cancelled" | "expiry" | "renewal_failed", o: { amountPaise?: number; amountText?: string; orderOnly?: boolean; expiry?: string | null; ref?: string | null } = {}) {
   const to = await emailOf(userId); if (!to) return;
   const exp = o.expiry ? new Date(o.expiry).toISOString().slice(0, 10) : "";
   const T: Record<string, [string, string]> = {
-    success: ["Payment received: Critical Care Universe", `Thank you. We received ${rupees(o.amountPaise ?? 0)}. Your access runs until ${exp}. Your receipt is in the app under Subscription.`],
+    success: ["Payment received: Critical Care Universe", `Thank you. We received ${o.amountText || rupees(o.amountPaise ?? 0)}. Your access runs until ${exp}. Your receipt is in the app under Subscription.`],
     failed: ["Payment not completed: Critical Care Universe", "Your payment could not be completed and no charge was kept. You can try again from the app."],
-    reversal: ["Payment reversed: Critical Care Universe", `A reversal of ${rupees(o.amountPaise ?? 0)} was recorded on your payment by your payment provider or the app store, under its rules. Only the month paid by that payment is affected; any other month you have paid for stays valid. Write to support if you have questions.`],
+    reversal: ["Payment reversed: Critical Care Universe", o.orderOnly
+      ? "Your app store reversed one of your payments (a refund, a void or a revocation), under its rules. Only the period paid by that one payment is affected; any other period you have paid for stays valid. Write to support if you have questions."
+      : `A full reversal of ${rupees(o.amountPaise ?? 0)} was recorded on your payment by your payment provider, under its rules. Only the month paid by that payment is affected; any other month you have paid for stays valid. Write to support if you have questions.`],
+    partial_reversal: ["Partial refund recorded: Critical Care Universe", `A partial refund of ${rupees(o.amountPaise ?? 0)} was recorded on one of your payments by your payment provider. A partial refund does not shorten your access: the month you paid for continues to its end. Write to support if you have questions.`],
     cancelled: ["Auto-renewal cancelled: Critical Care Universe", `Auto-renewal is off, so you will not be charged again. Your access continues until ${exp || "the end of the month you have paid for"}.`],
     expiry: ["Your Critical Care Universe access has ended", "Your paid period has ended. You can subscribe again at any time from the app. Your account and data are kept."],
     renewal_failed: ["Renewal payment failed: Critical Care Universe", `We could not collect your renewal payment, so your access has not been extended. It ends on the date you were already paid to, unless a payment succeeds. Please check your payment method, or buy another month from the app.`],
@@ -711,6 +746,7 @@ async function notify(userId: string, kind: "success" | "failed" | "reversal" | 
 // Edge Function: admin-access. Administrators only (verified email listed in ADMIN_EMAILS). Everything the dashboard needs.
 // Actions: dashboard | get_config | set_config | list_users | set_beta | set_selected | transactions
 //          payment_inspect | reconcile_list | payment_reconcile | entitlement_recalc | payment_revoke | dispute_refresh | mandate_cleanup
+//          mandate_reconcile | floor_void | migration_report
 // The payment actions are narrow on purpose: none can grant access that no verified payment supports, none revokes more than the provider has actually returned,
 // and every one needs a written reason and records the administrator, the time, the payment and the account (access_audit_log).
 // There is no refund button: refunds are not offered, and a reversal the provider makes is recorded from the provider's own data.
@@ -846,6 +882,24 @@ serve(async ({ req, caller, body }) => {
     const id = String(body.dispute_id ?? ""); if (!DISP.test(id)) return json(req, { error: "bad_request" }, 400);
     try { const r = await adminRefreshDispute(payDeps(), { disputeId: id, admin: caller.email, reason: body.reason }); return json(req, r.body, r.status); }
     catch (e) { if (String((e as Error)?.message).startsWith("gateway_read_failed")) return json(req, { error: "gateway_error" }, 502); throw e; }
+  }
+
+  if (a === "mandate_reconcile") {                                                                               // read the provider's status for migrated mandates (read only at the provider)
+    const uid = body.user_id == null || body.user_id === "" ? null : String(body.user_id); if (uid && !UUID.test(uid)) return json(req, { error: "bad_request" }, 400);
+    try { const r = await adminReconcileMandates(payDeps(), { userId: uid, admin: caller.email, reason: body.reason }); return json(req, r.body, r.status); }
+    catch (e) { if (String((e as Error)?.message).startsWith("gateway_read_failed")) return json(req, { error: "gateway_error" }, 502); throw e; }
+  }
+
+  if (a === "floor_void") {                                                                                        // stop preserving a pre-migration paid-through date; written reason required
+    const id = String(body.user_id ?? ""); if (!UUID.test(id)) return json(req, { error: "bad_request" }, 400);
+    const r = await adminVoidFloor(payDeps(), { userId: id, admin: caller.email, reason: body.reason });
+    return json(req, r.body, r.status);
+  }
+
+  if (a === "migration_report") {                                                                                  // before/after for every account the migration touched (read only)
+    const { data, error } = await db!.from("ccu_migration_report").select("*").limit(1000);
+    if (error) throw new Error("db_read_failed");
+    return json(req, { report: data });
   }
 
   if (a === "mandate_cleanup") { const out = await cleanupMandates(payDeps()); await audit(caller.email, "admin_mandate_cleanup", null, { count: out.length }); return json(req, { results: out }); }

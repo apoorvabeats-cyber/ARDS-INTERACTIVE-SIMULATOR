@@ -82,9 +82,9 @@ test("webhooks verify the sender before acting, and read the payment, refund and
   const f = read(join(FN, "_shared/payflow.mjs"));
   assert.match(f, /provider\.get\("\/payments\//); assert.match(f, /provider\.get\("\/refunds\//); assert.match(f, /provider\.get\("\/disputes\//); assert.match(f, /checkPayment\(/);
   const g = read(join(FN, "google-play-notifications/index.ts"));
-  assert.match(g, /tokeninfo/); assert.match(g, /GOOGLE_PUBSUB_AUDIENCE/); assert.match(g, /googleSubscription\(token\)/);
+  assert.match(g, /tokeninfo/); assert.match(g, /GOOGLE_PUBSUB_AUDIENCE/); assert.match(g, /handleGoogleMessage\(/); assert.match(read(join(FN, "_shared/storeio.ts")), /googleSubscription\(token/); assert.match(read(join(FN, "_shared/storeflow.mjs")), /deps\.google\.subscription\(/);
   const a = read(join(FN, "apple-notifications/index.ts"));
-  assert.match(a, /appleSubscriptionByTransaction\(/); assert.ok(!/settleStore\([^)]*outer/.test(a), "Apple's notification body is never the source of the state");
+  assert.match(a, /handleAppleNotification\(/); assert.match(read(join(FN, "_shared/storeflow.mjs")), /deps\.apple\.current\(/); assert.ok(!/settleStore/.test(a), "Apple's notification body is never the source of the state");
 });
 test("payment amount comes from the server, and access is granted only after server-side verification", () => {
   const c = read(join(FN, "create-payment-order/index.ts"));
@@ -102,7 +102,7 @@ test("website entitlement is written only by the SQL functions; the TypeScript n
     for (const m of s.matchAll(/from\("user_subscriptions"\)\s*\.(insert|update|upsert|delete)/g)) assert.ok(relative(ROOT, f).endsWith("_shared/payio.ts"), relative(ROOT, f) + " writes user_subscriptions");
   }
   const io = read(join(FN, "_shared/payio.ts"));
-  assert.match(io, /web_payments_are_applied_in_sql/); assert.ok(!/settleCapture/.test(io), "the old non-atomic claim-then-apply path is gone");
+  assert.ok(!/settleCapture|applyToSub|claimCapture|loadSub/.test(io), "the old non-atomic claim-then-apply path is gone"); assert.ok(!/from\("user_subscriptions"\)/.test(io + read(join(FN, "_shared/storeio.ts"))), "TypeScript never touches user_subscriptions: every row change is a SQL function");
 });
 test("the payment-integrity migration: every new table has row level security, nothing is writable by a browser, and every ccu_ function is service-role only", () => {
   const sql = read(join(ROOT, "supabase/sql/ccu-payment-integrity-migration.sql"));
@@ -115,10 +115,10 @@ test("the payment-integrity migration: every new table has row level security, n
 test("the admin cannot change the price on its own, and every payment admin action requires a reason and uses the audited functions", () => {
   const a = read(join(FN, "admin-access/index.ts"));
   assert.match(a, /"plan_price_paise" in p\) return json\(req, \{ error: "price_is_plan_versioned" \}, 409\)/);
-  for (const act of ["payment_inspect", "payment_reconcile", "payment_revoke", "entitlement_recalc", "dispute_refresh", "reconcile_list", "mandate_cleanup"]) assert.match(a, new RegExp('"' + act + '"'), act);
+  for (const act of ["payment_inspect", "payment_reconcile", "payment_revoke", "entitlement_recalc", "dispute_refresh", "reconcile_list", "mandate_cleanup", "mandate_reconcile", "floor_void", "migration_report"]) assert.match(a, new RegExp('"' + act + '"'), act);
   assert.ok(!/action === "(grant|extend|set_expiry)"|a === "(grant|extend|set_expiry|refund)"/.test(a), "no arbitrary grant or refund action");
   const f = read(join(FN, "_shared/payflow.mjs"));
-  for (const fn of ["adminReconcilePayment", "adminRevokePayment", "adminRecalc", "adminRefreshDispute"]) assert.match(f, new RegExp("export async function " + fn + "[\\s\\S]{0,200}reasonOk"), fn + " demands a reason");
+  for (const fn of ["adminReconcilePayment", "adminRevokePayment", "adminRecalc", "adminRefreshDispute", "adminVoidFloor", "adminReconcileMandates"]) assert.match(f, new RegExp("export async function " + fn + "[\\s\\S]{0,200}reasonOk"), fn + " demands a reason");
 });
 test("administrators cannot change their own beta access", () => {
   assert.match(read(join(FN, "admin-access/index.ts")), /id === caller\.id\)[^;]*cannot_change_own_access/);
@@ -184,8 +184,8 @@ test("a signed-in browser can only read beta_access, so a trial user cannot appr
 });
 test("store product ids are lowercase (Google allows nothing else) and configurable", () => {
   const st = read(join(FN, "_shared/stores.mjs")); assert.match(st, /STORE_PRODUCT = "ccu_monthly"/);
-  for (const f of ["verify-google-purchase", "google-play-notifications"]) assert.match(read(join(FN, f, "index.ts")), /GOOGLE_PRODUCT_ID/, f);
-  for (const f of ["verify-apple-transaction", "apple-notifications"]) assert.match(read(join(FN, f, "index.ts")), /APPLE_PRODUCT_ID/, f);
+  const sio = read(join(FN, "_shared/storeio.ts")); assert.match(sio, /GOOGLE_PRODUCT_ID/); assert.match(sio, /APPLE_PRODUCT_ID/);
+  for (const f of ["verify-google-purchase", "google-play-notifications", "verify-apple-transaction", "apple-notifications"]) assert.match(read(join(FN, f, "index.ts")), /storeDeps\(/, f);
 });
 test("the admin page keeps working with admin-beta until admin-access is deployed", () => {
   const a = read(join(CCU, "admin/index.html")); assert.match(a, /LEGACY/); assert.match(a, /admin-beta/);

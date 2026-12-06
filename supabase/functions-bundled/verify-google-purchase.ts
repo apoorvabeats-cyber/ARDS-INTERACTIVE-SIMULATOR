@@ -184,7 +184,10 @@ function applyEvent({ sub, seen = new Set(), event, now, cfg }) {
       s.subscription_status = "active"; s.verification_status = "verified"; s.grace_until = null;
       s.expiry_date = iso(to); s.purchase_date = s.purchase_date || iso(nowMs); s.transaction_reference = event.paymentId || s.transaction_reference;
       if (event.autoRenew === true) { s.auto_renew_status = true; s.mandate_status = "active"; }
-      if (event.autoRenew === false && s.mandate_status !== "active") { s.auto_renew_status = false; s.mandate_status = "none"; }   // a one-time payment never creates a mandate
+      if (event.autoRenew === false) {
+        if (s.platform === "web") { if (s.mandate_status !== "active") { s.auto_renew_status = false; s.mandate_status = "none"; } }   // website: a one-time payment never creates a mandate, and it never switches a live mandate off (the provider's cancel does)
+        else { s.auto_renew_status = false; s.mandate_status = s.mandate_status === "none" ? "none" : "cancelled"; }                    // a store that reports auto-renew OFF is believed: access stays until the store's own expiry, and nothing re-enables it
+      }
       return { sub: s };
     }
     case "pending": s.subscription_status = s.subscription_status === "active" ? "active" : "pending"; if (s.mandate_status === "none" && event.autoRenew) s.mandate_status = "pending"; return { sub: s };
@@ -371,7 +374,8 @@ function mapGoogle(resp, { expectedAccountId, productId = STORE_PRODUCT } = {}) 
   const expiryMs = line.expiryTime ? Date.parse(line.expiryTime) : null;
   const auto = !!(line.autoRenewingPlan && line.autoRenewingPlan.autoRenewEnabled);
   const acct = resp.externalAccountIdentifiers && resp.externalAccountIdentifiers.obfuscatedExternalAccountId;
-  const out = { productId: line.productId, expiryMs, autoRenew: auto, orderId: line.latestSuccessfulOrderId || resp.latestOrderId || null, accountMatches: !expectedAccountId || acct === expectedAccountId, acknowledged: resp.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
+  const price = googlePrice(line.autoRenewingPlan && line.autoRenewingPlan.recurringPrice);
+  const out = { priceMicros: price.micros, currency: price.currency, startMs: resp.startTime ? Date.parse(resp.startTime) : null, productId: line.productId, expiryMs, autoRenew: auto, orderId: line.latestSuccessfulOrderId || resp.latestOrderId || null, accountMatches: !expectedAccountId || acct === expectedAccountId, acknowledged: resp.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
   switch (resp.subscriptionState) {
     case "SUBSCRIPTION_STATE_ACTIVE": return { ...out, type: "payment_captured" };
     case "SUBSCRIPTION_STATE_CANCELED": return { ...out, type: "payment_captured", autoRenew: false, cancelled: true };   // paid until expiryTime
@@ -382,12 +386,41 @@ function mapGoogle(resp, { expectedAccountId, productId = STORE_PRODUCT } = {}) 
     default: return { ...out, type: "ignore", reason: "unknown_state" };
   }
 }
-const GOOGLE_REVOKE_TYPES = new Set([12]);          // SUBSCRIPTION_REVOKED; voided-purchase notifications also revoke
+const GOOGLE_REVOKE_TYPES = new Set([12]);          // SUBSCRIPTION_REVOKED: the purchase token is revoked (no order id in that notice)
+
+/** Google Money {currencyCode, units (string), nanos} -> micro-units. Anything missing is "not reported" (null), anything malformed is reported as { micros: NaN } so it is rejected, never guessed. */
+function googlePrice(m) {
+  if (!m) return { micros: null, currency: null };
+  const units = m.units === undefined || m.units === null ? 0 : Number(m.units), nanos = m.nanos === undefined || m.nanos === null ? 0 : Number(m.nanos);
+  if (!Number.isFinite(units) || !Number.isFinite(nanos)) return { micros: NaN, currency: m.currencyCode ?? null };
+  return { micros: units * 1000000 + Math.round(nanos / 1000), currency: m.currencyCode ?? null };
+}
+
+/**
+ * A Google voided-purchase notification (voidedPurchaseNotification: purchaseToken, orderId, productType 1 = subscription / 2 = one-time, refundType 1 = full / 2 = quantity-based partial).
+ * It names ONE order. Returns { type: "voided", orderId, token } or an ignore.
+ */
+function mapGoogleVoided(v) {
+  if (!v || !v.purchaseToken || !v.orderId) return { type: "ignore", reason: "bad_voided_notice" };
+  if (Number(v.productType) !== 1) return { type: "ignore", reason: "not_a_subscription" };
+  return { type: "voided", orderId: String(v.orderId), token: String(v.purchaseToken), partial: Number(v.refundType) === 2 };
+}
+
+/** The store's own price must be a positive whole number of micro-units and an ISO-style 3-letter currency, both present or both absent. Returns { ok, reason }. */
+function validStorePrice(m) {
+  const has = (m.priceMicros !== null && m.priceMicros !== undefined), hasC = (m.currency !== null && m.currency !== undefined && m.currency !== "");
+  if (!has && !hasC) return { ok: true };                                                   // the store did not say: recorded as "not reported", never replaced by the website's price
+  if (has !== hasC) return { ok: false, reason: "price_or_currency_missing" };
+  if (!Number.isSafeInteger(m.priceMicros) || m.priceMicros <= 0) return { ok: false, reason: "price_not_positive" };
+  if (!/^[A-Z]{3}$/.test(String(m.currency))) return { ok: false, reason: "currency_not_iso" };
+  return { ok: true };
+}
 
 /** Apple: decoded signed transaction (+ optional renewal info) -> event. */
 function mapApple(tx, renewal, { expectedAccountToken, productId = STORE_PRODUCT, now = Date.now() } = {}) {
   if (!tx || !same(tx.productId, productId)) return { type: "ignore", reason: "wrong_product" };
-  const out = { expiryMs: tx.expiresDate || null, autoRenew: renewal ? renewal.autoRenewStatus === 1 : undefined, orderId: tx.transactionId, originalId: tx.originalTransactionId, environment: tx.environment, accountMatches: !expectedAccountToken || String(tx.appAccountToken || "").toLowerCase() === String(expectedAccountToken).toLowerCase() };
+  const priceMicros = tx.price === undefined || tx.price === null ? null : (Number.isFinite(Number(tx.price)) ? Number(tx.price) * 1000 : NaN);          // Apple reports price in milli-units
+  const out = { priceMicros, currency: tx.currency ?? null, purchasedAtMs: tx.purchaseDate || null, revokedAtMs: tx.revocationDate || null, expiryMs: tx.expiresDate || null, autoRenew: renewal ? renewal.autoRenewStatus === 1 : undefined, orderId: tx.transactionId, originalId: tx.originalTransactionId, environment: tx.environment, accountMatches: !expectedAccountToken || String(tx.appAccountToken || "").toLowerCase() === String(expectedAccountToken).toLowerCase() };
   if (tx.revocationDate) return { ...out, type: tx.revocationReason === 0 ? "refunded" : "revoked" };       // 0 = other reason (refund); 1 = app issue
   if (out.expiryMs && out.expiryMs > now) return { ...out, type: "payment_captured" };
   if (renewal && renewal.gracePeriodExpiresDate && renewal.gracePeriodExpiresDate > now) return { ...out, type: "renewal_failed" };
@@ -396,10 +429,204 @@ function mapApple(tx, renewal, { expectedAccountToken, productId = STORE_PRODUCT
 }
 const APPLE_NOTIFICATION_TYPES = new Set(["SUBSCRIBED", "DID_RENEW", "DID_CHANGE_RENEWAL_STATUS", "DID_FAIL_TO_RENEW", "EXPIRED", "GRACE_PERIOD_EXPIRED", "REFUND", "REVOKE", "OFFER_REDEEMED", "REFUND_REVERSED", "RENEWAL_EXTENDED"]);
 
+// ===== _shared/storeflow.mjs =====
+// Google Play and App Store billing orchestration. Pure JavaScript with injected dependencies (like payflow.mjs), so the Edge Functions and the tests run the SAME code.
+//
+//   deps.rpc(name, args)               SQL function (service_role): ccu_store_owner / ccu_store_load / ccu_store_commit / ccu_store_reverse
+//   deps.google.subscription(token)    -> { ok, status, data }   Play Developer API purchases.subscriptionsv2.get
+//   deps.google.acknowledge(product, token)
+//   deps.apple.current(transactionId)  -> { tx, renewal, originalId } | null   the CURRENT state of the subscription that transaction belongs to (App Store Server API)
+//   deps.apple.transaction(id)         -> the decoded transaction with that exact id | null   (a refunded OLDER transaction is only visible here)
+//   deps.cfg()                         -> { planId, graceDays }
+//   deps.now()                         -> ms
+//   deps.notify(userId, kind, o)  deps.alertAdmins(subject, text)  deps.audit?(actor, action, target, detail)
+//   deps.events.begin(key, type) -> { duplicate }   deps.events.finish(key, outcome)   deps.events.fail?(key, why)
+//
+// Rules (the same principles as the website ledger, applied to each store's own semantics):
+//   * a notification is only a prompt: the state is re-read from the store's API, and the store's expiry date is used as it is (no 30-day or calendar-month rule);
+//   * every store ORDER (Google order id / Apple transaction id) is recorded once with the store's own price and currency. The website price is never used;
+//   * a refund / void / revocation reverses ONLY the order it names; a newer valid order keeps the account's access;
+//   * an event older than the state already recorded changes nothing; a duplicate changes nothing and sends nothing.
+
+
+
+const iso = (ms) => new Date(ms).toISOString();
+const rowOf = (s) => ({ product_id: s.product_id, transaction_reference: s.transaction_reference ?? null, subscription_status: s.subscription_status, mandate_status: s.mandate_status, auto_renew_status: !!s.auto_renew_status,
+  purchase_date: s.purchase_date ?? null, expiry_date: s.expiry_date ?? null, grace_until: s.grace_until ?? null, verification_status: s.verification_status ?? "verified", last_event_at: s.last_event_at });
+
+/** "GBP 3.99" for an email: the store's own money, never converted into rupees. */
+function moneyText(micros, currency) {
+  if (!Number.isSafeInteger(micros) || !currency) return "";
+  return currency + " " + (micros / 1000000).toFixed(2);
+}
+
+/**
+ * Applies the store's CURRENT state of a purchase to the account. m: the mapped state (mapGoogle / mapApple). eventAtMs: when the store says this happened (a notification's time), else the read time.
+ * restoreOrder: true when this is the reversal of an earlier refund (Apple REFUND_REVERSED): the refunded order is made valid again, but only by an event newer than the refund.
+ */
+async function applyStoreState(deps, { userId, platform, ref, m, eventAtMs, actor, restoreOrder = false, periodOnly = false }) {
+  if (!m || m.type === "ignore") return { ok: false, error: m?.reason ?? "ignored" };
+  const price = validStorePrice(m);
+  if (!price.ok) {                                                                                                // an impossible price or currency is never recorded and never grants access
+    await deps.audit?.(actor, "store_price_rejected", ref, { platform, reason: price.reason });
+    await deps.alertAdmins?.("Store reported an invalid price", `The ${platform} purchase ${ref} reported an invalid price or currency (${price.reason}). No access was granted from it.`);
+    return { ok: false, error: "invalid_store_price" };
+  }
+  const cfg = await deps.cfg();
+  const at = Number.isFinite(eventAtMs) ? eventAtMs : deps.now();
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const before = await deps.rpc("ccu_store_load", { p_user: userId, p_platform: platform });
+    const { sub: next } = applyEvent({ sub: before, seen: new Set(), event: { type: m.type, userId, platform, purchaseReference: ref, expiryMs: m.expiryMs, autoRenew: m.autoRenew, paymentId: m.orderId }, now: deps.now(), cfg });
+    next.last_event_at = iso(at);
+    const records = m.type === "payment_captured" && m.orderId && m.expiryMs;
+    const period = records ? { order_id: String(m.orderId), purchased_at: m.purchasedAtMs ? iso(m.purchasedAtMs) : (m.startMs && !/\.\.\d+$/.test(String(m.orderId)) ? iso(m.startMs) : iso(at)),
+      period_end: iso(m.expiryMs), price_micros: m.priceMicros ?? null, currency: m.currency ?? null, event_at: iso(at), restore: restoreOrder } : null;
+    const res = await deps.rpc("ccu_store_commit", { p_user: userId, p_platform: platform, p_ref: ref, p_expected_version: before?.version ?? null, p_row: periodOnly ? null : rowOf(next), p_period: period, p_actor: actor });
+    if (res.conflict) continue;                                                                                   // another event changed the row first: read it again and redo the calculation
+    if (res.error) return { ok: false, error: res.error };
+    if (res.new_order && !res.order_reversed) await deps.notify(userId, "success", { amountText: moneyText(m.priceMicros, m.currency), expiry: m.expiryMs ? iso(m.expiryMs) : null });
+    if (res.changed && res.sub?.subscription_status === "expired" && before?.subscription_status !== "expired") await deps.notify(userId, "expiry");
+    await deps.audit?.(actor, "store_event:" + m.type, ref, { platform, stale: !!res.stale });
+    return { ok: true, ...res };
+  }
+  throw new Error("db_conflict");
+}
+
+/** A refund / void / revocation. With an order id: that order only. With none: the orders of that purchase token. An order we have not seen yet is stored already reversed, so it can never grant access later. */
+async function reverseStoreOrder(deps, { userId, platform, ref, orderId, kind, eventAtMs, actor, expiryMs = null }) {
+  const at = Number.isFinite(eventAtMs) ? eventAtMs : deps.now();
+  const r = await deps.rpc("ccu_store_reverse", { p_user: userId, p_platform: platform, p_order_id: orderId ?? null, p_kind: kind, p_actor: actor, p_event_at: iso(at), p_ref: ref });
+  if (r.error) return { ok: false, error: r.error };
+  if (r.unknown_order && orderId) {
+    const t = await deps.rpc("ccu_store_commit", { p_user: userId, p_platform: platform, p_ref: ref, p_expected_version: null, p_row: null, p_period: { order_id: String(orderId), purchased_at: iso(at), period_end: iso(expiryMs ?? at), reversed_kind: kind, event_at: iso(at) }, p_actor: actor });
+    if (t.error) return { ok: false, error: t.error };
+    await deps.audit?.(actor, "store_reversal_before_purchase", ref, { platform, order_id: orderId, kind });
+    return { ok: true, outcome: "reversed_before_seen" };
+  }
+  if (r.reversed_now) {
+    await deps.notify(userId, "reversal", { orderOnly: true });                                                   // sent once: a repeat finds the order already reversed
+    if (r.ended) await deps.audit?.(actor, "store_access_ended_by_reversal", ref, { platform, order_id: orderId ?? null });
+    return { ok: true, outcome: "reversed", ended: !!r.ended, expiry: r.expiry };
+  }
+  return { ok: true, outcome: r.duplicate ? "duplicate" : r.stale ? "stale" : "unchanged" };
+}
+
+const googleMap = (deps, data, userId) => mapGoogle(data, { expectedAccountId: userId, productId: deps.googleProduct ?? STORE_PRODUCT });
+const appleMap = (deps, s, userId) => mapApple(s.tx, s.renewal, { expectedAccountToken: userId, productId: deps.appleProduct ?? STORE_PRODUCT, now: deps.now() });
+
+/** ---------------------------------------------------------------- the app asks us to verify a purchase (also Restore Purchases) */
+async function verifyGooglePurchase(deps, { userId, token }) {
+  const g = await deps.google.subscription(token);
+  if (g.status === 503) return { status: 503, body: { error: "store_not_configured" } };
+  if (!g.ok) return { status: 404, body: { error: "purchase_not_found" } };
+  const m = googleMap(deps, g.data, userId);
+  if (m.type === "ignore") return { status: 400, body: { error: m.reason } };
+  if (!m.accountMatches) return { status: 403, body: { error: "purchase_belongs_to_another_account" } };
+  const r = await applyStoreState(deps, { userId, platform: "google_play", ref: token, m, eventAtMs: null, actor: "verify-google-purchase" });
+  if (!r.ok) return { status: 409, body: { error: r.error } };
+  if ((m.type === "payment_captured" || m.type === "renewal_failed") && !m.acknowledged && !r.order_reversed) await deps.google.acknowledge(m.productId, token);   // Google refunds an unacknowledged purchase after about 3 days
+  return { status: 200, body: { ok: true, state: m.type, newOrder: !!r.new_order, stale: !!r.stale } };
+}
+
+async function verifyApplePurchase(deps, { userId, transactionId }) {
+  const s = await deps.apple.current(transactionId);
+  if (s === null) return { status: 404, body: { error: "transaction_not_found" } };
+  const m = appleMap(deps, s, userId);
+  if (m.type === "ignore") return { status: 400, body: { error: m.reason } };
+  if (!m.accountMatches) return { status: 403, body: { error: "purchase_belongs_to_another_account" } };
+  if (m.type === "refunded" || m.type === "revoked") {                                                            // the latest transaction was refunded: reverse it, never grant it
+    const rv = await reverseStoreOrder(deps, { userId, platform: "apple", ref: s.originalId, orderId: String(m.orderId), kind: m.type === "refunded" ? "refund" : "revoke", eventAtMs: m.revokedAtMs, actor: "verify-apple-transaction", expiryMs: m.expiryMs });
+    if (!rv.ok) return { status: 409, body: { error: rv.error } };
+    return { status: 200, body: { ok: true, state: m.type, reversal: rv.outcome } };
+  }
+  const r = await applyStoreState(deps, { userId, platform: "apple", ref: s.originalId, m, eventAtMs: null, actor: "verify-apple-transaction" });
+  if (!r.ok) return { status: 409, body: { error: r.error } };
+  return { status: 200, body: { ok: true, state: m.type, newOrder: !!r.new_order, stale: !!r.stale } };
+}
+
+/** ---------------------------------------------------------------- Google Real-time Developer Notification (after the push's signature has been verified) */
+async function handleGoogleMessage(deps, { messageId, data }) {
+  const key = "google_play:" + messageId;
+  const n = data.subscriptionNotification, voided = data.voidedPurchaseNotification, token = (n && n.purchaseToken) || (voided && voided.purchaseToken);
+  const type = Object.keys(data).filter((k) => k !== "version" && k !== "packageName" && k !== "eventTimeMillis").join(",").slice(0, 80);
+  const { duplicate } = await deps.events.begin(key, type);
+  if (duplicate) return "duplicate";
+  let outcome = "ignored";
+  try {
+    if (token) {
+      const userId = await deps.rpc("ccu_store_owner", { p_platform: "google_play", p_ref: token });
+      const at = Number(data.eventTimeMillis);
+      const eventAtMs = Number.isFinite(at) && at > 0 ? at : null;
+      if (!userId) outcome = "unknown_purchase";                                                                  // not verified by the app yet: the app's verify call picks it up from the store
+      else {
+        if (voided) {
+          const v = mapGoogleVoided(voided);
+          if (v.type === "ignore") outcome = v.reason;
+          else { const r = await reverseStoreOrder(deps, { userId, platform: "google_play", ref: token, orderId: v.orderId, kind: "void", eventAtMs, actor: "gateway:google_play" }); outcome = r.ok ? "voided:" + r.outcome : r.error; }
+        } else if (n && GOOGLE_REVOKE_TYPES.has(n.notificationType)) {
+          const r = await reverseStoreOrder(deps, { userId, platform: "google_play", ref: token, orderId: null, kind: "revoke", eventAtMs, actor: "gateway:google_play" });
+          outcome = r.ok ? "revoked:" + r.outcome : r.error;
+        }
+        if (!voided || outcome.startsWith("voided:")) {                                                           // then bring the account in line with what the store says NOW
+          const g = await deps.google.subscription(token);
+          if (!g.ok) throw new Error("store_read_failed");                                                         // 500: Pub/Sub delivers again
+          const m = googleMap(deps, g.data, userId);
+          const r = await applyStoreState(deps, { userId, platform: "google_play", ref: token, m, eventAtMs, actor: "gateway:google_play" });
+          outcome = (outcome === "ignored" ? "" : outcome + ",") + (r.ok ? (r.stale ? "stale" : m.type) : r.error);
+        }
+      }
+    }
+  } catch (e) { await deps.events.fail?.(key, String(e?.message ?? e).slice(0, 200)); throw e; }
+  await deps.events.finish(key, outcome.slice(0, 200));
+  return outcome;
+}
+
+/** ---------------------------------------------------------------- App Store Server Notification V2. info = the transaction in the notification, used ONLY to find the subscription and the transaction it is about. */
+async function handleAppleNotification(deps, { uuid, notificationType, signedDateMs, info }) {
+  const key = "apple:" + uuid;
+  const { duplicate } = await deps.events.begin(key, String(notificationType ?? "").slice(0, 60));
+  if (duplicate) return "duplicate";
+  let outcome = "ignored";
+  try {
+    if (info?.originalTransactionId) {
+      const userId = await deps.rpc("ccu_store_owner", { p_platform: "apple", p_ref: String(info.originalTransactionId) });
+      const eventAtMs = Number.isFinite(signedDateMs) && signedDateMs > 0 ? signedDateMs : null;
+      if (!userId) outcome = "unknown_purchase";
+      else {
+        const parts = [];
+        const txId = String(info.transactionId ?? info.originalTransactionId);
+        if (notificationType === "REFUND" || notificationType === "REVOKE" || notificationType === "REFUND_REVERSED") {
+          const tx = await deps.apple.transaction(txId);                                                          // that exact transaction, as Apple has it now (the latest one may be a different, valid, renewal)
+          if (!tx) throw new Error("store_read_failed");
+          if (notificationType !== "REFUND_REVERSED" && tx.revocationDate) {
+            const r = await reverseStoreOrder(deps, { userId, platform: "apple", ref: String(info.originalTransactionId), orderId: String(tx.transactionId), kind: notificationType === "REFUND" ? "refund" : "revoke", eventAtMs: tx.revocationDate, actor: "gateway:apple", expiryMs: tx.expiresDate ?? null });
+            parts.push(r.ok ? "reversed:" + r.outcome : r.error);
+          } else if (notificationType === "REFUND_REVERSED" && !tx.revocationDate) {
+            const m = mapApple(tx, null, { expectedAccountToken: userId, productId: deps.appleProduct ?? STORE_PRODUCT, now: deps.now() });
+            if (m.type === "payment_captured") { const r = await applyStoreState(deps, { userId, platform: "apple", ref: String(info.originalTransactionId), m: { ...m, autoRenew: undefined }, eventAtMs, actor: "gateway:apple", restoreOrder: true, periodOnly: true }); parts.push(r.ok ? (r.restored ? "restored" : "restore_" + (r.stale ? "stale" : "unchanged")) : r.error); }
+          }
+        }
+        const s = await deps.apple.current(txId);
+        if (!s) throw new Error("store_read_failed");                                                             // 500: Apple delivers again
+        const m = appleMap(deps, s, userId);
+        if (m.type === "refunded" || m.type === "revoked") {
+          const r = await reverseStoreOrder(deps, { userId, platform: "apple", ref: s.originalId, orderId: String(m.orderId), kind: m.type === "refunded" ? "refund" : "revoke", eventAtMs: m.revokedAtMs ?? eventAtMs, actor: "gateway:apple", expiryMs: m.expiryMs });
+          parts.push(r.ok ? "reversed:" + r.outcome : r.error);
+        } else {
+          const r = await applyStoreState(deps, { userId, platform: "apple", ref: s.originalId, m, eventAtMs, actor: "gateway:apple" });
+          parts.push(r.ok ? (r.stale ? "stale" : m.type) : r.error);
+        }
+        outcome = parts.join(",");
+      }
+    }
+  } catch (e) { await deps.events.fail?.(key, String(e?.message ?? e).slice(0, 200)); throw e; }
+  await deps.events.finish(key, outcome.slice(0, 200));
+  return outcome;
+}
+
 // ===== _shared/payio.ts =====
 // Database side of payments: turns a VERIFIED payment or store event into a subscription row. Server only.
 // Nothing here is reachable from a browser, and nothing here trusts a browser's word that a payment succeeded.
-
 
 
 
@@ -435,7 +662,7 @@ async function alertAdmins(subject: string, text: string) {
 /** payment_events: every webhook delivery is logged once. A delivery that FAILED part-way is processed again when Razorpay retries it. */
 const events = {
   async begin(key: string, type: string) {
-    const { error } = await db!.from("payment_events").insert({ event_key: key, gateway: "razorpay", event_type: type });
+    const { error } = await db!.from("payment_events").insert({ event_key: key, gateway: key.split(":")[0], event_type: type });
     if (!error) return { duplicate: false };
     const { data: prev } = await db!.from("payment_events").select("processed_at").eq("event_key", key).maybeSingle();
     return { duplicate: !!prev?.processed_at };
@@ -449,60 +676,21 @@ function payDeps() {
   return { rpc, provider, notify, alertAdmins, events, audit, planRef: env("RAZORPAY_PLAN_ID") };
 }
 
-async function loadSub(userId: string, platform: string) {
-  const { data } = await db!.from("user_subscriptions").select("*").eq("user_id", userId).eq("platform", platform).limit(1).maybeSingle();
-  return data;
-}
-
-/**
- * Google Play / App Store events only. (Website payments never come through here: they are applied by ccu_settle_payment, in the database.)
- * Compare-and-swap on the row's version, so two events for the same account cannot overwrite each other; the unique (user_id, platform) index
- * means two first-time events cannot create two rows.
- */
-async function applyToSub(userId: string, platform: "google_play" | "apple", ref: string, event: Record<string, unknown>) {
-  if ((platform as string) === "web") throw new Error("web_payments_are_applied_in_sql");
-  const cfg = await loadCfg();
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const existing = await loadSub(userId, platform);
-    const { sub, duplicate } = applyEvent({ sub: existing, seen: new Set(), event: { ...event, userId, platform, purchaseReference: ref }, now: Date.now(), cfg });
-    if (duplicate) return { sub: existing, changed: false };
-    const row: Record<string, unknown> = { user_id: userId, account_ref: userId, platform, product_id: cfg.planId, purchase_reference: ref || sub.purchase_reference, transaction_reference: sub.transaction_reference, subscription_status: sub.subscription_status, mandate_status: sub.mandate_status, auto_renew_status: !!sub.auto_renew_status, purchase_date: sub.purchase_date, expiry_date: sub.expiry_date, grace_until: sub.grace_until, verification_status: sub.verification_status, last_event_at: sub.last_event_at };
-    if (existing) {
-      const { data, error } = await db!.from("user_subscriptions").update({ ...row, version: (existing.version ?? 0) + 1 }).eq("id", existing.id).eq("version", existing.version ?? 0).select("*");
-      if (error) throw new Error("db_write_failed");
-      if (data && data.length) return { sub: data[0], changed: true };
-      continue;                                                                                                // someone else changed the row first: read it again and redo the calculation
-    }
-    const { data, error } = await db!.from("user_subscriptions").insert({ ...row, version: 1 }).select("*");
-    if (!error && data && data.length) return { sub: data[0], changed: true };
-    if (error && error.code !== "23505") throw new Error("db_write_failed");                                  // 23505: another first-time event created the row; loop and update it
-  }
-  throw new Error("db_conflict");
-}
-
-/** Store purchase records (Google Play / App Store). The entitlement itself comes from the store's own state and does not depend on this row. */
-async function claimCapture(o: { userId: string; gateway: string; paymentId: string; orderId: string | null; amountPaise: number; method: string | null; planId: string }) {
-  const d = db!;
-  const { data: same } = await d.from("payment_transactions").select("id").eq("gateway", o.gateway).eq("transaction_id", o.paymentId).maybeSingle();
-  if (same) return null;
-  const now = new Date().toISOString();
-  const { data: ins, error } = await d.from("payment_transactions").insert({ user_id: o.userId, account_ref: o.userId, gateway: o.gateway, transaction_id: o.paymentId, order_id: o.orderId, amount_paise: o.amountPaise, payment_method: o.method, payment_status: "captured", plan_id: o.planId, purchase_reference: o.orderId, settlement_status: "captured", kind: "store", captured_at: now, applied_at: now }).select("*").maybeSingle();
-  if (error) return null;
-  return ins;
-}
-
 async function emailOf(userId: string): Promise<string> {
   const { data } = await db!.auth.admin.getUserById(userId);
   return data?.user?.email ?? "";
 }
 
-async function notify(userId: string, kind: "success" | "failed" | "reversal" | "cancelled" | "expiry" | "renewal_failed", o: { amountPaise?: number; expiry?: string | null; ref?: string | null } = {}) {
+async function notify(userId: string, kind: "success" | "failed" | "reversal" | "partial_reversal" | "cancelled" | "expiry" | "renewal_failed", o: { amountPaise?: number; amountText?: string; orderOnly?: boolean; expiry?: string | null; ref?: string | null } = {}) {
   const to = await emailOf(userId); if (!to) return;
   const exp = o.expiry ? new Date(o.expiry).toISOString().slice(0, 10) : "";
   const T: Record<string, [string, string]> = {
-    success: ["Payment received: Critical Care Universe", `Thank you. We received ${rupees(o.amountPaise ?? 0)}. Your access runs until ${exp}. Your receipt is in the app under Subscription.`],
+    success: ["Payment received: Critical Care Universe", `Thank you. We received ${o.amountText || rupees(o.amountPaise ?? 0)}. Your access runs until ${exp}. Your receipt is in the app under Subscription.`],
     failed: ["Payment not completed: Critical Care Universe", "Your payment could not be completed and no charge was kept. You can try again from the app."],
-    reversal: ["Payment reversed: Critical Care Universe", `A reversal of ${rupees(o.amountPaise ?? 0)} was recorded on your payment by your payment provider or the app store, under its rules. Only the month paid by that payment is affected; any other month you have paid for stays valid. Write to support if you have questions.`],
+    reversal: ["Payment reversed: Critical Care Universe", o.orderOnly
+      ? "Your app store reversed one of your payments (a refund, a void or a revocation), under its rules. Only the period paid by that one payment is affected; any other period you have paid for stays valid. Write to support if you have questions."
+      : `A full reversal of ${rupees(o.amountPaise ?? 0)} was recorded on your payment by your payment provider, under its rules. Only the month paid by that payment is affected; any other month you have paid for stays valid. Write to support if you have questions.`],
+    partial_reversal: ["Partial refund recorded: Critical Care Universe", `A partial refund of ${rupees(o.amountPaise ?? 0)} was recorded on one of your payments by your payment provider. A partial refund does not shorten your access: the month you paid for continues to its end. Write to support if you have questions.`],
     cancelled: ["Auto-renewal cancelled: Critical Care Universe", `Auto-renewal is off, so you will not be charged again. Your access continues until ${exp || "the end of the month you have paid for"}.`],
     expiry: ["Your Critical Care Universe access has ended", "Your paid period has ended. You can subscribe again at any time from the app. Your account and data are kept."],
     renewal_failed: ["Renewal payment failed: Critical Care Universe", `We could not collect your renewal payment, so your access has not been extended. It ends on the date you were already paid to, unless a payment succeeds. Please check your payment method, or buy another month from the app.`],
@@ -573,28 +761,29 @@ async function appleSubscriptionByTransaction(transactionId: string) {
   return null;
 }
 
-/** Common tail for both stores: bind to the account, record the transaction once, apply the mapped event, notify. */
-async function settleStore(o: { userId: string; platform: "google_play" | "apple"; ref: string; mapped: any; actor: string }) {
-  const m = o.mapped;
-  if (m.type === "ignore") return { ok: false, error: m.reason ?? "ignored" };
-  const { data: other } = await db!.from("user_subscriptions").select("user_id").eq("platform", o.platform).eq("purchase_reference", o.ref).maybeSingle();
-  if (other && other.user_id !== o.userId) return { ok: false, error: "purchase_belongs_to_another_account" };
-  const cfg = await loadCfg();
-  if (m.type === "payment_captured" && m.orderId) {
-    const c = await claimCapture({ userId: o.userId, gateway: o.platform, paymentId: String(m.orderId), orderId: null, amountPaise: cfg.pricePaise, method: o.platform, planId: cfg.planId });
-    if (c) await notify(o.userId, "success", { amountPaise: cfg.pricePaise, expiry: m.expiryMs ? new Date(m.expiryMs).toISOString() : null });
-  }
-  const { sub } = await applyToSub(o.userId, o.platform, o.ref, { type: m.type, expiryMs: m.expiryMs, autoRenew: m.autoRenew, paymentId: m.orderId });
-  await audit(o.actor, "store_event:" + m.type, o.ref, { platform: o.platform });
-  if (m.type === "refunded" || m.type === "revoked") await notify(o.userId, "reversal", { amountPaise: cfg.pricePaise });
-  if (m.type === "expired") await notify(o.userId, "expiry");
-  return { ok: true, sub };
+/** The one decoded transaction with this exact id (a refunded OLDER transaction is only visible this way). */
+async function appleTransaction(transactionId: string) {
+  const t = await appleGet("/inApps/v1/transactions/" + encodeURIComponent(transactionId));
+  return t.ok ? decodeJws(t.data.signedTransactionInfo) : null;
+}
+
+/** Everything storeflow.mjs needs, wired to the real database and the real stores. */
+function storeDeps() {
+  return {
+    rpc, notify, alertAdmins, audit, events,
+    cfg: async () => { const c = await loadCfg(); return { planId: c.planId, graceDays: c.graceDays }; },
+    now: () => Date.now(),
+    googleProduct: env("GOOGLE_PRODUCT_ID") || undefined, appleProduct: env("APPLE_PRODUCT_ID") || undefined,
+    google: { subscription: googleSubscription, acknowledge: googleAcknowledge },
+    apple: { current: appleSubscriptionByTransaction, transaction: appleTransaction },
+  };
 }
 
 // ===== verify-google-purchase/index.ts =====
 // Edge Function: verify-google-purchase. The Android app sends the purchase token after Google Play Billing; this function asks the Google
 // Play Developer API what that token really is, checks it is the CCU monthly product (ccu_monthly) and bound to THIS account, grants access, then acknowledges it.
 // The app must set setObfuscatedAccountId(<the Supabase user id>) when launching the billing flow. Also used for Restore Purchases.
+// All of the logic is in _shared/storeflow.mjs (tested against a real PostgreSQL with fake Google responses).
 // Deploy: supabase functions deploy verify-google-purchase --no-verify-jwt
 
 
@@ -603,15 +792,8 @@ async function settleStore(o: { userId: string; platform: "google_play" | "apple
 serve(async ({ req, caller, body }) => {
   const token = String(body.purchase_token ?? "");
   if (!/^[A-Za-z0-9._-]{20,1000}$/.test(token)) return json(req, { error: "bad_request" }, 400);
-  const g = await googleSubscription(token);
-  if (g.status === 503) return json(req, { error: "store_not_configured" }, 503);
-  if (!g.ok) return json(req, { error: "purchase_not_found" }, 404);
-  const m: any = (mapGoogle as any)(g.data, { expectedAccountId: caller.id, productId: env("GOOGLE_PRODUCT_ID") || STORE_PRODUCT });
-  if (m.type === "ignore") return json(req, { error: m.reason }, 400);
-  if (!m.accountMatches) return json(req, { error: "purchase_belongs_to_another_account" }, 403);
-  const r = await settleStore({ userId: caller.id, platform: "google_play", ref: token, mapped: m, actor: "verify-google-purchase" });
-  if (!r.ok) return json(req, { error: r.error }, 409);
-  if ((m.type === "payment_captured" || m.type === "renewal_failed") && !m.acknowledged) await googleAcknowledge(m.productId, token);
+  const r = await verifyGooglePurchase(storeDeps(), { userId: caller.id, token });
+  if (r.status !== 200) return json(req, r.body, r.status);
   const snap = await snapshot(caller);
-  return json(req, { ok: true, state: m.type, access: snap.entitlement.access, expiry: snap.entitlement.paid?.expiresAt ?? null });
+  return json(req, { ...r.body, access: snap.entitlement.access, expiry: snap.entitlement.paid?.expiresAt ?? null });
 });

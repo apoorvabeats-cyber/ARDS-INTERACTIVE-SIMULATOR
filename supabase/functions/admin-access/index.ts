@@ -1,13 +1,14 @@
 // Edge Function: admin-access. Administrators only (verified email listed in ADMIN_EMAILS). Everything the dashboard needs.
 // Actions: dashboard | get_config | set_config | list_users | set_beta | set_selected | transactions
 //          payment_inspect | reconcile_list | payment_reconcile | entitlement_recalc | payment_revoke | dispute_refresh | mandate_cleanup
+//          mandate_reconcile | floor_void | migration_report
 // The payment actions are narrow on purpose: none can grant access that no verified payment supports, none revokes more than the provider has actually returned,
 // and every one needs a written reason and records the administrator, the time, the payment and the account (access_audit_log).
 // There is no refund button: refunds are not offered, and a reversal the provider makes is recorded from the provider's own data.
 // Beta shutdown only changes ccu_config. It never deletes or rewrites a doctor's approval record.
 // Deploy: supabase functions deploy admin-access --no-verify-jwt
 import { serve, json, db, audit, UUID } from "../_shared/server.ts";
-import { adminReconcilePayment, adminRevokePayment, adminRecalc, adminRefreshDispute, cleanupMandates } from "../_shared/payflow.mjs";
+import { adminReconcilePayment, adminRevokePayment, adminRecalc, adminRefreshDispute, cleanupMandates, adminVoidFloor, adminReconcileMandates } from "../_shared/payflow.mjs";
 import { payDeps, rpc } from "../_shared/payio.ts";
 
 const PAY = /^pay_[A-Za-z0-9]{6,40}$/, DISP = /^disp_[A-Za-z0-9]{6,40}$/;
@@ -136,6 +137,24 @@ serve(async ({ req, caller, body }) => {
     const id = String(body.dispute_id ?? ""); if (!DISP.test(id)) return json(req, { error: "bad_request" }, 400);
     try { const r = await adminRefreshDispute(payDeps(), { disputeId: id, admin: caller.email, reason: body.reason }); return json(req, r.body, r.status); }
     catch (e) { if (String((e as Error)?.message).startsWith("gateway_read_failed")) return json(req, { error: "gateway_error" }, 502); throw e; }
+  }
+
+  if (a === "mandate_reconcile") {                                                                               // read the provider's status for migrated mandates (read only at the provider)
+    const uid = body.user_id == null || body.user_id === "" ? null : String(body.user_id); if (uid && !UUID.test(uid)) return json(req, { error: "bad_request" }, 400);
+    try { const r = await adminReconcileMandates(payDeps(), { userId: uid, admin: caller.email, reason: body.reason }); return json(req, r.body, r.status); }
+    catch (e) { if (String((e as Error)?.message).startsWith("gateway_read_failed")) return json(req, { error: "gateway_error" }, 502); throw e; }
+  }
+
+  if (a === "floor_void") {                                                                                        // stop preserving a pre-migration paid-through date; written reason required
+    const id = String(body.user_id ?? ""); if (!UUID.test(id)) return json(req, { error: "bad_request" }, 400);
+    const r = await adminVoidFloor(payDeps(), { userId: id, admin: caller.email, reason: body.reason });
+    return json(req, r.body, r.status);
+  }
+
+  if (a === "migration_report") {                                                                                  // before/after for every account the migration touched (read only)
+    const { data, error } = await db!.from("ccu_migration_report").select("*").limit(1000);
+    if (error) throw new Error("db_read_failed");
+    return json(req, { report: data });
   }
 
   if (a === "mandate_cleanup") { const out = await cleanupMandates(payDeps()); await audit(caller.email, "admin_mandate_cleanup", null, { count: out.length }); return json(req, { results: out }); }

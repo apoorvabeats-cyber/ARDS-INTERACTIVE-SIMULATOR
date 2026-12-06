@@ -161,13 +161,14 @@ textarea{min-height:96px;resize:vertical}
       <div class="bar">
         <button type="button" id="pinsp">Inspect</button>
         <button type="button" id="prec">Apply a captured payment that has no access</button>
-        <button type="button" id="prev">Revoke this payment's month (needs the provider to show the money returned)</button>
+        <button type="button" id="prev">Record the provider's refunds on this payment (needs Razorpay to list a refund; nothing is invented)</button>
       </div>
       <div class="grid">
         <div class="f"><label for="uid">Account id (user id) to recalculate</label><input id="uid" type="search" autocapitalize="off" autocomplete="off"></div>
         <div class="f"><label for="did">Razorpay dispute id (disp_...) to re-read</label><input id="did" type="search" autocapitalize="off" autocomplete="off"></div>
       </div>
       <div class="bar"><button type="button" id="urec">Recalculate access from the payment ledger</button><button type="button" id="drf">Re-read this dispute from Razorpay</button><button type="button" id="mcl">End extra auto-renewal mandates at Razorpay</button></div>
+      <div class="bar"><button type="button" id="mrec">Reconcile migrated auto-renewals (reads Razorpay, changes nothing there)</button><button type="button" id="fvoid">Stop preserving this account's pre-migration paid-through date</button><button type="button" id="mrep">Show the migration report</button></div>
       <pre id="payOut" style="white-space:pre-wrap;word-break:break-word;font-size:12px"></pre>
       <p class="note">Each button needs a reason and records your email, the time, the payment and the account. None of them can grant access that no verified payment supports, and none refunds money. Reversals and chargebacks arrive from Razorpay automatically.</p>
     </section>
@@ -327,8 +328,9 @@ textarea{min-height:96px;resize:vertical}
   }
   async function payAct(action, extra) {
     var reason = $("prs").value.trim();
-    if (action !== "payment_inspect" && reason.length < 10) return dmsg("Write a reason of at least 10 characters first.");
-    if (action === "payment_revoke" && !window.confirm("Revoke only this payment's month? This is recorded under your email.")) return;
+    if (action !== "payment_inspect" && action !== "migration_report" && reason.length < 10) return dmsg("Write a reason of at least 10 characters first.");
+    if (action === "payment_revoke" && !window.confirm("Record the refunds Razorpay lists for this payment? Only refunds the provider has actually made are recorded, once each. This is recorded under your email.")) return;
+    if (action === "floor_void" && !window.confirm("Stop preserving this account's paid-through date from before the migration? Access will then follow its payment ledger, which may end it. This is recorded under your email with your reason.")) return;
     dmsg(""); try { var j = await call(Object.assign({ action: action, reason: reason }, extra)); payShow(j); dok("Done. Recorded in the audit log."); await loadPay(); } catch (e) { dmsg(failMsg(e, "do that")); }
   }
   $("pinsp").addEventListener("click", function () { payAct("payment_inspect", { payment_id: $("pid").value.trim() }); });
@@ -337,6 +339,9 @@ textarea{min-height:96px;resize:vertical}
   $("urec").addEventListener("click", function () { payAct("entitlement_recalc", { user_id: $("uid").value.trim() }); });
   $("drf").addEventListener("click", function () { payAct("dispute_refresh", { dispute_id: $("did").value.trim() }); });
   $("mcl").addEventListener("click", function () { payAct("mandate_cleanup", {}); });
+  $("mrec").addEventListener("click", function () { payAct("mandate_reconcile", { user_id: $("uid").value.trim() }); });
+  $("fvoid").addEventListener("click", function () { payAct("floor_void", { user_id: $("uid").value.trim() }); });
+  $("mrep").addEventListener("click", function () { payAct("migration_report", {}); });
 
   sb.auth.getSession().then(function (g) { if (g.data && g.data.session) start(); else showLogin(""); });
 })();
