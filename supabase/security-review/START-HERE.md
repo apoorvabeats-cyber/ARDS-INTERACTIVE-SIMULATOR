@@ -128,7 +128,7 @@ The heavy suites were **not** re-run on any later documentation-only commit; onl
 - **Do not run the retired uploader** or any migration, upload, removal, history or deployment tool against any project. Do not run `scripts/premium-remove-public-copies.mjs --apply` in a working copy you care about.
 - **No secrets in files, chat, issues or reports.** If you find one, report where, not what.
 - **Staging steps need the owner's approval first** (`06-staging-runbook.md`). The mutation runner and tests only touch the local tree.
-- Treat the owner (Dr. Apoorva Chandra) as the only person who can approve a live action or decide policy. The two open policy questions (partial refund; open dispute) are hers, not yours.
+- Treat the owner (Dr. Apoorva Chandra) as the only person who can approve a live action or decide policy. The four pending owner decisions (D1–D4) are hers, not yours.
 
 ## 6. Expected deliverables
 

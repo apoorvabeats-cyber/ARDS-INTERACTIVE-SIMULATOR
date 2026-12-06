@@ -46,6 +46,7 @@ Static source reading is never counted as runtime proof.
 | 15 | `15-report-template-B-payment.md` | Report template for the payment reviewer |
 | 16 | `16-independent-reviewer-discovery.md` | How to find and verify two independent reviewers: sources, checks, red flags, comparison table (no candidate contacted or verified) |
 | 17 | `17-final-package-audit.md` | The team's internal self-audit of this package (not independent): checks, 14 discrepancies found, and how each was resolved |
+| 18 | `18-reviewer-selection-worksheet.md` | Blank fill-in worksheet to evaluate and select the two reviewers (nothing pre-filled) |
 
 ## Existing reports (unchanged, authoritative detail)
 

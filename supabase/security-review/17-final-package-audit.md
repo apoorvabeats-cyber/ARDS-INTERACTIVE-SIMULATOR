@@ -222,3 +222,9 @@ Sections 1-13 above are the original audit as written at `227c1a6` and are kept 
 | D-14 | No change needed (documented by design) |
 
 Not changed by the corrections: findings F1-F8 (meaning and status), decisions D1-D4 (all PENDING), application code, SQL, Edge Functions, payment logic, PRs, and any external credential check. The verdict in section 12 is unchanged: the package is documentation for an independent review only, and the product is not production-ready.
+
+## 15. Later additions (after section 14)
+
+- **Missed stale line (found by the owner, corrected):** `START-HERE.md` section 5 still said "The two open policy questions (partial refund; open dispute) are hers, not yours." This audit did not catch it. It now reads "The four pending owner decisions (D1-D4) are hers, not yours." The PDF was regenerated.
+- **File added:** `18-reviewer-selection-worksheet.md`, a blank fill-in worksheet for evaluating and selecting the two reviewers, with a short checklist that points to `16` and `13`. It has a row in `README.md`. The package now has files 01-18 plus the two briefs, `START-HERE.md` and `START-HERE.pdf`.
+- Findings F1-F8 and decisions D1-D4 are unchanged; D1-D4 remain PENDING. The verdict in section 12 is unchanged.
