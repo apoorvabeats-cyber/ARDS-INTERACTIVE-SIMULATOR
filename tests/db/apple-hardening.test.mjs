@@ -208,7 +208,7 @@ test('F4. a signature in any non-canonical encoding is refused by both backends;
 
 // ---------------------------------------------------------------------------------------------- F5: cache safety (injected clock and responder: deterministic)
 function cacheRig(pki, { leafNextOffsetMs = 86_400_000 } = {}) {
-  const T0 = Date.now(); let clock = T0, revoked = false, requests = 0, down = false;
+  const T0 = Date.now(); let clock = T0, revoked = false, requests = 0, down = false, frozen = null, forced = null;
   const reqOf = (cert, issuer) => new jsrsasign.KJUR.asn1.ocsp.OCSPRequest({ reqList: [{ issuerCert: jsrsasign.hextopem(issuer.hex, 'CERTIFICATE'), subjectCert: jsrsasign.hextopem(cert.hex, 'CERTIFICATE'), alg: 'sha256' }] }).getEncodedHex();
   const x = (b64) => { const c = new jsrsasign.X509(); c.readCertHex(Buffer.from(b64, 'base64').toString('hex')); return c; };
   const leafReq = reqOf(x(pki.x5c[0]), x(pki.x5c[1])), interReq = reqOf(x(pki.x5c[1]), x(pki.x5c[2]));
@@ -216,10 +216,12 @@ function cacheRig(pki, { leafNextOffsetMs = 86_400_000 } = {}) {
   const fetchFn = async (url, init) => {
     requests++; if (down) throw new TypeError('network down');
     const hex = Buffer.from(init.body).toString('hex'), leaf = hex === leafReq;
-    const status = leaf && revoked ? 'revoked' : 'good';
+    const status = forced && leaf ? forced : leaf && revoked ? 'revoked' : 'good';
+    if (frozen) return new Response(frozen[leaf ? 'leaf' : 'inter'], { status: 200 });                    // a responder (or an attacker) replaying the answers it gave earlier
     return new Response(mk(leaf ? 'leaf' : 'inter', status, clock - 600_000, clock + (leaf ? leafNextOffsetMs : 86_400_000)), { status: 200 });
   };
-  return { fetchFn, now: () => clock, advance: (ms) => { clock += ms; }, revoke: () => { revoked = true; }, setDown: (v) => { down = v; }, requests: () => requests };
+  return { fetchFn, now: () => clock, advance: (ms) => { clock += ms; }, revoke: () => { revoked = true; }, setDown: (v) => { down = v; }, requests: () => requests, force: (st) => { forced = st; },
+    freeze: () => { frozen = { leaf: mk('leaf', 'good', clock - 600_000, clock + leafNextOffsetMs), inter: mk('inter', 'good', clock - 600_000, clock + 86_400_000) }; } };
 }
 
 test('F5. cache: a good verdict is reused for at most cacheMaxMs; revocation is noticed after that; invalidation works; failures are never cached', async () => {
@@ -267,4 +269,32 @@ test('F11. refusals expose a code only: no certificate, token or answer bytes in
       }
     }
   });
+});
+
+test('Phase 2. an expired cached verdict is never accepted: past the answer\'s nextUpdate (plus skew) a replayed old answer is refused, an unreachable responder is "try again", and the cache is not consulted', async () => {
+  for (const [b, lib] of Object.entries(BACKENDS)) {
+    const pki = makePki({ ocsp: 'http://ocsp.test.invalid/' }), rig = cacheRig(pki, { leafNextOffsetMs: 120_000 });
+    const v = await verifier(lib, pki, { fetchFn: rig.fetchFn, now: rig.now }), jws = txJws(pki);
+    assert.equal(await outcome(() => v.transaction(jws)), GOOD); assert.equal(v.guard.cacheSize(), 1);
+    rig.freeze();                                                                                          // from now on the responder only repeats the answer it gave at t0 (valid for 2 minutes)
+    rig.advance(120_000 + OCSP_POLICY.skewMs + 1000);                                                      // inside the 5-minute cache window, but past the answer's nextUpdate and its skew allowance
+    const n = rig.requests(); assert.equal(await outcome(() => v.transaction(jws)), STATUS, 'the stale answer is refused [' + b + ']'); assert.ok(rig.requests() > n, 'the cache was not used for an expired verdict [' + b + ']');
+    assert.equal(v.guard.cacheSize(), 0, 'and nothing stale was stored');
+    rig.setDown(true); assert.equal(await outcome(() => v.transaction(jws)), UNAVAILABLE, 'responder down: fail closed, never "good from cache" [' + b + ']');
+  }
+});
+
+test('Phase 2. revoked and unknown answers are refused and never cached as good; the next call asks again', async () => {
+  for (const [b, lib] of Object.entries(BACKENDS)) for (const status of ['revoked', 'unknown']) {
+    const pki = makePki({ ocsp: 'http://ocsp.test.invalid/' }), rig = cacheRig(pki); rig.force(status);
+    const v = await verifier(lib, pki, { fetchFn: rig.fetchFn, now: rig.now }), jws = txJws(pki);
+    assert.equal(await outcome(() => v.transaction(jws)), STATUS, status + ' refused [' + b + ']'); assert.equal(v.guard.cacheSize(), 0);
+    const n = rig.requests(); assert.equal(await outcome(() => v.transaction(jws)), STATUS); assert.ok(rig.requests() > n, status + ' was not cached [' + b + ']');
+    rig.force(null); assert.equal(await outcome(() => v.transaction(jws)), GOOD, 'recovers when Apple answers good [' + b + ']');
+  }
+});
+
+test('Phase 2. the cache limit is five minutes and the cache entry can never outlive nextUpdate (policy constants)', () => {
+  assert.equal(OCSP_POLICY.cacheMaxMs, 300_000); assert.equal(OCSP_POLICY.skewMs, 60_000); assert.equal(OCSP_POLICY.maxBodyBytes, 65536); assert.equal(OCSP_POLICY.timeoutMs, 10_000);
+  assert.ok(Object.isFrozen(OCSP_POLICY), 'the policy cannot be changed at run time');
 });

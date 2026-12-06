@@ -12,3 +12,5 @@ GOOGLE_SERVICE_ACCOUNT_JSON='{...}' GOOGLE_PACKAGE_NAME=com.example.app GOOGLE_P
 Safeguards built in: the Razorpay probe refuses any key that is not `rzp_test_`; `--create` makes one test-mode subscription and cancels it (no payment is possible without a checkout); the Google probe only reads; the Apple probe only downloads public certificates and asks Apple's OCSP responder one question. Credentials are read from the environment only and are never printed or written; outputs go to `out/` (git-ignored) with purchase tokens shortened. A script that cannot do its job prints `SKIPPED` / `REFUSED` and exits non-zero (2 / 3), never PASS.
 
 The full scenario plan is `supabase/SANDBOX-TEST-MATRIX.md`.
+
+**Staging.** Before any external test run `node staging-gates.mjs` (see `supabase/STAGING-GUIDE.md`): it refuses to clear anything unless the project reference, store mode, test keys, webhook URLs, mail setting and test-only data all agree that this is staging. It prints no secret. The 62 scenarios are in `supabase/STAGING-TEST-MATRIX.md`; none has been run.

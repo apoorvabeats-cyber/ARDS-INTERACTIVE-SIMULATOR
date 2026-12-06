@@ -11,7 +11,7 @@ const json = (res, status, body, headers = {}) => { const t = body === undefined
 const readBody = (req) => new Promise((r) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => r(Buffer.concat(c).toString('utf8'))); });
 
 export async function startWorld(db) {
-  const st = { tokens: new Map(), fp: fakeRazorpay(), fs: fakeStores(), log: [], rules: [], tokeninfo: null, appleApi: () => ({ status: 404, body: { errorCode: 4040010, errorMessage: 'Transaction id not found.' } }) };
+  const st = { tokens: new Map(), fp: fakeRazorpay(), fs: fakeStores(), log: [], rules: [], tokeninfo: null, restFault: null, appleApi: () => ({ status: 404, body: { errorCode: 4040010, errorMessage: 'Transaction id not found.' } }) };
   /** Make matching provider calls misbehave. answer: {fake:'timeout'|'network'} | {status, body}. times: how many calls it applies to (default: all until cleared). */
   st.when = (match, answer, times = Infinity) => { const rule = { match, answer, times }; st.rules.push(rule); return rule; };
   st.clear = () => { st.rules.length = 0; };
@@ -32,6 +32,8 @@ export async function startWorld(db) {
       const t = p.match(/^\/rest\/v1\/([a-z_]+)$/);
       if (!t || !TABLES.has(t[1])) return json(res, 404, { message: 'unknown table', code: 'PGRST205' });
       const table = t[1], where = [], params = [];
+      const fault = st.restFault && st.restFault.table === table && st.restFault.method === req.method ? st.restFault : null;
+      if (fault) { if (fault.once) st.restFault = null; return json(res, fault.status ?? 400, fault.body); }               // a database failure whose message quotes the row, like a real unique-violation does
       for (const [k, v] of url.searchParams) { if (['select', 'limit', 'order', 'columns', 'on_conflict'].includes(k)) continue; const m = /^eq\.(.*)$/.exec(v); if (!COLS.test(k) || !m) return json(res, 400, { message: 'unsupported filter', code: 'PGRST100' }); params.push(m[1]); where.push(`t.${k} = $${params.length}`); }
       const W = where.length ? ' where ' + where.join(' and ') : '';
       if (req.method === 'GET') { const lim = Number(url.searchParams.get('limit')); const r = await db.q(`select to_jsonb(t) as r from public.${table} t${W}${lim > 0 ? ' limit ' + lim : ''}`, params); return json(res, 200, r.map((x) => x.r)); }
@@ -40,7 +42,8 @@ export async function startWorld(db) {
       if (req.method === 'PATCH') {
         const b = JSON.parse(body), keys = Object.keys(b); if (!keys.every((k) => COLS.test(k))) return json(res, 400, { message: 'bad column', code: 'PGRST100' });
         const base = params.length; const sets = keys.map((k) => `${k} = r.${k}`).join(', ');
-        await db.q(`update public.${table} t set ${sets} from jsonb_populate_record(null::public.${table}, $${base + 1}::jsonb) r${W}`, [...params, JSON.stringify(b)]); return json(res, 204, undefined);
+        const rows = await db.q(`update public.${table} t set ${sets} from jsonb_populate_record(null::public.${table}, $${base + 1}::jsonb) r${W} returning to_jsonb(t) as r`, [...params, JSON.stringify(b)]);
+        return /return=representation/.test(req.headers.prefer || '') ? json(res, 200, rows.map((x) => x.r)) : json(res, 204, undefined);
       }
       return json(res, 405, { message: 'method' });
     } catch (e) { return json(res, 400, { message: String(e.message).slice(0, 200), code: e.code || 'XX000' }); }

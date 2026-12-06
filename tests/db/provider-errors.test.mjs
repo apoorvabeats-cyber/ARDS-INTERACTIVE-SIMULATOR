@@ -204,3 +204,76 @@ test('F12. text written to a log has bearer tokens, purchase tokens in URLs, tok
   assert.ok(scrubLog('x'.repeat(5) + ' '.repeat(1) + 'y '.repeat(400)).length <= 300);
   assert.equal(scrubLog(undefined), '');
 });
+
+// ---------------------------------------------------------------- Phase 3: retry safety
+const MARK = 'LEAK-MARKER-rzp_live_SECRETDESCRIPTION-9f3a';
+const seen = (x) => JSON.stringify(x ?? null).includes(MARK);
+
+test('R1. retrying a payment verification after a provider timeout applies the payment once; two concurrent verifications of one payment also apply it once', async () => {
+  const { db, fp, w, u } = await setup();
+  const co1 = await co(w, u, 'one_time'); const pay = fp.state.capture({ order_id: co1.body.order_id, amount: 58000, notes: { user_id: u } });
+  const settle = () => w.flow.settleRazorpayPayment(w.deps, { paymentId: pay.id, ref: co1.body.order_id, kind: 'order', userId: u, actor: 'verify-payment' });
+  const real = fp.provider.get; fp.provider.get = async (p) => (p.startsWith('/payments/') && !p.endsWith('/refunds')) ? { ok: false, status: 0, data: null, kind: 'timeout', retryable: true } : real(p);
+  await assert.rejects(settle(), /^Error: gateway_read_failed:payment:timeout$/);
+  assert.equal((await db.q(`select count(*)::int n from payment_periods where user_id=$1`, [u]))[0].n, 0, 'a timed-out verification grants nothing');
+  fp.provider.get = real;
+  const rs = await Promise.all([settle(), settle(), settle()]);
+  assert.equal((await db.q(`select count(*)::int n from payment_periods where user_id=$1`, [u]))[0].n, 1, 'exactly one period: ' + JSON.stringify(rs.map((r) => r.status)));
+  await settle(); assert.equal((await db.q(`select count(*)::int n from payment_periods where user_id=$1`, [u]))[0].n, 1, 'a later retry changes nothing');
+  await db.close();
+});
+
+test('R2. a payment whose amount does not match, or that the provider has not captured, never grants access however many times it is retried', async () => {
+  const { db, fp, w, u } = await setup();
+  const c = await co(w, u, 'one_time'); const bad = fp.state.capture({ order_id: c.body.order_id, amount: 100, notes: { user_id: u } });
+  for (let i = 0; i < 3; i++) await w.flow.settleRazorpayPayment(w.deps, { paymentId: bad.id, ref: c.body.order_id, kind: 'order', userId: u, actor: 'verify-payment' }).catch(() => {});
+  fp.state.payments[bad.id].status = 'authorized'; for (let i = 0; i < 2; i++) await w.flow.settleRazorpayPayment(w.deps, { paymentId: bad.id, ref: c.body.order_id, kind: 'order', userId: u, actor: 'verify-payment' }).catch(() => {});
+  assert.equal((await db.q(`select count(*)::int n from payment_periods where user_id=$1`, [u]))[0].n, 0);
+  assert.equal((await db.q(`select count(*)::int n from user_subscriptions where user_id=$1 and expiry_date > now()`, [u]))[0].n, 0);
+  await db.close();
+});
+
+test('R3. cancel: a failed attempt is never recorded as a success; the retry that succeeds leaves one consistent mandate state; repeating it again changes nothing', async () => {
+  const { db, fp, w, u } = await setup();
+  const A = (await co(w, u, 'auto_renew', AR)).body.subscription_id; await activate(fp, w, A);
+  const state = async () => (await db.q(`select status, cancelled_at is not null as done from payment_mandates where user_id=$1`, [u]))[0];
+  fp.state.cancelFailures = 3;                                                                                 // the provider fails (502) on the first three cancel calls
+  const first = await w.flow.cancelAutoRenew(w.deps, { userId: u, actor: 'u' }); assert.equal(first.status, 502);
+  assert.notEqual((await state()).status, 'cancelled'); assert.equal((await db.q(`select auto_renew_status from user_subscriptions where user_id=$1`, [u]))[0].auto_renew_status, true, 'auto-renew still on: nothing was recorded');
+  let tries = 1, ok = first; while (ok.status !== 200 && tries < 6) { assert.equal(ok.status, 502); assert.notEqual((await state()).status, 'cancelled', 'attempt ' + tries + ' failed and is not recorded as a success'); ok = await w.flow.cancelAutoRenew(w.deps, { userId: u, actor: 'u' }); tries++; }
+  assert.equal(ok.status, 200); assert.equal(tries, 4, 'it took exactly the three failures plus one success');
+  const s1 = await state(); assert.ok(['cancel_requested', 'cancelled'].includes(s1.status), s1.status);
+  const again = await w.flow.cancelAutoRenew(w.deps, { userId: u, actor: 'u' }); assert.ok([200, 409].includes(again.status), String(again.status));
+  assert.deepEqual(await state(), s1, 'repeating a successful cancel changes nothing');
+  assert.equal((await db.q(`select count(*)::int n from payment_mandates where user_id=$1`, [u]))[0].n, 1, 'still one mandate');
+  await db.close();
+});
+
+test('R4. retryable and failed provider answers never put the provider\'s own text, credentials or ids into what the caller receives', async () => {
+  const { db, fp, w, u } = await setup();
+  const leaky = (status, kind) => ({ ok: false, status, data: { error: { code: 'BAD_REQUEST_ERROR', description: MARK, field: 'key_id', metadata: { key: 'rzp_live_SECRET' } } }, ...(kind ? { kind } : {}) });
+  const realPost = fp.provider.post, realGet = fp.provider.get;
+  // checkout creation fails
+  fp.provider.post = async (p, b) => p === '/orders' ? leaky(500) : realPost(p, b);
+  const c1 = await co(w, u, 'one_time'); assert.equal(c1.status, 502); assert.ok(!seen(c1), 'checkout failure body');
+  fp.provider.post = async (p, b) => p === '/orders' ? { ...leaky(0, 'timeout'), retryable: true } : realPost(p, b);
+  const c2 = await co(w, u, 'one_time'); assert.ok(!seen(c2)); assert.equal(c2.body.retryable, true);
+  fp.provider.post = realPost;
+  // cancel fails (several shapes)
+  const A = (await co(w, u, 'auto_renew', AR)).body.subscription_id; await activate(fp, w, A);
+  for (const [name, ans] of [['500', leaky(500)], ['timeout', { ...leaky(0, 'timeout'), retryable: true }], ['401', leaky(401)], ['429', leaky(429)], ['unknown 400', leaky(400)]]) {
+    fp.provider.post = async (p, b) => /\/cancel$/.test(p) ? ans : realPost(p, b);
+    const r = await w.flow.cancelAutoRenew(w.deps, { userId: u, actor: 'u' }); assert.ok(!seen(r), name + ' cancel response'); assert.ok(r.status >= 400);
+    assert.ok(!w.alerts.some((a) => seen(a)), name + ': administrator alerts carry no provider text');
+  }
+  fp.provider.post = realPost;
+  // payment read fails: the thrown error is a short code, not the provider's body
+  fp.provider.get = async () => leaky(503); const e = await w.flow.settleRazorpayPayment(w.deps, { paymentId: 'pay_x', ref: 'order_x', kind: 'order', userId: u, actor: 'x' }).catch((x) => x);
+  assert.ok(/^gateway_read_failed:payment:unavailable$/.test(e.message) && !seen(e.message)); fp.provider.get = realGet;
+  // a stored audit trail of failed attempts carries no provider text either
+  const rows = await db.q(`select actor, action, target, detail::text d, last_error from access_audit_log l left join payment_mandates m on false order by l.id`).catch(() => []);
+  assert.ok(!rows.some((r) => r.d && r.d.includes(MARK)), 'audit rows');
+  // (the mandate row keeps the provider's short reason in last_error for administrators only: it is never part of a response; length is capped)
+  assert.ok((await db.q(`select 1 from payment_mandates where length(coalesce(last_error,'')) > 300`)).length === 0);
+  await db.close();
+});

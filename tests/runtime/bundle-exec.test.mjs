@@ -7,7 +7,8 @@ import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { freshDb, stopServer } from '../db/harness.mjs';
@@ -35,10 +36,10 @@ const GOOGLE_ENV = { GOOGLE_SERVICE_ACCOUNT_JSON: GOOGLE_SA, GOOGLE_PACKAGE_NAME
 
 let nextPort = 40000 + Math.floor(Math.random() * 5000);
 /** Starts a bundle under Deno and waits until it listens. */
-async function startHost({ bin, label, world, bundle, env = {} }) {
+async function startHost({ bin, label, world, bundle, env = {}, file }) {
   const port = nextPort++, logs = [];
   const cacheRoot = process.env.DENO_CACHE_ROOT || '/tmp/denodirs'; mkdirSync(join(cacheRoot, label), { recursive: true });
-  const child = spawn(bin, ['run', '-A', '--no-lock', '--config', join(HERE, 'deno.json'), join(HERE, 'bundle-host.ts'), join(BUNDLES, bundle + '.ts')], {
+  const child = spawn(bin, ['run', '-A', '--no-lock', '--config', join(HERE, 'deno.json'), join(HERE, 'bundle-host.ts'), file || join(BUNDLES, bundle + '.ts')], {
     env: { ...Object.fromEntries(['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'DENO_CERT', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS'].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), PATH: process.env.PATH, HOME: process.env.HOME || '/tmp', DENO_DIR: join(cacheRoot, label), WORLD: world.origin, PORT: String(port), SUPABASE_URL: world.origin, SUPABASE_SERVICE_ROLE_KEY: SECRETS.service, TRIAL_PEPPER: SECRETS.pepper, ALLOWED_ORIGINS: 'https://app.example.test', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -55,7 +56,7 @@ async function startHost({ bin, label, world, bundle, env = {} }) {
 
 for (const [label, bin] of bins) describe('bundles under Deno ' + label, { concurrency: false }, () => {
   let db, world; const hosts = [];
-  const start = async (bundle, env) => { const h = await startHost({ bin, label, world, bundle, env }); hosts.push(h); return h; };
+  const start = async (bundle, env, file) => { const h = await startHost({ bin, label, world, bundle, env, file }); hosts.push(h); return h; };
   const stamp = () => Math.floor(Math.random() * 1e9);
   const periods = (u) => db.q(`select count(*)::int n from payment_periods where user_id=$1`, [u]).then((r) => r[0].n);
   const storeRows = (u) => db.q(`select platform, environment, expiry_date from user_subscriptions where user_id=$1 and platform <> 'web'`, [u]);
@@ -225,6 +226,73 @@ for (const [label, bin] of bins) describe('bundles under Deno ' + label, { concu
       const m = 'm-to-' + stamp(); world.when((c) => c.host === 'androidpublisher.googleapis.com', { fake: 'timeout' }, 1);
       assert.equal((await push(1, m)).status, 500); const again = await push(1, m); assert.deepEqual([again.status, again.body.duplicate], [200, false]); world.clear();
       assert.equal((await storeRows(u)).length, 1, 'still one subscription row');
+    });
+  });
+
+
+  // ------------------------------------------------------------ admin-beta + admin-access: privacy of logs, audit rows kept
+  describe('admin functions: no e-mail addresses in logs, audit rows kept', () => {
+    const ADMIN_EMAIL = 'dr.admin.private@ccu-staff.example', TARGET_EMAIL = 'target.one.private@patients.example', TARGET2_EMAIL = 'target.two.private@patients.example', PLAIN_EMAIL = 'plain.user.private@patients.example';
+    let ab, aa, adminId, adminTok, plainTok, plainId, t1, t2, nAB = 0, nAA = 0;
+    const mark = () => ({ ab: ab.logs.length, aa: aa.logs.length });
+    const since = (m) => [...ab.logs.slice(m.ab), ...aa.logs.slice(m.aa)].join('');
+    const noEmails = (text, what) => { for (const e of [ADMIN_EMAIL, TARGET_EMAIL, TARGET2_EMAIL, PLAIN_EMAIL]) assert.ok(!text.includes(e), what + ' contains ' + e); assert.ok(!/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[a-z]{2,}/.test(text.replace(/@supabase\/[\w.-]+/g, '')), what + ' contains an e-mail-shaped string'); };
+    const audits = (action, target) => db.q(`select actor, action, target, detail from access_audit_log where action=$1 and target=$2 order by id`, [action, target]);
+    const beta = (u) => db.q(`select access_status, beta_selected from beta_access where user_id=$1`, [u]).then((r) => r[0]);
+    before(async () => {
+      adminId = await db.user(ADMIN_EMAIL); plainId = await db.user(PLAIN_EMAIL); t1 = await db.user(TARGET_EMAIL); t2 = await db.user(TARGET2_EMAIL);
+      for (const [id, e] of [[t1, TARGET_EMAIL], [t2, TARGET2_EMAIL], [plainId, PLAIN_EMAIL]]) await db.q(`insert into beta_access (user_id, email, access_status) values ($1,$2,'pending')`, [id, e]);
+      adminTok = world.login(adminId); plainTok = world.login(plainId);
+      // admin-beta is deployed as one pasted file that imports supabase-js from esm.sh; only that import line is swapped (for the same pinned version via npm:) so it runs without the internet
+      const dir = join(tmpdir(), 'ccu-admin-beta-' + process.pid); mkdirSync(dir, { recursive: true });
+      const src = readFileSync(join(HERE, '../../supabase/functions/admin-beta/index.ts'), 'utf8'); assert.ok(src.includes('https://esm.sh/@supabase/supabase-js@2.119.2'));
+      writeFileSync(join(dir, 'admin-beta.ts'), src.replace('https://esm.sh/@supabase/supabase-js@2.119.2', 'npm:@supabase/supabase-js@2.119.2'));
+      const env = { ADMIN_EMAILS: ADMIN_EMAIL };
+      ab = await start('admin-beta', env, join(dir, 'admin-beta.ts')); aa = await start('admin-access', env);
+    });
+    const setBeta = (host, token, user_id, status, action = 'set') => host.post({ action, user_id, status }, { token });
+
+    test('approval: the account is approved, the log line has ids/result and no address, the audit row names both accounts by id', async () => {
+      const m = mark(); const r = await setBeta(ab, adminTok, t1, 'approved'); assert.equal(r.status, 200); assert.equal((await beta(t1)).access_status, 'approved');
+      const log = since(m); noEmails(log, 'approval log');
+      const line = JSON.parse(log.split('\n').find((l) => l.includes('"beta_set"')));
+      assert.deepEqual([line.action, line.admin_id, line.target_user_id, line.status, line.result], ['beta_set', adminId, t1, 'approved', 'ok']); assert.ok(Date.parse(line.at));
+      const a = await audits('set_beta', t1); assert.equal(a.length, 1); assert.deepEqual([a[0].actor, a[0].detail.admin_id, a[0].detail.target_user_id, a[0].detail.access_status], [ADMIN_EMAIL, adminId, t1, 'approved']);
+    });
+    test('rejection: same guarantees', async () => {
+      const m = mark(); const r = await setBeta(ab, adminTok, t2, 'rejected'); assert.equal(r.status, 200); assert.equal((await beta(t2)).access_status, 'rejected');
+      noEmails(since(m), 'rejection log'); const a = await audits('set_beta', t2); assert.equal(a.length, 1); assert.deepEqual([a[0].detail.admin_id, a[0].detail.target_user_id, a[0].detail.access_status], [adminId, t2, 'rejected']);
+    });
+    test('a failed action (unknown account, and a database failure whose message quotes the address) leaks no address in the log or the response, and logs a category', async () => {
+      let m = mark(); const ghost = '00000000-0000-4000-8000-00000000dead'; const r = await setBeta(ab, adminTok, ghost, 'approved'); assert.equal(r.status, 404);
+      let log = since(m); noEmails(log, 'not-found log'); assert.equal(JSON.parse(log.split('\n').find((l) => l.includes('"beta_set"'))).error, 'not_found');
+      m = mark(); const before = await beta(t1);
+      world.restFault = { table: 'beta_access', method: 'PATCH', once: true, status: 409, body: { code: '23505', message: `duplicate key value violates unique constraint "beta_access_email_key"`, details: `Key (email)=(${TARGET_EMAIL}) already exists.`, hint: null } };
+      const r2 = await setBeta(ab, adminTok, t1, 'rejected'); assert.deepEqual([r2.status, r2.body.error], [500, 'db_error']); noEmails(JSON.stringify(r2.body), 'failure response');
+      log = since(m); noEmails(log, 'failure log'); assert.equal(JSON.parse(log.split('\n').find((l) => l.includes('"beta_set"'))).error, 'db:23505');
+      assert.deepEqual(await beta(t1), before, 'nothing changed'); assert.equal((await audits('set_beta', t1)).length, 1, 'no audit row for an action that did not happen');
+    });
+    test('authorization failures are denied, leave no change and are logged without any address; an administrator cannot change their own account', async () => {
+      const cases = [['no token', null], ['unknown token', 'not-a-token'], ['signed in but not an administrator', plainTok]];
+      for (const [name, tok] of cases) {
+        const m = mark(); const r = await ab.post({ action: 'set', user_id: t1, status: 'approved' }, { token: tok || undefined }); assert.ok([401, 403].includes(r.status), name + ' -> ' + r.status);
+        const log = since(m); noEmails(log, name + ' log'); if (tok) { const line = JSON.parse(log.split('\n').find((l) => l.includes('authz_denied'))); assert.equal(line.result, 'denied'); if (tok === plainTok) assert.equal(line.caller_id, plainId); }
+      }
+      const rr = await ab.post({ action: 'set', user_id: t1, status: 'approved' }, { token: plainTok }); assert.equal(rr.body.error, 'forbidden');
+      assert.equal((await beta(t1)).access_status, 'approved', 'unchanged by the denied calls (it was approved earlier, and was then changed only by the failed attempt that rolled back)');
+      const m = mark(); const own = await setBeta(ab, adminTok, adminId, 'approved'); assert.deepEqual([own.status, own.body.error], [403, 'cannot_change_own_access']); noEmails(since(m), 'own-account log');
+    });
+    test('admin-access: approving, rejecting and selecting write audit rows with both ids, and nothing it prints contains an address; denied callers are refused', async () => {
+      const m = mark();
+      assert.equal((await aa.post({ action: 'set_beta', user_id: t1, status: 'rejected' }, { token: adminTok })).status, 200);
+      assert.equal((await aa.post({ action: 'set_selected', user_id: t1, selected: true }, { token: adminTok })).status, 200);
+      assert.equal((await aa.post({ action: 'set_beta', user_id: t1, status: 'approved' }, { token: plainTok })).status, 403);
+      assert.equal((await aa.post({ action: 'set_beta', user_id: adminId, status: 'approved' }, { token: adminTok })).status, 403);
+      assert.equal((await aa.post({ action: 'set_beta', user_id: '00000000-0000-4000-8000-00000000dead', status: 'approved' }, { token: adminTok })).status, 404);
+      noEmails(since(m), 'admin-access log');
+      const rows = await db.q(`select actor, action, target, detail from access_audit_log where action in ('set_beta','set_selected') and target=$1 and detail ? 'admin_id' order by id`, [t1]);
+      assert.ok(rows.length >= 3, 'rows: ' + rows.length); for (const r of rows) assert.deepEqual([r.actor, r.detail.admin_id, r.detail.target_user_id], [ADMIN_EMAIL, adminId, t1]);
+      assert.ok(rows.some((r) => r.action === 'set_selected' && r.detail.beta_selected === true));
     });
   });
 

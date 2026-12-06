@@ -1,5 +1,7 @@
 # Sandbox test matrix (Razorpay test mode, Google Play licence testers, Apple Sandbox)
 
+> **See also:** `STAGING-GUIDE.md` (how to set staging up and the 10 safety gates) and `STAGING-TEST-MATRIX.md` (the 62 scenarios, A-F, with the required fields and honest NOT RUN statuses). This older document keeps the probe steps (section 2) and the detailed provider checks.
+
 Purpose: after PR #59 is reviewed, run these scenarios against the providers' own **sandboxes** to confirm what the automated tests can only simulate. Nothing here needs production credentials, a production deploy or a real purchase.
 
 **Status of this document.** It is a plan plus checklists. No row below has been run against a real provider yet (the build sandbox cannot reach Razorpay, Google or Apple, and no sandbox accounts exist). Every "Expected" column states what the code and the automated tests guarantee; every "Confirm in sandbox" column states what only the real provider can show.
