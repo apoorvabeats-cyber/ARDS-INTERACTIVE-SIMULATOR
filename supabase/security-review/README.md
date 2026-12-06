@@ -54,7 +54,7 @@ Static source reading is never counted as runtime proof.
 
 ## Key facts at a glance
 
-- Premium files: **897** (401.8 MiB, about 421 MB): 335 images, 172 scripts, 149 pages, 89 3D models, 58 audio, 48 videos, 28 data files, 14 stylesheets, 4 text. Public-required: 57. Repository-internal: 251 at `63f285d`, 274 at `227c1a6` (the count changes whenever tracked files are added; the current figure is in `supabase/premium/inventory.csv`).
+- Premium files: **897** (401.8 MiB, about 421 MB): 335 images, 172 scripts, 149 pages, 89 3D models, 58 audio, 48 videos, 28 data files, 14 stylesheets, 4 text. Public-required: 57. Repository-internal: 251 at `63f285d`, 274 at `227c1a6`, 276 at `80fc614`, 277 once file 19 is tracked (the count changes whenever tracked files are added; the current figure is in `supabase/premium/inventory.csv`, which is the source).
 - Server: Supabase Edge Function `get-asset-url` (Deno). Storage: private bucket `ccu-premium`. Browser: service worker `ccu-gateway-sw.js` (scope `/`).
 - Gateway mode today: **transition** (public copies still served as a fallback). Only **strict** mode plus removal of public copies protects anything.
 - Price and policy unchanged: Rs 580/month, 15-minute trial, beta rules, no voluntary refunds.

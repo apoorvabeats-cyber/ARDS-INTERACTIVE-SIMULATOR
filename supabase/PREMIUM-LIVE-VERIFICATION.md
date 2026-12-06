@@ -5,13 +5,16 @@
 ## Rules
 - Test accounts only (one unentitled, one entitled, one expired/revoked), created for this purpose. **Never a real customer's account or data.**
 - Tokens go in environment variables (`CCU_TOKEN_UNENTITLED`, `CCU_TOKEN_ENTITLED`, `CCU_TOKEN_EXPIRED`), never on a command line, in chat, or in the repository. The script never prints them.
-- Read-only: GET/HEAD and `get-asset-url` calls only. Run in an agreed window; approval needed for production.
+- Read-only: GET/HEAD and `get-asset-url` calls only. Run in an agreed window. **Staging only in this phase.** Production is not authorised and needs a separate, explicit owner approval (gate 5 in `security-review/19-premium-asset-migration-readiness.md`).
 
-## Run
+## Run (STAGING ONLY: placeholders, not runnable as written)
+
+**Staging only.** Replace both placeholders with the staging site origin and the staging Supabase project URL, after the owner has approved creating them. Never substitute the production site or the production project. This document gives no production command on purpose.
+
 ```
-node tests/sandbox/premium-live-check.mjs --site https://criticalcareuniverse.in --per-category 3 \
+node tests/sandbox/premium-live-check.mjs --site https://<STAGING-SITE-ORIGIN> --per-category 3 \
   --github apoorvabeats-cyber/ards-interactive-simulator \
-  --storage-url https://<ref>.supabase.co --anon-key-env CCU_ANON_KEY --wait-for-expiry --out live-report.json
+  --storage-url https://<STAGING-PROJECT-REF>.supabase.co --anon-key-env CCU_ANON_KEY --wait-for-expiry --out live-report.json
 ```
 Exit 0 = no exposure found by these checks, 1 = EXPOSURE FOUND, 3 = INCONCLUSIVE (do not claim protection).
 
