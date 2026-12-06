@@ -9,7 +9,8 @@ Written by the implementation team. Nothing here is independent. Status as of th
 - [x] Legacy raw-key upload tools retired: `scripts/migrate-assets.mjs` is a stub that exits with an error; original kept guarded in `scripts/legacy/migrate-assets.legacy.mjs`; the old manual workflow is disabled under `.github/legacy-disabled/` (history preserved with `git mv`); `tests/access/premium-legacy-guard.test.mjs` (7 tests) fails if any of it is undone; mutants M14 and M15 caught.
 - [x] Razorpay isolation risk documented with scenarios R1-R7 and a recommended design (not implemented): `09-razorpay-isolation-risk.md`.
 - [x] Two reviewer briefs: web/cloud (A) and payments (B), with exact commits and reproduction steps.
-- [x] Owner decisions D1 and D2 recorded as **PENDING**: `10-owner-decisions-pending.md`.
+- [x] Owner decisions D1, D2, D3 and D4 recorded as **PENDING**: `10-owner-decisions-pending.md`.
+- [x] Reviewer invitation drafts (not sent), selection and access checklists, and two report templates prepared: `12`, `13`, `14`, `15`. No reviewer has been contacted.
 - [x] PR #59 head `e7c29d9` and PR #60 head `e264a99` re-verified against GitHub; neither modified.
 
 ## B. Not done, deliberately
@@ -25,13 +26,13 @@ Written by the implementation team. Nothing here is independent. Status as of th
 
 | # | Approval | Why it is needed |
 |---|---|---|
-| 1 | Engage an external web/cloud reviewer and a separate payments reviewer | Brief A and brief B are ready |
+| 1 | Engage an external web/cloud reviewer and a separate payments reviewer (send the drafts in `12`, or your own) | Briefs A and B, invitation drafts, checklists and templates are ready; nothing has been sent |
 | 2 | Create the separate staging Supabase project and staging site (owner's accounts); supply staging-only credentials through a secret store | Prerequisite for every STAGING-VERIFIED result |
 | 3 | Run the staging runbook (`06-staging-runbook.md`) | Migration, upload, strict mode, live checks, rollback |
 | 4 | Decide **D1** (partial refund changes access?) | PENDING |
 | 5 | Decide **D2** (open dispute pauses access?) | PENDING |
-| 6 | Decide whether to implement the Razorpay isolation design (`09`, 9.4) and in what order | Needs a reviewed database and function change with its own tests |
-| 7 | Decide the Git history option (accept / rewrite / new private repository) | Permanent for existing clones and forks |
+| 6 | Decide **D3**: whether to implement the Razorpay isolation design (`09`, 9.4) and in what order | Needs a reviewed database and function change with its own tests |
+| 7 | Decide **D4**: the Git history option (accept / rewrite / new private repository) | Permanent for existing clones and forks |
 | 8 | Any production migration, public-copy removal, merge of #59/#60/the premium branch, deployment, or live payment | Not part of this handoff |
 
 ## D. Open findings the reviewers inherit
@@ -43,7 +44,7 @@ See `04-known-issues-and-exposure.md`.
 
 ## E. Payment blockers
 
-No Razorpay test-mode run; no Apple Sandbox / Google licence-tester run; no native app or billing plugin; no real notification delivery; 62 staging scenarios BLOCKED; chargebacks modelled from documentation only; payment migration not rehearsed on staging data; Razorpay isolation (P-1); D1 and D2 undecided.
+No Razorpay test-mode run; no Apple Sandbox / Google licence-tester run; no native app or billing plugin (frozen finding F8); no real notification delivery; 62 staging scenarios BLOCKED; chargebacks modelled from documentation only; payment migration not rehearsed on staging data; Razorpay isolation (P-1); D1 and D2 undecided.
 
 ## F. Evidence summary (historical, run at `63f285d`; the current matrix, run on `e2bc9b0`, is in `START-HERE.md` section 4)
 

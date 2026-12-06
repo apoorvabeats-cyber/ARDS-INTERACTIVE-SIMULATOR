@@ -52,7 +52,7 @@ Design: a database is **production or staging** (`ccu_deployment.store_mode`, ch
 2. No Apple Sandbox or Google licence-tester run; no native app or billing plugin exists in the repository.
 3. No real notification delivery (Pub/Sub push, App Store V2).
 4. No staging project, so 62 scenarios are BLOCKED.
-5. Two policy decisions not yet approved by the owner: partial refunds do not shorten access; an open dispute does not remove access.
+5. Policy decisions D1 and D2 (and approvals D3, D4; see `10-owner-decisions-pending.md`) not yet given by the owner. Today a partial refund does not shorten access and an open dispute does not remove access.
 6. Production data migration not rehearsed on a staging copy; the before-and-after entitlement comparison has not been run on real data.
 7. Razorpay test/live isolation is not enforced by the database (see above).
 8. Disputes and chargebacks are modelled from documentation only.

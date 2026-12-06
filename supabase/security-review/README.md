@@ -32,10 +32,14 @@ Static source reading is never counted as runtime proof.
 | 7 | `07-payment-review-handoff.md` | PR #59 and PR #60, verified heads, payment review requirements |
 | 8 | `08-reviewer-profile-and-logistics.md` | Recommended reviewer skills, access needed, how to reproduce the local results |
 | 9 | `09-razorpay-isolation-risk.md` | Razorpay test/live isolation: exact risk, scenarios, recommended server-side design (not implemented) |
-| 10 | `10-owner-decisions-pending.md` | Two policy decisions awaiting the owner (partial refund, open dispute) |
+| 10 | `10-owner-decisions-pending.md` | Four decisions awaiting the owner (D1 partial refund, D2 open dispute, D3 Razorpay isolation approval, D4 Git history); none implemented |
 | A | `brief-A-web-cloud-security.md` | Self-contained brief for the web/cloud security reviewer |
 | B | `brief-B-payment-security.md` | Self-contained brief for the payment security reviewer |
 | 11 | `11-final-handoff-checklist.md` | Final checklist: what is done, what is not, what needs approval |
+| 12 | `12-reviewer-invitation-drafts.md` | Two invitation drafts (web/cloud, payments). **Not sent.** |
+| 13 | `13-reviewer-selection-and-access-checklists.md` | Reviewer selection checklist and safe-access checklist |
+| 14 | `14-report-template-A-web-cloud.md` | Report template for the web/cloud reviewer |
+| 15 | `15-report-template-B-payment.md` | Report template for the payment reviewer |
 
 ## Existing reports (unchanged, authoritative detail)
 

@@ -35,7 +35,7 @@ If any head or ancestry differs from the table, report it as a discrepancy befor
 
 - **Web and cloud security reviewer:** `supabase/security-review/brief-A-web-cloud-security.md`
 - **Payment security reviewer:** `supabase/security-review/brief-B-payment-security.md` (and `09-razorpay-isolation-risk.md`, `10-owner-decisions-pending.md`)
-- Both: `supabase/security-review/README.md` (index and the evidence labels LOCAL / SIMULATED / STAGING-VERIFIED / UNVERIFIED), `04-known-issues-and-exposure.md`, `11-final-handoff-checklist.md`.
+- Both: `supabase/security-review/13-reviewer-selection-and-access-checklists.md` (selection and access rules), `supabase/security-review/README.md` (index and the evidence labels LOCAL / SIMULATED / STAGING-VERIFIED / UNVERIFIED), `04-known-issues-and-exposure.md`, `11-final-handoff-checklist.md`.
 
 ## 3. Local dependencies
 
@@ -124,7 +124,7 @@ The drift checks, node tests and legacy-guard tests were additionally re-run on 
 
 ## 6. Expected deliverables
 
-Each reviewer returns one written report containing: scope and commits you tested (hashes); a findings list (severity, description, reproduction steps, evidence label you can honestly assign, suggested fix); explicit answers to your brief's questions (Q1-Q12 for web/cloud; the eight review topics and the Razorpay isolation question for payments); a list of what you did **not** test; any discrepancy with the team's claims; a verdict on what must be closed before staging, and before production. A finding may be labelled STAGING-VERIFIED only if you observed it on a staging project.
+Each reviewer returns one written report, using the template in `14-report-template-A-web-cloud.md` (web/cloud) or `15-report-template-B-payment.md` (payments), containing: scope and commits you tested (hashes); a findings list (severity, description, reproduction steps, evidence label you can honestly assign, suggested fix); explicit answers to your brief's questions (Q1-Q12 for web/cloud; the eight review topics and the Razorpay isolation question for payments); a list of what you did **not** test; any discrepancy with the team's claims; a verdict on what must be closed before staging, and before production. A finding may be labelled STAGING-VERIFIED only if you observed it on a staging project.
 
 ## 7. Critical findings register (FROZEN)
 
@@ -136,12 +136,13 @@ These are held at their current severity. **They may be downgraded only with ind
 | F2 | **Git history exposure**: the 897 files plus 42 deleted files are in public history, reachable from clones, forks, old commits and PR refs; permanent for existing copies | High | documented |
 | F3 | **Strict mode is not staging-verified.** Transition mode (current default) provides no protection; strict mode is tested only against a fake server and storage | High | SIMULATED |
 | F4 | **Razorpay test/live isolation gap (P-1):** no runtime or database check of the key mode; Razorpay payments are always stored `environment = 'Production'`; a production project with test keys would accept test payments into the production ledger undetected | High if misconfigured | source review (LOCAL); behaviour UNVERIFIED |
-| F5 | **No real provider sandbox tests** (Razorpay, Apple Sandbox, Google licence testers, real notification delivery); no native billing app exists; 62 staging scenarios BLOCKED | High (blocks live payments) | none |
+| F5 | **No real provider sandbox tests** (Razorpay, Apple Sandbox, Google licence testers, real notification delivery); 62 staging scenarios BLOCKED | High (blocks live payments) | none |
 | F6 | **No real-device tests** (iPhone Safari, Android Chrome, desktop Chrome/Safari, Firefox) | Medium-High | none |
-| F7 | **No production bucket verification**: the bucket-verify SQL has never been run; production bucket and policy state is unknown; revocation window and signed-URL caching are unmeasured | Medium-High | UNVERIFIED |
+| F7 | **No production bucket verification**: the bucket-verify SQL has never been run; production bucket and policy state is unknown; **signed-URL response caching (CDN and browser) and revocation timing are unmeasured** (designed window about 60 s, up to 300 s if configured, never observed) | Medium-High | UNVERIFIED |
+| F8 | **No native billing application exists** (no iOS StoreKit or Android Google Play Billing client); store purchase, restoration, renewal and cancellation flows are server-side design only, tested against fakes | High (blocks store payments) | none |
 
 Other open items (rate limiter per instance, restored-tab bounce, all-or-nothing entitlement, public manifest, etc.) are in `04-known-issues-and-exposure.md`.
 
 ## 8. Pending owner decisions (not for you to decide)
 
-D1: does a partial refund change paid-through access? D2: does an open dispute pause access? Both PENDING, neither implemented (`10-owner-decisions-pending.md`).
+D1: does a partial refund change paid-through access? D2: does an open dispute pause access? D3: approve implementing the Razorpay isolation design (F4)? D4: rewrite public Git history, accept the exposure, or move to a new private repository? All four are PENDING and none is implemented (`10-owner-decisions-pending.md`). Reviewer invitation drafts exist but have not been sent (`12-reviewer-invitation-drafts.md`).
