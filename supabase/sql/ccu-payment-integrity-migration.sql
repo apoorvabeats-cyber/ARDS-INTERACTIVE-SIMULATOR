@@ -1154,12 +1154,101 @@ alter table public.store_periods add column if not exists reconcile_reason text;
 alter table public.store_periods add column if not exists reconciled_at timestamptz;
 alter table public.store_periods add column if not exists product_id text;
 alter table public.store_periods add column if not exists base_plan_id text;
+-- The environment of the order, as the STORE's signed / API data says (never a client value): Production, Sandbox (Apple), Test (Google license tester), Unverified (could not be established).
+-- It is set once. The only change ever allowed is Unverified -> a classified value (reconciliation); see ccu_env_immutable below. Rows from before this column existed are Unverified.
+alter table public.store_periods add column if not exists environment text not null default 'Unverified' check (environment in ('Production','Sandbox','Test','Unverified'));
 alter table public.store_periods enable row level security;
 drop policy if exists store_periods_read_own on public.store_periods;
 create policy store_periods_read_own on public.store_periods for select to authenticated using (auth.uid() = user_id);
 revoke all on public.store_periods from anon;
 revoke insert, update, delete, truncate, references, trigger on public.store_periods from authenticated;
 grant select on public.store_periods to authenticated;
+
+-- ================================================================ 9a. store environment isolation (Apple Sandbox, Google license-tester purchases)
+-- A DATABASE is either a production database or a staging database. Production accepts Production store orders only; staging accepts Sandbox (Apple) and Test (Google) only.
+-- The mode lives in this table. It defaults to production, is readable only with the server key and is changed only with SQL: no Edge Function, browser or admin API writes it.
+create table if not exists public.ccu_deployment (
+  id         boolean primary key default true check (id),
+  store_mode text not null default 'production' check (store_mode in ('production','staging')),
+  updated_at timestamptz not null default now()
+);
+insert into public.ccu_deployment (id) values (true) on conflict do nothing;
+alter table public.ccu_deployment enable row level security;
+revoke all on public.ccu_deployment from anon, authenticated;
+
+create or replace function public.ccu_store_mode() returns text language sql stable set search_path = public as $$
+  select coalesce((select store_mode from public.ccu_deployment where id), 'production')            -- a missing row means production: the strict one
+$$;
+/** Which store environments may be RECORDED and may grant in this database. Unverified never grants. */
+create or replace function public.ccu_store_env_allowed(p_env text) returns boolean language sql stable set search_path = public as $$
+  select case when p_env is null or p_env = 'Unverified' then false
+              when public.ccu_store_mode() = 'staging' then p_env in ('Sandbox','Test')
+              else p_env = 'Production' end
+$$;
+/** The environments whose subscriptions count as paid access when entitlement is calculated. Staging also counts Production-classified rows: they are website payments made with the payment provider's test keys. */
+create or replace function public.ccu_entitlement_envs() returns text[] language sql stable set search_path = public as $$
+  select case when public.ccu_store_mode() = 'staging' then array['Production','Sandbox','Test'] else array['Production'] end
+$$;
+
+alter table public.payment_transactions add column if not exists environment text not null default 'Production' check (environment in ('Production','Sandbox','Test','Unverified'));
+alter table public.user_subscriptions   add column if not exists environment text not null default 'Production' check (environment in ('Production','Sandbox','Test','Unverified'));
+create index if not exists payment_transactions_env_idx on public.payment_transactions (environment) where environment <> 'Production';
+
+/** An environment is set once. The only change allowed is Unverified -> a classified value (reconciliation). Applies to every writer, the service key included. */
+create or replace function public.ccu_env_immutable() returns trigger language plpgsql set search_path = public as $$
+begin
+  if new.environment is distinct from old.environment and old.environment <> 'Unverified' then
+    raise exception 'ccu: a transaction environment can never be changed (% -> %)', old.environment, new.environment using errcode = '23514';
+  end if;
+  return new;
+end $$;
+drop trigger if exists store_periods_env_immutable on public.store_periods;
+create trigger store_periods_env_immutable before update of environment on public.store_periods for each row execute function public.ccu_env_immutable();
+drop trigger if exists payment_transactions_env_immutable on public.payment_transactions;
+create trigger payment_transactions_env_immutable before update of environment on public.payment_transactions for each row execute function public.ccu_env_immutable();
+drop trigger if exists user_subscriptions_env_immutable on public.user_subscriptions;
+create trigger user_subscriptions_env_immutable before update of environment on public.user_subscriptions for each row execute function public.ccu_env_immutable();
+
+-- Store orders refused because their environment is not allowed here, or because it contradicts what was recorded: for the administrators. No access was granted and no revenue recorded for any of them.
+create table if not exists public.store_env_rejections (
+  id           uuid primary key default gen_random_uuid(),
+  platform     text not null,
+  order_id     text,
+  purchase_ref text,
+  user_id      uuid,
+  environment  text not null,
+  reason       text not null,
+  created_at   timestamptz not null default now()
+);
+alter table public.store_env_rejections enable row level security;
+revoke all on public.store_env_rejections from anon, authenticated;
+
+-- ================================================================ 9b. one active claim per notification (webhook idempotency)
+-- payment_events.event_key is unique. A delivery CLAIMS its key before any business logic runs: 'claimed' (this delivery processes it), 'duplicate' (already processed: nothing to do),
+-- 'in_flight' (another delivery is processing it right now: this one must be retried later, never processed in parallel). A key whose processing FAILED, or whose claim went stale (the worker died), can be claimed again.
+alter table public.payment_events add column if not exists claimed_at timestamptz;
+create or replace function public.ccu_event_claim(p_key text, p_gateway text, p_type text, p_stale interval default interval '5 minutes') returns text language plpgsql set search_path = public as $$
+declare ev record; got int;
+begin
+  insert into public.payment_events (event_key, gateway, event_type, claimed_at) values (p_key, p_gateway, p_type, now()) on conflict (event_key) do nothing;
+  get diagnostics got = row_count;
+  if got = 1 then return 'claimed'; end if;
+  select * into ev from public.payment_events where event_key = p_key for update;
+  if ev.processed_at is not null then return 'duplicate'; end if;
+  if ev.outcome like 'failed:%' or ev.claimed_at is null or ev.claimed_at < now() - p_stale then
+    update public.payment_events set claimed_at = now(), outcome = null where event_key = p_key;
+    return 'claimed';
+  end if;
+  return 'in_flight';
+end $$;
+
+do $$ declare f record; begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'public' and p.proname in ('ccu_store_mode','ccu_store_env_allowed','ccu_entitlement_envs','ccu_event_claim','ccu_env_immutable') loop
+    execute format('revoke all on function %s from public, anon, authenticated', f.sig);
+    if exists (select 1 from pg_roles where rolname = 'service_role') then execute format('grant execute on function %s to service_role', f.sig); end if;
+  end loop;
+end $$;
 
 create or replace function public.ccu_store_owner(p_platform text, p_ref text) returns uuid language sql set search_path = public as $$
   select user_id from public.user_subscriptions where platform = p_platform and purchase_reference = p_ref limit 1
@@ -1174,33 +1263,78 @@ $$;
  * the order is stored already reversed, so verifying the purchase later cannot grant it.
  * A row update whose event time is older than the row's last event is ignored (stale): an old notice never changes a newer state.
  */
-create or replace function public.ccu_store_commit(p_user uuid, p_platform text, p_ref text, p_expected_version int, p_row jsonb, p_period jsonb, p_actor text default 'system')
+drop function if exists public.ccu_store_commit(uuid, text, text, int, jsonb, jsonb, text);          -- the earlier signature had no environment: it must not stay callable
+create or replace function public.ccu_store_commit(p_user uuid, p_platform text, p_ref text, p_expected_version int, p_row jsonb, p_period jsonb, p_actor text default 'system', p_environment text default null)
 returns jsonb language plpgsql set search_path = public as $$
 declare cur record; per record; new_order boolean := false; restored boolean := false; out_row record; changed boolean := false; amt int := 0; ord text; order_reversed boolean := false; ev timestamptz;
+        env text; ex_env text; sub_env text; classified boolean := false;
 begin
   if p_platform not in ('google_play','apple') then raise exception 'ccu: store platforms only'; end if;
   perform public.ccu_lock_user(p_user);
   if exists (select 1 from public.user_subscriptions where platform = p_platform and purchase_reference = p_ref and user_id is distinct from p_user) then
     return jsonb_build_object('error', 'purchase_belongs_to_another_account');
   end if;
+  -- ENVIRONMENT. Decided here, in the database, from what the caller read from the store: an unknown or missing classification is Unverified and never grants. A production database accepts Production only,
+  -- a staging database Sandbox and Test only (ccu_deployment.store_mode, changed only with SQL, never by an API or a browser).
+  env := coalesce(nullif(p_period ->> 'environment', ''), nullif(p_environment, ''), 'Unverified');
+  if env not in ('Production','Sandbox','Test','Unverified') then env := 'Unverified'; end if;
+  ord := p_period ->> 'order_id';
+  if env <> 'Unverified' and not public.ccu_store_env_allowed(env) then
+    insert into public.store_env_rejections (platform, order_id, purchase_ref, user_id, environment, reason) values (p_platform, ord, p_ref, p_user, env, 'not_allowed_in_' || public.ccu_store_mode());
+    perform public.ccu_audit(p_actor, 'store_environment_rejected', coalesce(ord, p_ref), jsonb_build_object('platform', p_platform, 'environment', env, 'mode', public.ccu_store_mode()));
+    return jsonb_build_object('error', 'store_environment_not_allowed', 'environment', env);
+  end if;
+  if p_period is not null and exists (select 1 from public.store_periods where platform = p_platform and order_id = ord and user_id is distinct from p_user) then return jsonb_build_object('error', 'order_belongs_to_another_account'); end if;
+  if env <> 'Unverified' then
+    select environment into ex_env from public.store_periods where platform = p_platform and order_id = ord;
+    select environment into sub_env from public.user_subscriptions where user_id = p_user and platform = p_platform;
+    if (ex_env is not null and ex_env <> 'Unverified' and ex_env <> env) or (sub_env is not null and sub_env <> env) then
+      insert into public.store_env_rejections (platform, order_id, purchase_ref, user_id, environment, reason) values (p_platform, ord, p_ref, p_user, env, 'environment_mismatch');
+      perform public.ccu_audit(p_actor, 'store_environment_mismatch', coalesce(ord, p_ref), jsonb_build_object('platform', p_platform, 'environment', env));
+      return jsonb_build_object('error', 'environment_mismatch', 'environment', env);
+    end if;
+  end if;
+  if env = 'Unverified' and (p_period is null or p_period ->> 'reversed_kind' is null) then
+    -- Could not be classified: kept for reconciliation, grants nothing, enters no revenue and no subscription row.
+    if p_period is not null and ord is not null then
+      insert into public.store_periods (user_id, account_ref, platform, purchase_ref, order_id, purchased_at, period_end, price_micros, currency, status, price_source, reconcile_required, reconcile_reason, product_id, base_plan_id, environment)
+      values (p_user, p_user, p_platform, p_ref, ord, (p_period ->> 'purchased_at')::timestamptz, (p_period ->> 'period_end')::timestamptz, (p_period ->> 'price_micros')::bigint, nullif(p_period ->> 'currency', ''), 'valid',
+              nullif(p_period ->> 'price_source', ''), true, 'environment_unverified', nullif(p_period ->> 'product_id', ''), nullif(p_period ->> 'base_plan_id', ''), 'Unverified')
+      on conflict (platform, order_id) do nothing;
+    end if;
+    perform public.ccu_audit(p_actor, 'store_environment_unverified', coalesce(ord, p_ref), jsonb_build_object('platform', p_platform));
+    return jsonb_build_object('error', 'store_environment_unverified');
+  end if;
   if p_period is not null then
-    ord := p_period ->> 'order_id';
     ev := (p_period ->> 'event_at')::timestamptz;
-    if exists (select 1 from public.store_periods where platform = p_platform and order_id = ord and user_id is distinct from p_user) then return jsonb_build_object('error', 'order_belongs_to_another_account'); end if;
-    insert into public.store_periods (user_id, account_ref, platform, purchase_ref, order_id, purchased_at, period_end, price_micros, currency, status, reversed_at, reversal_kind, price_source, reconcile_required, reconcile_reason, product_id, base_plan_id)
+    insert into public.store_periods (user_id, account_ref, platform, purchase_ref, order_id, purchased_at, period_end, price_micros, currency, status, reversed_at, reversal_kind, price_source, reconcile_required, reconcile_reason, product_id, base_plan_id, environment)
     values (p_user, p_user, p_platform, p_ref, ord, (p_period ->> 'purchased_at')::timestamptz, (p_period ->> 'period_end')::timestamptz, (p_period ->> 'price_micros')::bigint, nullif(p_period ->> 'currency', ''),
             case when p_period ->> 'reversed_kind' is not null then 'reversed' else 'valid' end, case when p_period ->> 'reversed_kind' is not null then coalesce(ev, now()) end, nullif(p_period ->> 'reversed_kind', ''),
-            nullif(p_period ->> 'price_source', ''), coalesce((p_period ->> 'reconcile_reason') is not null, false), nullif(p_period ->> 'reconcile_reason', ''), nullif(p_period ->> 'product_id', ''), nullif(p_period ->> 'base_plan_id', ''))
+            nullif(p_period ->> 'price_source', ''), coalesce((p_period ->> 'reconcile_reason') is not null, false), nullif(p_period ->> 'reconcile_reason', ''), nullif(p_period ->> 'product_id', ''), nullif(p_period ->> 'base_plan_id', ''), env)
     on conflict (platform, order_id) do nothing returning * into per;
     new_order := found;
     if new_order then
       amt := case when coalesce(p_period ->> 'currency', '') = 'INR' and (p_period ->> 'price_micros') is not null then round(((p_period ->> 'price_micros')::numeric) / 10000)::int else 0 end;
-      insert into public.payment_transactions (user_id, account_ref, gateway, transaction_id, order_id, amount_paise, payment_status, plan_id, purchase_reference, settlement_status, refunded_paise, kind, captured_at, captured_at_basis, captured_at_estimated, applied_at, store_price_micros, store_currency)
+      insert into public.payment_transactions (user_id, account_ref, gateway, transaction_id, order_id, amount_paise, payment_status, plan_id, purchase_reference, settlement_status, refunded_paise, kind, captured_at, captured_at_basis, captured_at_estimated, applied_at, store_price_micros, store_currency, environment)
       values (p_user, p_user, p_platform, ord, null, amt, case when p_period ->> 'reversed_kind' is not null then 'refunded' else 'captured' end, 'CCU_MONTHLY', p_ref, 'captured', case when p_period ->> 'reversed_kind' is not null then amt else 0 end, 'store',
-              coalesce((p_period ->> 'purchased_at')::timestamptz, now()), 'store_reported', false, now(), (p_period ->> 'price_micros')::bigint, nullif(p_period ->> 'currency', ''))
+              coalesce((p_period ->> 'purchased_at')::timestamptz, now()), 'store_reported', false, now(), (p_period ->> 'price_micros')::bigint, nullif(p_period ->> 'currency', ''), env)
       on conflict do nothing;
     else
       select * into per from public.store_periods where platform = p_platform and order_id = ord for update;
+      if per.environment = 'Unverified' and env <> 'Unverified' then
+        -- reconciliation: an order that could not be classified now has a classification from the store. This is the ONLY change an environment ever gets.
+        update public.store_periods set environment = env where id = per.id;
+        classified := true;
+        if not exists (select 1 from public.payment_transactions where gateway = p_platform and transaction_id = ord) then
+          amt := case when coalesce(p_period ->> 'currency', '') = 'INR' and (p_period ->> 'price_micros') is not null then round(((p_period ->> 'price_micros')::numeric) / 10000)::int else 0 end;
+          insert into public.payment_transactions (user_id, account_ref, gateway, transaction_id, order_id, amount_paise, payment_status, plan_id, purchase_reference, settlement_status, refunded_paise, kind, captured_at, captured_at_basis, captured_at_estimated, applied_at, store_price_micros, store_currency, environment)
+          values (p_user, p_user, p_platform, ord, null, amt, case when per.status = 'reversed' then 'refunded' else 'captured' end, 'CCU_MONTHLY', p_ref, 'captured', case when per.status = 'reversed' then amt else 0 end, 'store',
+                  coalesce(per.purchased_at, (p_period ->> 'purchased_at')::timestamptz, now()), 'store_reported', false, now(), (p_period ->> 'price_micros')::bigint, nullif(p_period ->> 'currency', ''), env)
+          on conflict do nothing;
+        else
+          update public.payment_transactions set environment = env where gateway = p_platform and transaction_id = ord and environment = 'Unverified';
+        end if;
+      end if;
       if per.status = 'reversed' and per.reversal_kind = 'refund' and coalesce((p_period ->> 'restore')::boolean, false) and ev is not null and ev > coalesce(per.reversed_at, '-infinity') then
         update public.store_periods set status = 'valid', reversed_at = null, reversal_kind = null, restored_at = ev, period_end = greatest(period_end, (p_period ->> 'period_end')::timestamptz) where id = per.id;
         update public.payment_transactions set payment_status = 'captured', refunded_paise = 0 where gateway = p_platform and transaction_id = ord;
@@ -1219,7 +1353,7 @@ begin
     end if;
     select (status = 'reversed') into order_reversed from public.store_periods where platform = p_platform and order_id = ord;
   end if;
-  if p_row is not null and not coalesce(order_reversed, false) then
+  if p_row is not null and env <> 'Unverified' and not coalesce(order_reversed, false) then
     select * into cur from public.user_subscriptions where user_id = p_user and platform = p_platform for update;
     if found then
       if cur.version is distinct from p_expected_version then return jsonb_build_object('conflict', true); end if;
@@ -1236,9 +1370,9 @@ begin
       changed := cur.subscription_status is distinct from out_row.subscription_status or cur.expiry_date is distinct from out_row.expiry_date or cur.auto_renew_status is distinct from out_row.auto_renew_status or cur.grace_until is distinct from out_row.grace_until;
     else
       if p_expected_version is not null then return jsonb_build_object('conflict', true); end if;
-      insert into public.user_subscriptions (user_id, account_ref, platform, product_id, purchase_reference, transaction_reference, subscription_status, mandate_status, auto_renew_status, purchase_date, expiry_date, grace_until, verification_status, last_event_at, version)
+      insert into public.user_subscriptions (user_id, account_ref, platform, product_id, purchase_reference, transaction_reference, subscription_status, mandate_status, auto_renew_status, purchase_date, expiry_date, grace_until, verification_status, last_event_at, version, environment)
       values (p_user, p_user, p_platform, coalesce(p_row ->> 'product_id', 'CCU_MONTHLY'), p_ref, p_row ->> 'transaction_reference', p_row ->> 'subscription_status', p_row ->> 'mandate_status', (p_row ->> 'auto_renew_status')::boolean,
-              (p_row ->> 'purchase_date')::timestamptz, (p_row ->> 'expiry_date')::timestamptz, (p_row ->> 'grace_until')::timestamptz, p_row ->> 'verification_status', (p_row ->> 'last_event_at')::timestamptz, 1)
+              (p_row ->> 'purchase_date')::timestamptz, (p_row ->> 'expiry_date')::timestamptz, (p_row ->> 'grace_until')::timestamptz, p_row ->> 'verification_status', (p_row ->> 'last_event_at')::timestamptz, 1, env)
       returning * into out_row;
       changed := true;
     end if;
@@ -1276,7 +1410,7 @@ begin
     n := n + 1;
   end loop;
   if n = 0 then return jsonb_build_object('stale', true, 'changed', false); end if;
-  select max(period_end) into best from public.store_periods where user_id = p_user and platform = p_platform and status = 'valid';
+  select max(period_end) into best from public.store_periods where user_id = p_user and platform = p_platform and status = 'valid' and public.ccu_store_env_allowed(environment);
   select * into cur from public.user_subscriptions where user_id = p_user and platform = p_platform for update;
   if found then
     new_exp := case when best is null then least(coalesce(cur.expiry_date, now()), now()) else least(coalesce(cur.expiry_date, best), best) end;
@@ -1349,15 +1483,19 @@ end $$;
 /** For the administrators: store orders recorded without a verified price, and notices still waiting for their purchase to be verified. */
 create or replace function public.ccu_store_report() returns jsonb language sql set search_path = public as $$
   select jsonb_build_object(
-    'orders_to_reconcile', coalesce((select jsonb_agg(jsonb_build_object('platform', platform, 'order_id', order_id, 'ref', purchase_ref, 'user_id', user_id, 'reason', reconcile_reason, 'purchased_at', purchased_at, 'period_end', period_end) order by created_at) from public.store_periods where reconcile_required), '[]'::jsonb),
+    'orders_to_reconcile', coalesce((select jsonb_agg(jsonb_build_object('platform', platform, 'order_id', order_id, 'ref', purchase_ref, 'user_id', user_id, 'reason', reconcile_reason, 'environment', environment, 'purchased_at', purchased_at, 'period_end', period_end) order by created_at) from public.store_periods where reconcile_required), '[]'::jsonb),
     'pending_notices', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'platform', platform, 'order_id', nullif(order_id, ''), 'kind', kind, 'received_at', received_at, 'alerted', alerted_at is not null) order by received_at) from public.store_pending_events where status = 'pending'), '[]'::jsonb),
-    'rejected_notices', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'platform', platform, 'order_id', nullif(order_id, ''), 'kind', kind, 'outcome', outcome, 'resolved_at', resolved_at) order by resolved_at) from public.store_pending_events where status = 'rejected'), '[]'::jsonb))
+    'rejected_notices', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'platform', platform, 'order_id', nullif(order_id, ''), 'kind', kind, 'outcome', outcome, 'resolved_at', resolved_at) order by resolved_at) from public.store_pending_events where status = 'rejected'), '[]'::jsonb),
+    'store_mode', public.ccu_store_mode(),
+    'environment_rejections', coalesce((select jsonb_agg(jsonb_build_object('platform', platform, 'order_id', order_id, 'environment', environment, 'reason', reason, 'user_id', user_id, 'at', created_at) order by created_at desc) from (select * from public.store_env_rejections order by created_at desc limit 100) r), '[]'::jsonb),
+    'unverified_environment_orders', coalesce((select jsonb_agg(jsonb_build_object('platform', platform, 'order_id', order_id, 'user_id', user_id, 'purchased_at', purchased_at) order by created_at) from public.store_periods where environment = 'Unverified' and reconcile_required), '[]'::jsonb))
 $$;
 
 do $$ declare f record; begin
   for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-            where n.nspname = 'public' and p.proname in ('ccu_store_owner','ccu_store_load','ccu_store_commit','ccu_store_reverse','ccu_store_pend','ccu_store_pending_take','ccu_store_pending_resolve','ccu_store_pending_due','ccu_store_report') loop
+            where n.nspname = 'public' and p.proname in ('ccu_store_owner','ccu_store_load','ccu_store_commit','ccu_store_reverse','ccu_store_pend','ccu_store_pending_take','ccu_store_pending_resolve','ccu_store_pending_due','ccu_store_report','ccu_store_mode','ccu_store_env_allowed','ccu_entitlement_envs') loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
     if exists (select 1 from pg_roles where rolname = 'service_role') then execute format('grant execute on function %s to service_role', f.sig); end if;
   end loop;
 end $$;
+

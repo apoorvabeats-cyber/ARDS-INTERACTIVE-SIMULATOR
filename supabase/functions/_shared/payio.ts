@@ -2,6 +2,7 @@
 // Nothing here is reachable from a browser, and nothing here trusts a browser's word that a payment succeeded.
 import { db, audit, env, rupees, sendMail, ADMINS } from "./server.ts";
 import { readConfig } from "./entitlement.mjs";
+import { claimEvent } from "./payflow.mjs";
 
 export async function loadCfg() {
   const { data } = await db!.from("ccu_config").select("*").eq("id", 1).maybeSingle();
@@ -16,6 +17,11 @@ export async function razorpay(path: string, method = "GET", body?: unknown) {
   const r = await fetch("https://api.razorpay.com/v1" + path, { method, headers: { "Authorization": "Basic " + btoa(id + ":" + secret), "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   let data: any = null; try { data = await r.json(); } catch { /* non-JSON */ }
   return { ok: r.ok, status: r.status, data };
+}
+
+/** The deployment's store mode ("production" | "staging") from the database. Anything unreadable or unexpected is "production": the strict one. */
+export async function storeMode(): Promise<"production" | "staging"> {
+  try { const { data, error } = await db!.from("ccu_deployment").select("store_mode").eq("id", true).maybeSingle(); return !error && data?.store_mode === "staging" ? "staging" : "production"; } catch { return "production"; }
 }
 
 /** Calls one of the transactional SQL functions (ccu_*). Each one is a single database transaction, so nothing here can leave a payment half applied. */
@@ -34,12 +40,7 @@ export async function alertAdmins(subject: string, text: string) {
 
 /** payment_events: every webhook delivery is logged once. A delivery that FAILED part-way is processed again when Razorpay retries it. */
 export const events = {
-  async begin(key: string, type: string) {
-    const { error } = await db!.from("payment_events").insert({ event_key: key, gateway: key.split(":")[0], event_type: type });
-    if (!error) return { duplicate: false };
-    const { data: prev } = await db!.from("payment_events").select("processed_at").eq("event_key", key).maybeSingle();
-    return { duplicate: !!prev?.processed_at };
-  },
+  begin: (key: string, type: string) => claimEvent(rpc, key, key.split(":")[0], type),
   async finish(key: string, outcome: string) { await db!.from("payment_events").update({ processed_at: new Date().toISOString(), outcome }).eq("event_key", key); },
   async fail(key: string, why: string) { await db!.from("payment_events").update({ processed_at: null, outcome: "failed:" + why }).eq("event_key", key); },
 };

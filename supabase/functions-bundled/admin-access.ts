@@ -44,11 +44,18 @@ function betaState(cfg, beta, now) {
   };
 }
 
-/** A paid subscription counts only when a server verified it and its paid (or grace) period has not ended. */
-function paidState(subs, now) {
+/** Which environments of a paid subscription count. Production deployments: Production only (the default, and what a missing or unreadable setting means). Staging: also Sandbox and Test. Unverified never counts. */
+const PRODUCTION_ENVS = Object.freeze(["Production"]);
+const STAGING_ENVS = Object.freeze(["Production", "Sandbox", "Test"]);
+function entitlementEnvs(mode) { return mode === "staging" ? STAGING_ENVS : PRODUCTION_ENVS; }
+
+/** A paid subscription counts only when a server verified it, its environment counts in this deployment, and its paid (or grace) period has not ended. */
+function paidState(subs, now, envs = PRODUCTION_ENVS) {
   let best = null;
+  const allowed = Array.isArray(envs) && envs.length ? envs : PRODUCTION_ENVS;
   for (const s of subs || []) {
     if (!s || s.verification_status !== "verified") continue;
+    if (!allowed.includes(s.environment ?? "Production")) continue;                                    // a Sandbox / Test / Unverified order never grants in a production deployment
     const exp = ms(s.expiry_date), grace = ms(s.grace_until);
     const ok = (s.subscription_status === "active" && exp != null && now < exp) || (s.subscription_status === "in_grace" && (grace ?? exp) != null && now < (grace ?? exp));
     if (!ok) continue;
@@ -75,7 +82,7 @@ function trialState(cfg, trial, ledgerSeconds, betaApproved) {
 function resolveEntitlement(input) {
   const now = ms(input.now) ?? Date.now();
   const cfg = readConfig(input.config);
-  const paid = paidState(input.subscriptions, now);
+  const paid = paidState(input.subscriptions, now, entitlementEnvs(input.storeMode));
   const b = betaState(cfg, input.beta, now);
   const t = trialState(cfg, input.trial, input.ledgerSeconds, b.approved);
   let access = "none", why = "no_entitlement";
@@ -252,7 +259,7 @@ function normaliseRazorpay(body) {
 //   TRIAL_PEPPER                             long random text: keys the email ledger so emails are never stored
 //   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, RAZORPAY_PLAN_ID   (website payments)
 //   GOOGLE_SERVICE_ACCOUNT_JSON, GOOGLE_PACKAGE_NAME, GOOGLE_PUBSUB_AUDIENCE, GOOGLE_PUBSUB_SERVICE_ACCOUNT   (Google Play)
-//   APPLE_ISSUER_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_APP_ID (required for Production), APPLE_ENVIRONMENTS (default Production,Sandbox), APPLE_ONLINE_CHECKS (default on: certificate revocation)   (App Store)
+//   APPLE_ISSUER_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_APP_ID (required for Production), APPLE_ENVIRONMENTS (default Production; confirms the database's store mode, never widens it), APPLE_ONLINE_CHECKS (default on: certificate revocation)   (App Store)
 //     Apple's signed data is verified against Apple Root CA G3, which is pinned in the code by its SHA-256 fingerprint; no certificate is configured by hand.
 //   BREVO_API_KEY, MAIL_FROM                 (optional: payment emails)
 // Injected by Supabase (never set by hand): SUPABASE_URL and the server key.
@@ -326,15 +333,17 @@ async function emailHash(email: string): Promise<string> {
 async function snapshot(c: Caller) {
   const d = db!;
   const hash = await emailHash(c.email);
-  const [cfg, beta, subs, trial, ledger] = await Promise.all([
+  const [cfg, beta, subs, trial, ledger, dep] = await Promise.all([
     d.from("ccu_config").select("*").eq("id", 1).maybeSingle(),
     d.from("beta_access").select("access_status,beta_selected").eq("user_id", c.id).maybeSingle(),
     d.from("user_subscriptions").select("*").eq("user_id", c.id),
     d.from("user_trials").select("*").eq("user_id", c.id).maybeSingle(),
     d.from("trial_email_ledger").select("seconds_used").eq("email_hash", hash).maybeSingle(),
+    d.from("ccu_deployment").select("store_mode").eq("id", true).maybeSingle(),
   ]);
   for (const r of [cfg, beta, subs, trial, ledger]) if (r.error) throw new Error("db_read_failed");
-  const input = { now: Date.now(), config: cfg.data, beta: beta.data, subscriptions: subs.data ?? [], trial: trial.data, ledgerSeconds: ledger.data?.seconds_used ?? 0 };
+  // The deployment's store mode decides which store environments grant. A missing row or an unreadable setting means production: the strict one.
+  const input = { now: Date.now(), config: cfg.data, beta: beta.data, subscriptions: subs.data ?? [], trial: trial.data, ledgerSeconds: ledger.data?.seconds_used ?? 0, storeMode: dep.error ? "production" : (dep.data?.store_mode ?? "production") };
   return { input, hash, entitlement: resolveEntitlement(input), config: readConfig(cfg.data), trialRow: trial.data, subs: subs.data ?? [] };
 }
 
@@ -383,7 +392,7 @@ async function sha256Hex(text) {
 //   deps.provider.post(path, body)  Razorpay REST write  -> { ok, status, data }
 //   deps.notify(userId, kind, o)    email the account holder (best effort)
 //   deps.alertAdmins(subject, text) email the administrators (best effort)
-//   deps.events.begin(key, type) -> { duplicate }    deps.events.finish(key, outcome)     webhook delivery log (payment_events)
+//   deps.events.begin(key, type) -> { duplicate, inFlight }    deps.events.finish(key, outcome)     webhook delivery log (payment_events)
 //   deps.planRef                    the Razorpay plan id used for auto-renewal (secret RAZORPAY_PLAN_ID)
 //
 // Rules: a browser's word or a webhook body never grants access by itself. The payment is re-read from the provider, checked against what WE asked for,
@@ -577,10 +586,21 @@ async function handleMandateEvent(deps, ev) {
   return r.unknown ? "mandate_unknown" : r.ignored ? "mandate_ignored" : r.stale ? "mandate_stale" : "mandate_" + r.status;
 }
 
+/** One active claim per delivery: the database decides (ccu_event_claim). 'claimed' = this caller processes it; 'duplicate' = already finished; 'in_flight' = another delivery of the same event is being processed right now. */
+async function claimEvent(rpc, key, gateway, type) {
+  const r = await rpc("ccu_event_claim", { p_key: key, p_gateway: gateway, p_type: type });
+  if (r !== "claimed" && r !== "duplicate" && r !== "in_flight") throw new Error("event_claim_failed");
+  return { duplicate: r === "duplicate", inFlight: r === "in_flight" };
+}
+
+/** A concurrent delivery of the same event is still being processed: this one does NOT run the business logic. The caller answers 5xx, the sender delivers it again, and by then it is finished (duplicate) or failed (taken over). */
+class EventInFlight extends Error { constructor() { super("event_in_flight"); this.name = "EventInFlight"; this.retryable = true; } }
+
 /** ---------------------------------------------------------------- the webhook, after its signature has been verified */
 async function processWebhook(deps, { body, eventId }) {
   const key = "razorpay:" + eventId;
-  const { duplicate } = await deps.events.begin(key, String(body.event ?? "").slice(0, 80));   // duplicate = this delivery already finished; a delivery that FAILED part-way is retried
+  const { duplicate, inFlight } = await deps.events.begin(key, String(body.event ?? "").slice(0, 80));   // duplicate = this delivery already finished; a delivery that FAILED part-way is retried
+  if (inFlight) throw new EventInFlight();
   if (duplicate) return { duplicate: true, outcomes: [] };
   const outcomes = [];
   try {
@@ -746,7 +766,7 @@ function mapGoogle(resp, { expectedAccountId, productId = STORE_PRODUCT } = {}) 
   // NO price here. subscriptionsv2's recurringPrice is "the current recurring price of the auto renewing plan": it excludes discounts and taxes and is not the amount charged for any order.
   // The amount actually paid comes from orders.get (mapGoogleOrder below); until that is verified the order's price is "not verified" (null), never an estimate.
   const out = { priceMicros: null, currency: null, startMs: resp.startTime ? Date.parse(resp.startTime) : null, productId: line.productId, basePlanId: (line.offerDetails && line.offerDetails.basePlanId) || null, expiryMs, autoRenew: auto,
-    orderId: line.latestSuccessfulOrderId || null, testPurchase: !!resp.testPurchase, linkedPurchaseToken: resp.linkedPurchaseToken || null,
+    orderId: line.latestSuccessfulOrderId || null, testPurchase: resp.testPurchase !== undefined && resp.testPurchase !== null, environment: googleEnvironment(resp), linkedPurchaseToken: resp.linkedPurchaseToken || null,
     accountMatches: !expectedAccountId || acct === expectedAccountId, acknowledged: resp.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
   switch (resp.subscriptionState) {
     case "SUBSCRIPTION_STATE_ACTIVE": return { ...out, type: "payment_captured" };
@@ -758,6 +778,21 @@ function mapGoogle(resp, { expectedAccountId, productId = STORE_PRODUCT } = {}) 
     default: return { ...out, type: "ignore", reason: "unknown_state" };
   }
 }
+/**
+ * The environment of a Google subscription purchase, from the response itself and nothing else.
+ * Documented field (purchases.subscriptionsv2 SubscriptionPurchaseV2.testPurchase, type TestPurchase with no fields): "present only if this subscription purchase is a test purchase" (a license tester).
+ * Present -> "Test". Absent on a well-formed response (it has the documented subscriptionState and lineItems) -> "Production". Anything else cannot be established -> "Unverified".
+ * No order-id pattern, price or account is ever used to guess.
+ */
+function googleEnvironment(resp) {
+  if (!resp || typeof resp !== "object" || Array.isArray(resp)) return "Unverified";
+  if (resp.testPurchase !== undefined && resp.testPurchase !== null) return "Test";
+  return typeof resp.subscriptionState === "string" && Array.isArray(resp.lineItems) && resp.lineItems.length > 0 ? "Production" : "Unverified";
+}
+/** Apple: the signed transaction's own environment. Only Production and Sandbox exist for signed data; anything else is Unverified (and the verifier refuses Xcode / LocalTesting before this point). */
+const appleEnvironment = (e) => (e === "Production" || e === "Sandbox" ? e : "Unverified");
+const STORE_ENVIRONMENTS = Object.freeze(["Production", "Sandbox", "Test", "Unverified"]);
+
 const GOOGLE_REVOKE_TYPES = new Set([12]);          // SUBSCRIPTION_REVOKED: the purchase token is revoked (no order id in that notice)
 
 /** Google Money {currencyCode, units (string), nanos} -> micro-units. Anything missing is "not reported" (null), anything malformed is reported as { micros: NaN } so it is rejected, never guessed. */
@@ -810,7 +845,7 @@ function validStorePrice(m) {
 function mapApple(tx, renewal, { expectedAccountToken, productId = STORE_PRODUCT, now = Date.now() } = {}) {
   if (!tx || !same(tx.productId, productId)) return { type: "ignore", reason: "wrong_product" };
   const priceMicros = tx.price === undefined || tx.price === null ? null : (Number.isFinite(Number(tx.price)) ? Number(tx.price) * 1000 : NaN);          // Apple reports price in milli-units
-  const out = { productId: tx.productId, priceMicros, currency: tx.currency ?? null, purchasedAtMs: tx.purchaseDate || null, revokedAtMs: tx.revocationDate || null, expiryMs: tx.expiresDate || null, autoRenew: renewal ? renewal.autoRenewStatus === 1 : undefined, orderId: tx.transactionId, originalId: tx.originalTransactionId, environment: tx.environment, accountMatches: !expectedAccountToken || String(tx.appAccountToken || "").toLowerCase() === String(expectedAccountToken).toLowerCase() };
+  const out = { productId: tx.productId, priceMicros, currency: tx.currency ?? null, purchasedAtMs: tx.purchaseDate || null, revokedAtMs: tx.revocationDate || null, expiryMs: tx.expiresDate || null, autoRenew: renewal ? renewal.autoRenewStatus === 1 : undefined, orderId: tx.transactionId, originalId: tx.originalTransactionId, environment: appleEnvironment(tx.environment), accountMatches: !expectedAccountToken || String(tx.appAccountToken || "").toLowerCase() === String(expectedAccountToken).toLowerCase() };
   if (tx.revocationDate) return { ...out, type: tx.revocationReason === 0 ? "refunded" : "revoked" };       // 0 = other reason (refund); 1 = app issue
   if (out.expiryMs && out.expiryMs > now) return { ...out, type: "payment_captured" };
   if (renewal && renewal.gracePeriodExpiresDate && renewal.gracePeriodExpiresDate > now) return { ...out, type: "renewal_failed" };
@@ -831,13 +866,14 @@ const APPLE_NOTIFICATION_TYPES = new Set(["SUBSCRIBED", "DID_RENEW", "DID_CHANGE
 //   deps.cfg()                         -> { planId, graceDays }
 //   deps.now()                         -> ms
 //   deps.notify(userId, kind, o)  deps.alertAdmins(subject, text)  deps.audit?(actor, action, target, detail)
-//   deps.events.begin(key, type) -> { duplicate }   deps.events.finish(key, outcome)   deps.events.fail?(key, why)
+//   deps.events.begin(key, type) -> { duplicate, inFlight }   deps.events.finish(key, outcome)   deps.events.fail?(key, why)
 //
 // Rules (the same principles as the website ledger, applied to each store's own semantics):
 //   * a notification is only a prompt: the state is re-read from the store's API, and the store's expiry date is used as it is (no 30-day or calendar-month rule);
 //   * every store ORDER (Google order id / Apple transaction id) is recorded once with the store's own price and currency. The website price is never used;
 //   * a refund / void / revocation reverses ONLY the order it names; a newer valid order keeps the account's access;
 //   * an event older than the state already recorded changes nothing; a duplicate changes nothing and sends nothing.
+
 
 
 
@@ -855,6 +891,17 @@ function moneyText(micros, currency) {
  * Applies the store's CURRENT state of a purchase to the account. m: the mapped state (mapGoogle / mapApple). eventAtMs: when the store says this happened (a notification's time), else the read time.
  * restoreOrder: true when this is the reversal of an earlier refund (Apple REFUND_REVERSED): the refunded order is made valid again, but only by an event newer than the refund.
  */
+const ENV_ERRORS = new Set(["store_environment_not_allowed", "environment_mismatch", "store_environment_unverified"]);
+/** HTTP status for a refused commit: a purchase of the wrong environment is forbidden; the rest are conflicts to look at. */
+const storeErrorStatus = (error) => (error === "store_environment_not_allowed" ? 403 : 409);
+/** A non-sensitive diagnostic (platform, environment, reason: never a token, an order or an account) and, for the cases that need a person, an alert. */
+async function envRefused(deps, { platform, ref, error, environment, actor }) {
+  deps.diag?.("store_environment_refused", { platform, environment, reason: error });
+  if (error !== "store_environment_not_allowed")
+    await deps.alertAdmins?.("A store purchase could not be classified or contradicts its record", `A ${platform} purchase (${ref ? "reference ending " + String(ref).slice(-6) : "unknown"}) was refused: ${error}. No access was granted and no revenue was recorded. See the store report.`);
+  await deps.audit?.(actor, "store_environment_refused", null, { platform, environment, reason: error });
+}
+
 async function applyStoreState(deps, { userId, platform, ref, m, eventAtMs, actor, restoreOrder = false, periodOnly = false }) {
   if (!m || m.type === "ignore") return { ok: false, error: m?.reason ?? "ignored" };
   const price = validStorePrice(m);
@@ -872,10 +919,13 @@ async function applyStoreState(deps, { userId, platform, ref, m, eventAtMs, acto
     const records = m.type === "payment_captured" && m.orderId && m.expiryMs;
     const period = records ? { order_id: String(m.orderId), purchased_at: m.purchasedAtMs ? iso(m.purchasedAtMs) : (m.startMs && !/\.\.\d+$/.test(String(m.orderId)) ? iso(m.startMs) : iso(at)),
       period_end: iso(m.expiryMs), price_micros: m.priceMicros ?? null, currency: m.currency ?? null, event_at: iso(at), restore: restoreOrder,
-      price_source: m.priceSource ?? (m.priceMicros !== null && m.priceMicros !== undefined ? "apple_transaction" : null), reconcile_reason: m.reconcileReason ?? null, product_id: m.productId ?? null, base_plan_id: m.basePlanId ?? null } : null;
-    const res = await deps.rpc("ccu_store_commit", { p_user: userId, p_platform: platform, p_ref: ref, p_expected_version: before?.version ?? null, p_row: periodOnly ? null : rowOf(next), p_period: period, p_actor: actor });
+      price_source: m.priceSource ?? (m.priceMicros !== null && m.priceMicros !== undefined ? "apple_transaction" : null), reconcile_reason: m.reconcileReason ?? null, product_id: m.productId ?? null, base_plan_id: m.basePlanId ?? null, environment: m.environment ?? null } : null;
+    const res = await deps.rpc("ccu_store_commit", { p_user: userId, p_platform: platform, p_ref: ref, p_expected_version: before?.version ?? null, p_row: periodOnly ? null : rowOf(next), p_period: period, p_actor: actor, p_environment: m.environment ?? null });
     if (res.conflict) continue;                                                                                   // another event changed the row first: read it again and redo the calculation
-    if (res.error) return { ok: false, error: res.error };
+    if (res.error) {
+      if (ENV_ERRORS.has(res.error)) await envRefused(deps, { platform, ref, error: res.error, environment: res.environment ?? m.environment ?? null, actor });
+      return { ok: false, error: res.error };
+    }
     if (res.new_order && !res.order_reversed) await deps.notify(userId, "success", { amountText: moneyText(m.priceMicros, m.currency), expiry: m.expiryMs ? iso(m.expiryMs) : null });
     if (res.changed && res.sub?.subscription_status === "expired" && before?.subscription_status !== "expired") await deps.notify(userId, "expiry");
     await deps.audit?.(actor, "store_event:" + m.type, ref, { platform, stale: !!res.stale });
@@ -987,7 +1037,7 @@ async function verifyGooglePurchase(deps, { userId, token }) {
   }
   const m = o.m;
   const r = await applyStoreState(deps, { userId, platform: "google_play", ref: token, m, eventAtMs: null, actor: "verify-google-purchase" });
-  if (!r.ok) return { status: 409, body: { error: r.error } };
+  if (!r.ok) return { status: storeErrorStatus(r.error), body: { error: r.error } };
   await processPendingNotices(deps, { userId, token, kinds: ["revoke"] });                                       // a token-level revocation can only be applied once the token's orders exist
   if ((m.type === "payment_captured" || m.type === "renewal_failed") && !m.acknowledged && !r.order_reversed) await deps.google.acknowledge(m.productId, token);   // Google refunds an unacknowledged purchase after about 3 days
   return { status: 200, body: { ok: true, state: m.type, newOrder: !!r.new_order, stale: !!r.stale, reconcile: m.reconcileReason ?? null } };
@@ -1016,7 +1066,7 @@ async function verifyApplePurchase(deps, { userId, transactionId }) {
     return { status: 200, body: { ok: true, state: m.type, reversal: rv.outcome } };
   }
   const r = await applyStoreState(deps, { userId, platform: "apple", ref: s.originalId, m, eventAtMs: null, actor: "verify-apple-transaction" });
-  if (!r.ok) return { status: 409, body: { error: r.error } };
+  if (!r.ok) return { status: storeErrorStatus(r.error), body: { error: r.error } };
   return { status: 200, body: { ok: true, state: m.type, newOrder: !!r.new_order, stale: !!r.stale } };
 }
 
@@ -1025,7 +1075,8 @@ async function handleGoogleMessage(deps, { messageId, data }) {
   const key = "google_play:" + messageId;
   const n = data.subscriptionNotification, voided = data.voidedPurchaseNotification, token = (n && n.purchaseToken) || (voided && voided.purchaseToken);
   const type = Object.keys(data).filter((k) => k !== "version" && k !== "packageName" && k !== "eventTimeMillis").join(",").slice(0, 80);
-  const { duplicate } = await deps.events.begin(key, type);
+  const { duplicate, inFlight } = await deps.events.begin(key, type);
+  if (inFlight) throw new EventInFlight();
   if (duplicate) return "duplicate";
   let outcome = "ignored";
   try {
@@ -1075,9 +1126,16 @@ async function handleGoogleMessage(deps, { messageId, data }) {
 async function recheckStoreOrders(deps, { limit = 50, actor = "admin" } = {}) {
   const rep = await deps.rpc("ccu_store_report", {});
   const rows = (rep.orders_to_reconcile ?? []).filter((r) => r.platform === "google_play").slice(0, limit);
-  const out = { checked: 0, confirmed: 0, still_unverified: 0, reversed: 0 };
+  const out = { checked: 0, confirmed: 0, still_unverified: 0, reversed: 0, classified: 0 };
   for (const r of rows) {
     out.checked++;
+    let env = r.environment ?? "Production";
+    if (env === "Unverified") {                                                                                 // the environment could not be established when the order arrived: ask Google's purchase record again
+      let sub; try { sub = await deps.google.subscription(r.ref); } catch { sub = { ok: false }; }
+      env = sub.ok ? googleEnvironment(sub.data) : "Unverified";
+      if (env === "Unverified") { out.still_unverified++; continue; }
+      out.classified++;
+    }
     const o = await deps.google.order(r.order_id);
     if (!o.ok) { out.still_unverified++; continue; }
     const g = mapGoogleOrder(o.data, { token: r.ref, orderId: r.order_id });
@@ -1085,7 +1143,7 @@ async function recheckStoreOrders(deps, { limit = 50, actor = "admin" } = {}) {
     if (g.state === "refunded") { const rv = await reverseStoreOrder(deps, { userId: r.user_id, platform: "google_play", ref: r.ref, orderId: r.order_id, kind: "refund", eventAtMs: null, actor, expiryMs: Date.parse(r.period_end) }); if (rv.ok) out.reversed++; continue; }
     if (g.state !== "processed" && g.state !== "partially_refunded") { out.still_unverified++; continue; }
     const res = await deps.rpc("ccu_store_commit", { p_user: r.user_id, p_platform: "google_play", p_ref: r.ref, p_expected_version: null, p_row: null, p_actor: actor,
-      p_period: { order_id: r.order_id, purchased_at: g.createdMs ? iso(g.createdMs) : r.purchased_at, period_end: r.period_end, price_micros: g.priceMicros, currency: g.currency, price_source: "google_order", event_at: iso(deps.now()) } });
+      p_period: { order_id: r.order_id, purchased_at: g.createdMs ? iso(g.createdMs) : r.purchased_at, period_end: r.period_end, price_micros: g.priceMicros, currency: g.currency, price_source: "google_order", event_at: iso(deps.now()), environment: env }, p_environment: env });
     if (res.error) out.still_unverified++; else out.confirmed++;
   }
   await deps.audit?.(actor, "store_orders_rechecked", null, out);
@@ -1095,7 +1153,8 @@ async function recheckStoreOrders(deps, { limit = 50, actor = "admin" } = {}) {
 /** ---------------------------------------------------------------- App Store Server Notification V2. info = the transaction in the notification, used ONLY to find the subscription and the transaction it is about. */
 async function handleAppleNotification(deps, { uuid, notificationType, signedDateMs, info }) {
   const key = "apple:" + uuid;
-  const { duplicate } = await deps.events.begin(key, String(notificationType ?? "").slice(0, 60));
+  const { duplicate, inFlight } = await deps.events.begin(key, String(notificationType ?? "").slice(0, 60));
+  if (inFlight) throw new EventInFlight();
   if (duplicate) return "duplicate";
   let outcome = "ignored";
   try {
@@ -1162,6 +1221,7 @@ async function handleAppleSignedNotification(deps, { signedPayload }) {
 
 
 
+
 async function loadCfg() {
   const { data } = await db!.from("ccu_config").select("*").eq("id", 1).maybeSingle();
   const c = readConfig(data);
@@ -1175,6 +1235,11 @@ async function razorpay(path: string, method = "GET", body?: unknown) {
   const r = await fetch("https://api.razorpay.com/v1" + path, { method, headers: { "Authorization": "Basic " + btoa(id + ":" + secret), "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   let data: any = null; try { data = await r.json(); } catch { /* non-JSON */ }
   return { ok: r.ok, status: r.status, data };
+}
+
+/** The deployment's store mode ("production" | "staging") from the database. Anything unreadable or unexpected is "production": the strict one. */
+async function storeMode(): Promise<"production" | "staging"> {
+  try { const { data, error } = await db!.from("ccu_deployment").select("store_mode").eq("id", true).maybeSingle(); return !error && data?.store_mode === "staging" ? "staging" : "production"; } catch { return "production"; }
 }
 
 /** Calls one of the transactional SQL functions (ccu_*). Each one is a single database transaction, so nothing here can leave a payment half applied. */
@@ -1193,12 +1258,7 @@ async function alertAdmins(subject: string, text: string) {
 
 /** payment_events: every webhook delivery is logged once. A delivery that FAILED part-way is processed again when Razorpay retries it. */
 const events = {
-  async begin(key: string, type: string) {
-    const { error } = await db!.from("payment_events").insert({ event_key: key, gateway: key.split(":")[0], event_type: type });
-    if (!error) return { duplicate: false };
-    const { data: prev } = await db!.from("payment_events").select("processed_at").eq("event_key", key).maybeSingle();
-    return { duplicate: !!prev?.processed_at };
-  },
+  begin: (key: string, type: string) => claimEvent(rpc, key, key.split(":")[0], type),
   async finish(key: string, outcome: string) { await db!.from("payment_events").update({ processed_at: new Date().toISOString(), outcome }).eq("event_key", key); },
   async fail(key: string, why: string) { await db!.from("payment_events").update({ processed_at: null, outcome: "failed:" + why }).eq("event_key", key); },
 };
@@ -1295,11 +1355,27 @@ function chooseAppleLib({ official, pure, X509Certificate, der }) {
 }
 
 /**
+ * Which Apple environments this deployment accepts, decided by the DATABASE's store mode and checked against the APPLE_ENVIRONMENTS setting. The setting can only confirm the policy, never widen it.
+ *   production (default; also what a missing / unreadable mode means): exactly "Production". A list with Sandbox in it stops the function (not configured): Sandbox never silently grants in production.
+ *   staging: exactly "Sandbox".
+ * Unset means the mode's own value. Unknown names, empty lists and Xcode / LocalTesting are refused. Returns the list to hand to makeAppleVerifier, or throws AppleVerifyError("not_configured:...").
+ */
+function appleEnvironmentPolicy(raw, mode) {
+  const want = mode === "staging" ? "Sandbox" : "Production";
+  const list = String(raw ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!list.length) return [want];
+  for (const n of list) if (n !== "Production" && n !== "Sandbox") throw new AppleVerifyError("not_configured:environment_invalid");
+  const set = [...new Set(list)];
+  if (set.length !== 1 || set[0] !== want) throw new AppleVerifyError("not_configured:environment_policy_" + (mode === "staging" ? "staging" : "production"));
+  return set;
+}
+
+/**
  * lib: { SignedDataVerifier, VerificationException, VerificationStatus, Environment } from @apple/app-store-server-library.
  * environments: any of "Production", "Sandbox". Production needs appAppleId.
  * rootsDer / trustedSha256: the trusted root(s). The defaults are Apple Root CA - G3 and its pinned fingerprint; tests pass their own test root.
  */
-async function makeAppleVerifier({ lib, bundleId, appAppleId = /** @type {string | number | undefined} */ (undefined), environments = ["Production", "Sandbox"], rootsDer = /** @type {Uint8Array[] | undefined} */ (undefined), trustedSha256 = [APPLE_ROOT_CA_G3_SHA256], onlineChecks = true }) {
+async function makeAppleVerifier({ lib, bundleId, appAppleId = /** @type {string | number | undefined} */ (undefined), environments = ["Production"], rootsDer = /** @type {Uint8Array[] | undefined} */ (undefined), trustedSha256 = [APPLE_ROOT_CA_G3_SHA256], onlineChecks = true }) {
   if (!bundleId) throw new AppleVerifyError("not_configured:bundle_id");
   const roots = rootsDer ?? [fromB64(APPLE_ROOT_CA_G3_DER_B64)];
   for (const r of roots) if (!trustedSha256.includes(await sha256Colon(r))) throw new AppleVerifyError("untrusted_root_certificate");          // a swapped or corrupted root stops the function
@@ -1700,10 +1776,12 @@ async function appleJwt(): Promise<string | null> {
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(head + "." + claim));   // WebCrypto returns r||s, the JWT form
   return head + "." + claim + "." + b64u(sig);
 }
-/** GET against the App Store Server API; tries production, then sandbox (TestFlight and App Review use sandbox). */
+/** GET against the App Store Server API, on the host of this deployment's environment. */
 async function appleGet(path: string) {
   const jwt = await appleJwt(); if (!jwt) return { ok: false, status: 503, data: null, env: "" };
-  for (const [host, name] of [["api.storekit.itunes.apple.com", "Production"], ["api.storekit-sandbox.itunes.apple.com", "Sandbox"]]) {
+  // One host only: a production deployment never asks Apple's sandbox, a staging deployment never asks production. (Sandbox data is also refused by the verifier: this keeps the request itself honest.)
+  const hosts = (await storeMode()) === "staging" ? [["api.storekit-sandbox.itunes.apple.com", "Sandbox"]] : [["api.storekit.itunes.apple.com", "Production"]];
+  for (const [host, name] of hosts) {
     const r = await fetch("https://" + host + path, { headers: { Authorization: "Bearer " + jwt } });
     if (r.ok) return { ok: true, status: 200, data: await r.json(), env: name };
     if (r.status !== 404 && r.status !== 401) return { ok: false, status: r.status, data: null, env: name };
@@ -1718,10 +1796,16 @@ function appleVerifier() {
     const der = Uint8Array.from(atob(APPLE_ROOT_CA_G3_DER_B64), (c) => c.charCodeAt(0));
     const { lib, backend } = chooseAppleLib({ official: appleLib, pure: makePureAppleLib(jsrsasign), X509Certificate, der });
     console.log("apple verification backend:", backend);
+    // The environment policy comes from the database's store mode (production unless set otherwise), and the setting can only confirm it. A mismatch stops every Apple call ("not configured").
+    const mode = await storeMode();
+    let policy: string[];
+    try { policy = appleEnvironmentPolicy(env("APPLE_ENVIRONMENTS"), mode); }
+    catch (e) { console.warn(JSON.stringify({ ccu: "apple_environment_policy_refused", mode, reason: (e as Error).message })); throw e; }       // no setting value, token or id in the log
+    console.log(JSON.stringify({ ccu: "apple_environment_policy", mode, environments: policy }));
     return makeAppleVerifier({
-    lib, bundleId: env("APPLE_BUNDLE_ID"), appAppleId: env("APPLE_APP_ID") || undefined,
-    environments: (env("APPLE_ENVIRONMENTS") || "Production,Sandbox").split(",").map((x: string) => x.trim()).filter(Boolean),
-    onlineChecks: env("APPLE_ONLINE_CHECKS") !== "false",           // revocation (OCSP) on by default; only an explicit "false" turns it off
+      lib, bundleId: env("APPLE_BUNDLE_ID"), appAppleId: env("APPLE_APP_ID") || undefined,
+      environments: policy,
+      onlineChecks: env("APPLE_ONLINE_CHECKS") !== "false",           // revocation (OCSP) on by default; only an explicit "false" turns it off
     });
   })().catch((e) => { verifierP = null; throw e; });
   return verifierP;
@@ -1735,6 +1819,7 @@ const appleVerifyNotification = async (signedPayload: string) => (await appleApi
 function storeDeps() {
   return {
     rpc, notify, alertAdmins, audit, events,
+    diag: (code: string, o: Record<string, unknown>) => console.warn(JSON.stringify({ ccu: code, ...o })),          // non-sensitive: platform, environment, reason only
     cfg: async () => { const c = await loadCfg(); return { planId: c.planId, graceDays: c.graceDays }; },
     now: () => Date.now(),
     googleProduct: env("GOOGLE_PRODUCT_ID") || undefined, appleProduct: env("APPLE_PRODUCT_ID") || undefined,
@@ -1825,7 +1910,7 @@ serve(async ({ req, caller, body }) => {
       count(d.from("user_subscriptions").select("id", { count: "exact", head: true }).eq("mandate_status", "cancelled")),
       d.from("user_subscriptions").select("platform,expiry_date,mandate_status").eq("auto_renew_status", true).gt("expiry_date", now).order("expiry_date", { ascending: true }).limit(50),
       count(d.from("user_subscriptions").select("id", { count: "exact", head: true }).in("subscription_status", ["refunded", "revoked"])),
-      d.from("payment_transactions").select("payment_status,amount_paise,refunded_paise"),
+      d.from("payment_transactions").select("payment_status,amount_paise,refunded_paise").eq("environment", "Production"),       // commercial revenue: Sandbox, Test and Unverified orders are never counted
     ]);
     const rows = pay.data ?? [], sum = (st: string[]) => rows.filter((r: any) => st.includes(r.payment_status));
     const collected = sum(["captured", "partially_refunded", "refunded"]).reduce((n: number, r: any) => n + r.amount_paise - r.refunded_paise, 0);
@@ -1844,7 +1929,7 @@ serve(async ({ req, caller, body }) => {
 
   if (a === "transactions") {
     const q = body.query ?? {};
-    let s = db!.from("payment_transactions").select("id,user_id,account_ref,gateway,transaction_id,order_id,amount_paise,currency,payment_method,payment_status,plan_id,settlement_status,refunded_paise,failure_reason,created_at").order("created_at", { ascending: false }).limit(200);
+    let s = db!.from("payment_transactions").select("id,user_id,account_ref,gateway,transaction_id,order_id,amount_paise,currency,payment_method,payment_status,plan_id,settlement_status,refunded_paise,failure_reason,created_at,environment").order("created_at", { ascending: false }).limit(200);
     if (typeof q.status === "string" && q.status) s = s.eq("payment_status", q.status);
     if (typeof q.transaction_id === "string" && q.transaction_id) s = s.or("transaction_id.eq." + q.transaction_id.replace(/[^A-Za-z0-9_.-]/g, "") + ",order_id.eq." + q.transaction_id.replace(/[^A-Za-z0-9_.-]/g, ""));
     if (typeof q.user_id === "string" && UUID.test(q.user_id)) s = s.eq("account_ref", q.user_id);

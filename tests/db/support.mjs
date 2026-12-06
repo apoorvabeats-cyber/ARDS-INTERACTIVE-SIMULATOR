@@ -89,7 +89,7 @@ export function wire(db, fp, extra = {}) {
     alertAdmins: async (subject, text) => { alerts.push({ subject, text }); },
     audit: async (actor, action, target, detail) => { await db.q(`insert into access_audit_log (actor, action, target, detail) values ($1,$2,$3,$4)`, [actor, action, target, JSON.stringify(detail || {})]); },
     events: {
-      async begin(key, type) { const r = await db.q(`insert into payment_events (event_key, gateway, event_type) values ($1,'razorpay',$2) on conflict do nothing returning 1`, [key, type]); if (r.length) return { duplicate: false }; const p = await db.q(`select processed_at from payment_events where event_key=$1`, [key]); return { duplicate: !!p[0]?.processed_at }; },
+      begin: (key, type) => flow.claimEvent(db.rpc, key, 'razorpay', type),
       async finish(key, outcome) { await db.q(`update payment_events set processed_at = now(), outcome = $2 where event_key = $1`, [key, outcome]); },
       async fail(key, why) { await db.q(`update payment_events set processed_at = null, outcome = $2 where event_key = $1`, [key, 'failed:' + why]); },
     },
@@ -167,7 +167,7 @@ export function fakeStores() {
   };
   /** A Google subscription purchase token. state: ACTIVE | CANCELED | IN_GRACE_PERIOD | ON_HOLD | EXPIRED. price: {code, units, nanos} or null (not reported). */
   g.sub = (token, o = {}) => {
-    const t = g.tokens[token] || { kind: 'androidpublisher#subscriptionPurchaseV2', startTime: new Date(o.start ?? Date.now()).toISOString(), acknowledgementState: 'ACKNOWLEDGEMENT_STATE_PENDING', externalAccountIdentifiers: { obfuscatedExternalAccountId: o.account }, lineItems: [{ productId: 'ccu_monthly', autoRenewingPlan: {} }] };
+    const t = g.tokens[token] || { kind: 'androidpublisher#subscriptionPurchaseV2', startTime: new Date(o.start ?? Date.now()).toISOString(), acknowledgementState: 'ACKNOWLEDGEMENT_STATE_PENDING', externalAccountIdentifiers: { obfuscatedExternalAccountId: o.account }, subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE', lineItems: [{ productId: 'ccu_monthly', autoRenewingPlan: {} }] };
     const li = t.lineItems[0];
     if (o.account !== undefined) t.externalAccountIdentifiers.obfuscatedExternalAccountId = o.account;
     if (o.state) t.subscriptionState = 'SUBSCRIPTION_STATE_' + o.state;
@@ -192,7 +192,7 @@ export function fakeStores() {
   };
   /** An Apple transaction. All transactions with the same originalTransactionId are one subscription. */
   a.tx = (id, o = {}) => {
-    const t = { transactionId: id, originalTransactionId: o.original ?? id, productId: 'ccu_monthly', purchaseDate: o.purchased ?? Date.now(), expiresDate: o.expiry, appAccountToken: o.account, environment: 'Sandbox', ...(o.price !== undefined ? { price: o.price, currency: o.currency } : {}) };
+    const t = { transactionId: id, originalTransactionId: o.original ?? id, productId: 'ccu_monthly', purchaseDate: o.purchased ?? Date.now(), expiresDate: o.expiry, appAccountToken: o.account, environment: o.environment ?? 'Production', ...(o.price !== undefined ? { price: o.price, currency: o.currency } : {}) };
     if (o.revoked) { t.revocationDate = o.revoked; t.revocationReason = o.reason ?? 0; }
     const prev = a.txs[id]; for (const k of Object.keys(t)) if (t[k] === undefined) delete t[k];
     if (prev) { for (const k of ['purchaseDate', 'expiresDate', 'originalTransactionId']) if (!(k === 'purchaseDate' ? 'purchased' in o : k === 'expiresDate' ? 'expiry' in o : 'original' in o)) delete t[k]; }   // an update changes only what it names
@@ -212,7 +212,7 @@ export function wireStore(db, fs, extra = {}) {
     audit: async (actor, action, target, detail) => { await db.q(`insert into access_audit_log (actor, action, target, detail) values ($1,$2,$3,$4)`, [actor, action, target, JSON.stringify(detail || {})]); },
     cfg: async () => ({ planId: 'CCU_MONTHLY', graceDays: 3 }), now: () => clock ?? Date.now(),
     events: {
-      async begin(key, type) { const r = await db.q(`insert into payment_events (event_key, gateway, event_type) values ($1,$2,$3) on conflict do nothing returning 1`, [key, key.split(':')[0], type]); if (r.length) return { duplicate: false }; const p = await db.q(`select processed_at from payment_events where event_key=$1`, [key]); return { duplicate: !!p[0]?.processed_at }; },
+      begin: (key, type) => flow.claimEvent(db.rpc, key, key.split(':')[0], type),
       async finish(key, outcome) { await db.q(`update payment_events set processed_at = now(), outcome = $2 where event_key = $1`, [key, outcome]); },
       async fail(key, why) { await db.q(`update payment_events set processed_at = null, outcome = $2 where event_key = $1`, [key, 'failed:' + why]); },
     },

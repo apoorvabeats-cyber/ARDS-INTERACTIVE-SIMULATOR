@@ -73,13 +73,13 @@ export const txPayload = (o = {}) => {
   const now = o.signedDate ?? Date.now();
   return { transactionId: o.id ?? '2000000000000001', originalTransactionId: o.original ?? o.id ?? '2000000000000001', bundleId: o.bundleId ?? BUNDLE, productId: o.productId ?? 'ccu_monthly',
     purchaseDate: o.purchased ?? now, originalPurchaseDate: o.originalPurchased ?? o.purchased ?? now, expiresDate: o.expiry ?? now + 30 * DAY, quantity: 1, type: 'Auto-Renewable Subscription',
-    appAccountToken: o.account, inAppOwnershipType: 'PURCHASED', signedDate: now, environment: o.environment ?? 'Sandbox', transactionReason: 'PURCHASE', storefront: 'IND', storefrontId: '143467',
+    appAccountToken: o.account, inAppOwnershipType: 'PURCHASED', signedDate: now, environment: o.environment ?? 'Production', transactionReason: 'PURCHASE', storefront: 'IND', storefrontId: '143467',
     price: o.price ?? 79000, currency: o.currency ?? 'INR', ...(o.revoked ? { revocationDate: o.revoked, revocationReason: o.reason ?? 0 } : {}) };
 };
-export const renewalPayload = (o = {}) => ({ originalTransactionId: o.original ?? '2000000000000001', autoRenewProductId: 'ccu_monthly', productId: 'ccu_monthly', autoRenewStatus: o.autoRenew ? 1 : 0, environment: o.environment ?? 'Sandbox', signedDate: o.signedDate ?? Date.now(), recentSubscriptionStartDate: Date.now() });
+export const renewalPayload = (o = {}) => ({ originalTransactionId: o.original ?? '2000000000000001', autoRenewProductId: 'ccu_monthly', productId: 'ccu_monthly', autoRenewStatus: o.autoRenew ? 1 : 0, environment: o.environment ?? 'Production', signedDate: o.signedDate ?? Date.now(), recentSubscriptionStartDate: Date.now() });
 export const notificationPayload = (pki, o = {}) => ({
   notificationType: o.type ?? 'DID_RENEW', ...(o.subtype ? { subtype: o.subtype } : {}), notificationUUID: o.uuid ?? 'aaaaaaaa-0000-4000-8000-000000000001', version: '2.0', signedDate: o.signedDate ?? Date.now(),
-  data: { environment: o.environment ?? 'Sandbox', bundleId: o.bundleId ?? BUNDLE, ...(o.noAppId ? {} : { appAppleId: o.appAppleId ?? APP_ID }), bundleVersion: '1', ...(o.tx ? { signedTransactionInfo: pki.sign(o.tx, o.signOpts) } : {}), ...(o.renewal ? { signedRenewalInfo: pki.sign(o.renewal, o.signOpts) } : {}) },
+  data: { environment: o.environment ?? 'Production', bundleId: o.bundleId ?? BUNDLE, ...(o.noAppId ? {} : { appAppleId: o.appAppleId ?? APP_ID }), bundleVersion: '1', ...(o.tx ? { signedTransactionInfo: pki.sign(o.tx, o.signOpts) } : {}), ...(o.renewal ? { signedRenewalInfo: pki.sign(o.renewal, o.signOpts) } : {}) },
 });
 
 /** Free local TCP ports (so certificates can carry the responder addresses before the responders start). */

@@ -5,7 +5,7 @@
 //   deps.provider.post(path, body)  Razorpay REST write  -> { ok, status, data }
 //   deps.notify(userId, kind, o)    email the account holder (best effort)
 //   deps.alertAdmins(subject, text) email the administrators (best effort)
-//   deps.events.begin(key, type) -> { duplicate }    deps.events.finish(key, outcome)     webhook delivery log (payment_events)
+//   deps.events.begin(key, type) -> { duplicate, inFlight }    deps.events.finish(key, outcome)     webhook delivery log (payment_events)
 //   deps.planRef                    the Razorpay plan id used for auto-renewal (secret RAZORPAY_PLAN_ID)
 //
 // Rules: a browser's word or a webhook body never grants access by itself. The payment is re-read from the provider, checked against what WE asked for,
@@ -199,10 +199,21 @@ export async function handleMandateEvent(deps, ev) {
   return r.unknown ? "mandate_unknown" : r.ignored ? "mandate_ignored" : r.stale ? "mandate_stale" : "mandate_" + r.status;
 }
 
+/** One active claim per delivery: the database decides (ccu_event_claim). 'claimed' = this caller processes it; 'duplicate' = already finished; 'in_flight' = another delivery of the same event is being processed right now. */
+export async function claimEvent(rpc, key, gateway, type) {
+  const r = await rpc("ccu_event_claim", { p_key: key, p_gateway: gateway, p_type: type });
+  if (r !== "claimed" && r !== "duplicate" && r !== "in_flight") throw new Error("event_claim_failed");
+  return { duplicate: r === "duplicate", inFlight: r === "in_flight" };
+}
+
+/** A concurrent delivery of the same event is still being processed: this one does NOT run the business logic. The caller answers 5xx, the sender delivers it again, and by then it is finished (duplicate) or failed (taken over). */
+export class EventInFlight extends Error { constructor() { super("event_in_flight"); this.name = "EventInFlight"; this.retryable = true; } }
+
 /** ---------------------------------------------------------------- the webhook, after its signature has been verified */
 export async function processWebhook(deps, { body, eventId }) {
   const key = "razorpay:" + eventId;
-  const { duplicate } = await deps.events.begin(key, String(body.event ?? "").slice(0, 80));   // duplicate = this delivery already finished; a delivery that FAILED part-way is retried
+  const { duplicate, inFlight } = await deps.events.begin(key, String(body.event ?? "").slice(0, 80));   // duplicate = this delivery already finished; a delivery that FAILED part-way is retried
+  if (inFlight) throw new EventInFlight();
   if (duplicate) return { duplicate: true, outcomes: [] };
   const outcomes = [];
   try {

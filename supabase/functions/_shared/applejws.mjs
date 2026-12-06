@@ -62,11 +62,27 @@ export function chooseAppleLib({ official, pure, X509Certificate, der }) {
 }
 
 /**
+ * Which Apple environments this deployment accepts, decided by the DATABASE's store mode and checked against the APPLE_ENVIRONMENTS setting. The setting can only confirm the policy, never widen it.
+ *   production (default; also what a missing / unreadable mode means): exactly "Production". A list with Sandbox in it stops the function (not configured): Sandbox never silently grants in production.
+ *   staging: exactly "Sandbox".
+ * Unset means the mode's own value. Unknown names, empty lists and Xcode / LocalTesting are refused. Returns the list to hand to makeAppleVerifier, or throws AppleVerifyError("not_configured:...").
+ */
+export function appleEnvironmentPolicy(raw, mode) {
+  const want = mode === "staging" ? "Sandbox" : "Production";
+  const list = String(raw ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!list.length) return [want];
+  for (const n of list) if (n !== "Production" && n !== "Sandbox") throw new AppleVerifyError("not_configured:environment_invalid");
+  const set = [...new Set(list)];
+  if (set.length !== 1 || set[0] !== want) throw new AppleVerifyError("not_configured:environment_policy_" + (mode === "staging" ? "staging" : "production"));
+  return set;
+}
+
+/**
  * lib: { SignedDataVerifier, VerificationException, VerificationStatus, Environment } from @apple/app-store-server-library.
  * environments: any of "Production", "Sandbox". Production needs appAppleId.
  * rootsDer / trustedSha256: the trusted root(s). The defaults are Apple Root CA - G3 and its pinned fingerprint; tests pass their own test root.
  */
-export async function makeAppleVerifier({ lib, bundleId, appAppleId = /** @type {string | number | undefined} */ (undefined), environments = ["Production", "Sandbox"], rootsDer = /** @type {Uint8Array[] | undefined} */ (undefined), trustedSha256 = [APPLE_ROOT_CA_G3_SHA256], onlineChecks = true }) {
+export async function makeAppleVerifier({ lib, bundleId, appAppleId = /** @type {string | number | undefined} */ (undefined), environments = ["Production"], rootsDer = /** @type {Uint8Array[] | undefined} */ (undefined), trustedSha256 = [APPLE_ROOT_CA_G3_SHA256], onlineChecks = true }) {
   if (!bundleId) throw new AppleVerifyError("not_configured:bundle_id");
   const roots = rootsDer ?? [fromB64(APPLE_ROOT_CA_G3_DER_B64)];
   for (const r of roots) if (!trustedSha256.includes(await sha256Colon(r))) throw new AppleVerifyError("untrusted_root_certificate");          // a swapped or corrupted root stops the function

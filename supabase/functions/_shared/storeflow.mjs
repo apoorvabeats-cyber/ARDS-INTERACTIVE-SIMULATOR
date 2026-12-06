@@ -9,7 +9,7 @@
 //   deps.cfg()                         -> { planId, graceDays }
 //   deps.now()                         -> ms
 //   deps.notify(userId, kind, o)  deps.alertAdmins(subject, text)  deps.audit?(actor, action, target, detail)
-//   deps.events.begin(key, type) -> { duplicate }   deps.events.finish(key, outcome)   deps.events.fail?(key, why)
+//   deps.events.begin(key, type) -> { duplicate, inFlight }   deps.events.finish(key, outcome)   deps.events.fail?(key, why)
 //
 // Rules (the same principles as the website ledger, applied to each store's own semantics):
 //   * a notification is only a prompt: the state is re-read from the store's API, and the store's expiry date is used as it is (no 30-day or calendar-month rule);
@@ -17,7 +17,8 @@
 //   * a refund / void / revocation reverses ONLY the order it names; a newer valid order keeps the account's access;
 //   * an event older than the state already recorded changes nothing; a duplicate changes nothing and sends nothing.
 import { applyEvent } from "./payments.mjs";
-import { mapGoogle, mapGoogleOrder, mapGoogleVoided, mapApple, GOOGLE_REVOKE_TYPES, STORE_PRODUCT, validStorePrice } from "./stores.mjs";
+import { EventInFlight } from "./payflow.mjs";
+import { mapGoogle, mapGoogleOrder, mapGoogleVoided, mapApple, GOOGLE_REVOKE_TYPES, STORE_PRODUCT, validStorePrice, googleEnvironment } from "./stores.mjs";
 
 const iso = (ms) => new Date(ms).toISOString();
 const rowOf = (s) => ({ product_id: s.product_id, transaction_reference: s.transaction_reference ?? null, subscription_status: s.subscription_status, mandate_status: s.mandate_status, auto_renew_status: !!s.auto_renew_status,
@@ -33,6 +34,17 @@ export function moneyText(micros, currency) {
  * Applies the store's CURRENT state of a purchase to the account. m: the mapped state (mapGoogle / mapApple). eventAtMs: when the store says this happened (a notification's time), else the read time.
  * restoreOrder: true when this is the reversal of an earlier refund (Apple REFUND_REVERSED): the refunded order is made valid again, but only by an event newer than the refund.
  */
+const ENV_ERRORS = new Set(["store_environment_not_allowed", "environment_mismatch", "store_environment_unverified"]);
+/** HTTP status for a refused commit: a purchase of the wrong environment is forbidden; the rest are conflicts to look at. */
+export const storeErrorStatus = (error) => (error === "store_environment_not_allowed" ? 403 : 409);
+/** A non-sensitive diagnostic (platform, environment, reason: never a token, an order or an account) and, for the cases that need a person, an alert. */
+async function envRefused(deps, { platform, ref, error, environment, actor }) {
+  deps.diag?.("store_environment_refused", { platform, environment, reason: error });
+  if (error !== "store_environment_not_allowed")
+    await deps.alertAdmins?.("A store purchase could not be classified or contradicts its record", `A ${platform} purchase (${ref ? "reference ending " + String(ref).slice(-6) : "unknown"}) was refused: ${error}. No access was granted and no revenue was recorded. See the store report.`);
+  await deps.audit?.(actor, "store_environment_refused", null, { platform, environment, reason: error });
+}
+
 export async function applyStoreState(deps, { userId, platform, ref, m, eventAtMs, actor, restoreOrder = false, periodOnly = false }) {
   if (!m || m.type === "ignore") return { ok: false, error: m?.reason ?? "ignored" };
   const price = validStorePrice(m);
@@ -50,10 +62,13 @@ export async function applyStoreState(deps, { userId, platform, ref, m, eventAtM
     const records = m.type === "payment_captured" && m.orderId && m.expiryMs;
     const period = records ? { order_id: String(m.orderId), purchased_at: m.purchasedAtMs ? iso(m.purchasedAtMs) : (m.startMs && !/\.\.\d+$/.test(String(m.orderId)) ? iso(m.startMs) : iso(at)),
       period_end: iso(m.expiryMs), price_micros: m.priceMicros ?? null, currency: m.currency ?? null, event_at: iso(at), restore: restoreOrder,
-      price_source: m.priceSource ?? (m.priceMicros !== null && m.priceMicros !== undefined ? "apple_transaction" : null), reconcile_reason: m.reconcileReason ?? null, product_id: m.productId ?? null, base_plan_id: m.basePlanId ?? null } : null;
-    const res = await deps.rpc("ccu_store_commit", { p_user: userId, p_platform: platform, p_ref: ref, p_expected_version: before?.version ?? null, p_row: periodOnly ? null : rowOf(next), p_period: period, p_actor: actor });
+      price_source: m.priceSource ?? (m.priceMicros !== null && m.priceMicros !== undefined ? "apple_transaction" : null), reconcile_reason: m.reconcileReason ?? null, product_id: m.productId ?? null, base_plan_id: m.basePlanId ?? null, environment: m.environment ?? null } : null;
+    const res = await deps.rpc("ccu_store_commit", { p_user: userId, p_platform: platform, p_ref: ref, p_expected_version: before?.version ?? null, p_row: periodOnly ? null : rowOf(next), p_period: period, p_actor: actor, p_environment: m.environment ?? null });
     if (res.conflict) continue;                                                                                   // another event changed the row first: read it again and redo the calculation
-    if (res.error) return { ok: false, error: res.error };
+    if (res.error) {
+      if (ENV_ERRORS.has(res.error)) await envRefused(deps, { platform, ref, error: res.error, environment: res.environment ?? m.environment ?? null, actor });
+      return { ok: false, error: res.error };
+    }
     if (res.new_order && !res.order_reversed) await deps.notify(userId, "success", { amountText: moneyText(m.priceMicros, m.currency), expiry: m.expiryMs ? iso(m.expiryMs) : null });
     if (res.changed && res.sub?.subscription_status === "expired" && before?.subscription_status !== "expired") await deps.notify(userId, "expiry");
     await deps.audit?.(actor, "store_event:" + m.type, ref, { platform, stale: !!res.stale });
@@ -165,7 +180,7 @@ export async function verifyGooglePurchase(deps, { userId, token }) {
   }
   const m = o.m;
   const r = await applyStoreState(deps, { userId, platform: "google_play", ref: token, m, eventAtMs: null, actor: "verify-google-purchase" });
-  if (!r.ok) return { status: 409, body: { error: r.error } };
+  if (!r.ok) return { status: storeErrorStatus(r.error), body: { error: r.error } };
   await processPendingNotices(deps, { userId, token, kinds: ["revoke"] });                                       // a token-level revocation can only be applied once the token's orders exist
   if ((m.type === "payment_captured" || m.type === "renewal_failed") && !m.acknowledged && !r.order_reversed) await deps.google.acknowledge(m.productId, token);   // Google refunds an unacknowledged purchase after about 3 days
   return { status: 200, body: { ok: true, state: m.type, newOrder: !!r.new_order, stale: !!r.stale, reconcile: m.reconcileReason ?? null } };
@@ -194,7 +209,7 @@ export async function verifyApplePurchase(deps, { userId, transactionId }) {
     return { status: 200, body: { ok: true, state: m.type, reversal: rv.outcome } };
   }
   const r = await applyStoreState(deps, { userId, platform: "apple", ref: s.originalId, m, eventAtMs: null, actor: "verify-apple-transaction" });
-  if (!r.ok) return { status: 409, body: { error: r.error } };
+  if (!r.ok) return { status: storeErrorStatus(r.error), body: { error: r.error } };
   return { status: 200, body: { ok: true, state: m.type, newOrder: !!r.new_order, stale: !!r.stale } };
 }
 
@@ -203,7 +218,8 @@ export async function handleGoogleMessage(deps, { messageId, data }) {
   const key = "google_play:" + messageId;
   const n = data.subscriptionNotification, voided = data.voidedPurchaseNotification, token = (n && n.purchaseToken) || (voided && voided.purchaseToken);
   const type = Object.keys(data).filter((k) => k !== "version" && k !== "packageName" && k !== "eventTimeMillis").join(",").slice(0, 80);
-  const { duplicate } = await deps.events.begin(key, type);
+  const { duplicate, inFlight } = await deps.events.begin(key, type);
+  if (inFlight) throw new EventInFlight();
   if (duplicate) return "duplicate";
   let outcome = "ignored";
   try {
@@ -253,9 +269,16 @@ export async function handleGoogleMessage(deps, { messageId, data }) {
 export async function recheckStoreOrders(deps, { limit = 50, actor = "admin" } = {}) {
   const rep = await deps.rpc("ccu_store_report", {});
   const rows = (rep.orders_to_reconcile ?? []).filter((r) => r.platform === "google_play").slice(0, limit);
-  const out = { checked: 0, confirmed: 0, still_unverified: 0, reversed: 0 };
+  const out = { checked: 0, confirmed: 0, still_unverified: 0, reversed: 0, classified: 0 };
   for (const r of rows) {
     out.checked++;
+    let env = r.environment ?? "Production";
+    if (env === "Unverified") {                                                                                 // the environment could not be established when the order arrived: ask Google's purchase record again
+      let sub; try { sub = await deps.google.subscription(r.ref); } catch { sub = { ok: false }; }
+      env = sub.ok ? googleEnvironment(sub.data) : "Unverified";
+      if (env === "Unverified") { out.still_unverified++; continue; }
+      out.classified++;
+    }
     const o = await deps.google.order(r.order_id);
     if (!o.ok) { out.still_unverified++; continue; }
     const g = mapGoogleOrder(o.data, { token: r.ref, orderId: r.order_id });
@@ -263,7 +286,7 @@ export async function recheckStoreOrders(deps, { limit = 50, actor = "admin" } =
     if (g.state === "refunded") { const rv = await reverseStoreOrder(deps, { userId: r.user_id, platform: "google_play", ref: r.ref, orderId: r.order_id, kind: "refund", eventAtMs: null, actor, expiryMs: Date.parse(r.period_end) }); if (rv.ok) out.reversed++; continue; }
     if (g.state !== "processed" && g.state !== "partially_refunded") { out.still_unverified++; continue; }
     const res = await deps.rpc("ccu_store_commit", { p_user: r.user_id, p_platform: "google_play", p_ref: r.ref, p_expected_version: null, p_row: null, p_actor: actor,
-      p_period: { order_id: r.order_id, purchased_at: g.createdMs ? iso(g.createdMs) : r.purchased_at, period_end: r.period_end, price_micros: g.priceMicros, currency: g.currency, price_source: "google_order", event_at: iso(deps.now()) } });
+      p_period: { order_id: r.order_id, purchased_at: g.createdMs ? iso(g.createdMs) : r.purchased_at, period_end: r.period_end, price_micros: g.priceMicros, currency: g.currency, price_source: "google_order", event_at: iso(deps.now()), environment: env }, p_environment: env });
     if (res.error) out.still_unverified++; else out.confirmed++;
   }
   await deps.audit?.(actor, "store_orders_rechecked", null, out);
@@ -273,7 +296,8 @@ export async function recheckStoreOrders(deps, { limit = 50, actor = "admin" } =
 /** ---------------------------------------------------------------- App Store Server Notification V2. info = the transaction in the notification, used ONLY to find the subscription and the transaction it is about. */
 export async function handleAppleNotification(deps, { uuid, notificationType, signedDateMs, info }) {
   const key = "apple:" + uuid;
-  const { duplicate } = await deps.events.begin(key, String(notificationType ?? "").slice(0, 60));
+  const { duplicate, inFlight } = await deps.events.begin(key, String(notificationType ?? "").slice(0, 60));
+  if (inFlight) throw new EventInFlight();
   if (duplicate) return "duplicate";
   let outcome = "ignored";
   try {

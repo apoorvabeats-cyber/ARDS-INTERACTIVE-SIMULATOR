@@ -52,8 +52,8 @@ for (const c of fx.cases) {
 Deno.test("pinning: Apple Root CA G3 as embedded parses in Deno and matches Apple's published fingerprint", async () => {
   assertEquals(await sha256Colon(unb64(APPLE_ROOT_CA_G3_DER_B64)), APPLE_ROOT_CA_G3_SHA256);
   assertEquals(APPLE_ROOT_CA_G3_SHA256, "63:34:3A:BF:B8:9A:6A:03:EB:B5:7E:9B:3F:5F:A7:BE:7C:4F:5C:75:6F:30:17:B3:A8:C4:88:C3:65:3E:91:79");
-  const v = await makeAppleVerifier({ lib, bundleId: fx.bundle, appAppleId: fx.appId });          // the production defaults: Apple's root, revocation checks ON, Production + Sandbox
-  assertEquals(v.environments, ["Production", "Sandbox"]);
+  const v = await makeAppleVerifier({ lib, bundleId: fx.bundle, appAppleId: fx.appId });          // the production defaults: Apple's root, revocation checks ON, Production ONLY
+  assertEquals(v.environments, ["Production"]);
   const err = await assertRejects(() => v.transaction(fx.testChainJws)) as AppleVerifyError;       // data signed by the test chain must not be accepted by the production-pinned verifier
   assertEquals(err.code, "signature_or_chain_invalid"); assertEquals(!!err.retryable, false);
   const bad = unb64(APPLE_ROOT_CA_G3_DER_B64); bad[bad.length - 5] ^= 1;
@@ -63,7 +63,7 @@ Deno.test("pinning: Apple Root CA G3 as embedded parses in Deno and matches Appl
 Deno.test("storeio.ts (the real wiring, with npm:@supabase/supabase-js and Deno.env) builds the verifier and refuses unverifiable data", async () => {
   Deno.env.set("APPLE_BUNDLE_ID", fx.bundle); Deno.env.set("APPLE_APP_ID", String(fx.appId));
   const io = await import("../../supabase/functions/_shared/storeio.ts");
-  const v = await io.appleVerifier(); assertEquals(v.environments, ["Production", "Sandbox"]);
+  const v = await io.appleVerifier(); assertEquals(v.environments, ["Production"]);
   const e = await assertRejects(() => io.appleVerifyNotification(fx.testChainJws)) as AppleVerifyError; assertEquals(e.code, "signature_or_chain_invalid");
   const api = makeAppleApi({ get: async () => ({ ok: true, status: 200, data: { signedTransactionInfo: fx.testChainJws } }), verifier: v });
   await assertRejects(() => api.transaction("2000000000000001"), AppleVerifyError);

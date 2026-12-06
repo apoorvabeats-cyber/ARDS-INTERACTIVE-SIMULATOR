@@ -1,11 +1,11 @@
 // Google Play and Apple App Store server calls. Server only. Purchase state always comes from the store's own API over TLS,
 // never from the app and never from a notification's contents. Credentials come from Edge Function secrets and are never logged.
 import { env, audit } from "./server.ts";
-import { loadCfg, notify, rpc, alertAdmins, events } from "./payio.ts";
+import { loadCfg, notify, rpc, alertAdmins, events, storeMode } from "./payio.ts";
 import * as appleLib from "npm:@apple/app-store-server-library@3.1.0";
 import { X509Certificate } from "node:crypto";
 import * as jsrsasign from "npm:jsrsasign@11.1.5";
-import { makeAppleVerifier, chooseAppleLib, APPLE_ROOT_CA_G3_DER_B64 } from "./applejws.mjs";
+import { makeAppleVerifier, chooseAppleLib, appleEnvironmentPolicy, APPLE_ROOT_CA_G3_DER_B64 } from "./applejws.mjs";
 import { makePureAppleLib } from "./applepure.mjs";
 import { makeAppleApi } from "./appleapi.mjs";
 
@@ -50,10 +50,12 @@ export async function appleJwt(): Promise<string | null> {
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(head + "." + claim));   // WebCrypto returns r||s, the JWT form
   return head + "." + claim + "." + b64u(sig);
 }
-/** GET against the App Store Server API; tries production, then sandbox (TestFlight and App Review use sandbox). */
+/** GET against the App Store Server API, on the host of this deployment's environment. */
 export async function appleGet(path: string) {
   const jwt = await appleJwt(); if (!jwt) return { ok: false, status: 503, data: null, env: "" };
-  for (const [host, name] of [["api.storekit.itunes.apple.com", "Production"], ["api.storekit-sandbox.itunes.apple.com", "Sandbox"]]) {
+  // One host only: a production deployment never asks Apple's sandbox, a staging deployment never asks production. (Sandbox data is also refused by the verifier: this keeps the request itself honest.)
+  const hosts = (await storeMode()) === "staging" ? [["api.storekit-sandbox.itunes.apple.com", "Sandbox"]] : [["api.storekit.itunes.apple.com", "Production"]];
+  for (const [host, name] of hosts) {
     const r = await fetch("https://" + host + path, { headers: { Authorization: "Bearer " + jwt } });
     if (r.ok) return { ok: true, status: 200, data: await r.json(), env: name };
     if (r.status !== 404 && r.status !== 401) return { ok: false, status: r.status, data: null, env: name };
@@ -68,10 +70,16 @@ export function appleVerifier() {
     const der = Uint8Array.from(atob(APPLE_ROOT_CA_G3_DER_B64), (c) => c.charCodeAt(0));
     const { lib, backend } = chooseAppleLib({ official: appleLib, pure: makePureAppleLib(jsrsasign), X509Certificate, der });
     console.log("apple verification backend:", backend);
+    // The environment policy comes from the database's store mode (production unless set otherwise), and the setting can only confirm it. A mismatch stops every Apple call ("not configured").
+    const mode = await storeMode();
+    let policy: string[];
+    try { policy = appleEnvironmentPolicy(env("APPLE_ENVIRONMENTS"), mode); }
+    catch (e) { console.warn(JSON.stringify({ ccu: "apple_environment_policy_refused", mode, reason: (e as Error).message })); throw e; }       // no setting value, token or id in the log
+    console.log(JSON.stringify({ ccu: "apple_environment_policy", mode, environments: policy }));
     return makeAppleVerifier({
-    lib, bundleId: env("APPLE_BUNDLE_ID"), appAppleId: env("APPLE_APP_ID") || undefined,
-    environments: (env("APPLE_ENVIRONMENTS") || "Production,Sandbox").split(",").map((x: string) => x.trim()).filter(Boolean),
-    onlineChecks: env("APPLE_ONLINE_CHECKS") !== "false",           // revocation (OCSP) on by default; only an explicit "false" turns it off
+      lib, bundleId: env("APPLE_BUNDLE_ID"), appAppleId: env("APPLE_APP_ID") || undefined,
+      environments: policy,
+      onlineChecks: env("APPLE_ONLINE_CHECKS") !== "false",           // revocation (OCSP) on by default; only an explicit "false" turns it off
     });
   })().catch((e) => { verifierP = null; throw e; });
   return verifierP;
@@ -85,6 +93,7 @@ export const appleVerifyNotification = async (signedPayload: string) => (await a
 export function storeDeps() {
   return {
     rpc, notify, alertAdmins, audit, events,
+    diag: (code: string, o: Record<string, unknown>) => console.warn(JSON.stringify({ ccu: code, ...o })),          // non-sensitive: platform, environment, reason only
     cfg: async () => { const c = await loadCfg(); return { planId: c.planId, graceDays: c.graceDays }; },
     now: () => Date.now(),
     googleProduct: env("GOOGLE_PRODUCT_ID") || undefined, appleProduct: env("APPLE_PRODUCT_ID") || undefined,

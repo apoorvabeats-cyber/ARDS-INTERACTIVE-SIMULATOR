@@ -55,12 +55,12 @@ test('G2. when Google cannot confirm the amount, nothing is invented: price stay
   assert.equal((await db.q(`select store_price_micros from payment_transactions where user_id=$1`, [u]))[0].store_price_micros, null, 'the recurringPrice (199) was NOT used as a stand-in');
   const rep = await w.deps.rpc('ccu_store_report', {}); assert.equal(rep.orders_to_reconcile.length, 1); assert.equal(rep.orders_to_reconcile[0].reason, 'google_order_unreadable');
   // re-check while Google is still down: still flagged
-  fs.g.orderFailures = 1; assert.deepEqual(await w.flow.recheckStoreOrders(w.deps, {}), { checked: 1, confirmed: 0, still_unverified: 1, reversed: 0 });
+  fs.g.orderFailures = 1; assert.deepEqual(await w.flow.recheckStoreOrders(w.deps, {}), { checked: 1, confirmed: 0, still_unverified: 1, reversed: 0, classified: 0 });
   // Google answers: the order is completed with the verified amount, once
-  assert.deepEqual(await w.flow.recheckStoreOrders(w.deps, {}), { checked: 1, confirmed: 1, still_unverified: 0, reversed: 0 });
+  assert.deepEqual(await w.flow.recheckStoreOrders(w.deps, {}), { checked: 1, confirmed: 1, still_unverified: 0, reversed: 0, classified: 0 });
   const o2 = (await per(db, u))[0]; assert.equal(o2.price_micros, '79000000'); assert.equal(o2.currency, 'INR'); assert.equal(o2.price_source, 'google_order'); assert.equal(o2.reconcile_required, false);
   assert.equal((await db.q(`select amount_paise from payment_transactions where user_id=$1`, [u]))[0].amount_paise, 7900);
-  assert.deepEqual(await w.flow.recheckStoreOrders(w.deps, {}), { checked: 0, confirmed: 0, still_unverified: 0, reversed: 0 }, 'nothing left to do');
+  assert.deepEqual(await w.flow.recheckStoreOrders(w.deps, {}), { checked: 0, confirmed: 0, still_unverified: 0, reversed: 0, classified: 0 }, 'nothing left to do');
   assert.equal((await db.q(`select count(*)::int n from payment_transactions where user_id=$1`, [u]))[0].n, 1);
   await db.close();
 });
@@ -96,10 +96,10 @@ test('G4. product, base plan, account and order ownership are checked: a wrong p
   await db.close();
 });
 
-test('G5. expiry, cancellation and test purchases follow Google\'s own fields: cancelled keeps access to the store expiry; test purchases are recorded like any other', async () => {
+test('G5. expiry, cancellation and test purchases follow Google\'s own fields: cancelled keeps access to the store expiry; a licence-tester purchase never grants (see store-environment tests)', async () => {
   const { db, fs, w, u } = await setup();
   const t = TOK(40), exp = Date.now() + 12 * DAY;
-  fs.g.sub(t, { account: u, state: 'CANCELED', expiry: exp, order: O(40, 1), autoRenew: false, price: { code: 'INR', units: 79 }, cancelContext: true, testPurchase: true });
+  fs.g.sub(t, { account: u, state: 'CANCELED', expiry: exp, order: O(40, 1), autoRenew: false, price: { code: 'INR', units: 79 }, cancelContext: true });
   const r = await w.flow.verifyGooglePurchase(w.deps, { userId: u, token: t });
   assert.equal(r.status, 200); const s = await row(db, u);
   assert.equal(s.auto_renew_status, false); assert.equal(s.subscription_status, 'active'); assert.ok(Math.abs(ms(s.expiry_date) - exp) < 2000);

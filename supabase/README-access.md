@@ -52,7 +52,7 @@ Supabase > Edge Functions > Secrets. Already set for the beta system: `ADMIN_EMA
 | `GOOGLE_PUBSUB_AUDIENCE`, `GOOGLE_PUBSUB_SERVICE_ACCOUNT` | Pub/Sub push settings | Play notifications |
 | `APPLE_BUNDLE_ID`, `APPLE_ISSUER_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` | App Store Connect | Apple |
 | `APPLE_APP_ID` | the numeric App Store id of the app (App Store Connect > App Information > Apple ID). **Required for Production**: without it Production notifications and transactions are refused. | Apple verification |
-| `APPLE_ENVIRONMENTS` | optional, default `Production,Sandbox`. Set to `Sandbox` while testing and `Production` for a store-only launch. Xcode and local-testing signed data are always refused. | Apple verification |
+| `APPLE_ENVIRONMENTS` | optional; the DATABASE decides (`ccu_deployment.store_mode`): `production` accepts `Production` only, `staging` accepts `Sandbox` only. This setting can only confirm that policy, never widen it; a mismatch or an unknown name makes verification fail closed. Default `Production`. Xcode and local-testing signed data are always refused. | Apple verification |
 | `APPLE_ONLINE_CHECKS` | optional, default on: Apple's certificates are also checked for revocation (OCSP). Leave on; set `false` only to diagnose a network problem. | Apple verification |
 | `PREMIUM_BUCKET` | optional, default `ccu-premium` | protected files |
 
