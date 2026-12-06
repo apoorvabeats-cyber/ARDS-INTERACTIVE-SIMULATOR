@@ -17,6 +17,7 @@ const CMD = {
   A: { name: 'get-asset-url under real Deno + PostgreSQL (bundle-exec, Deno 2.9.6)', rebuild: true, run: `chmod -R a+rX . ; cd tests/runtime && DENO_CACHE_ROOT=/tmp/denodirs DENOS=2.9.6=/tmp/denotry/node_modules/.bin/deno runuser -u pguser -- node --test --test-force-exit --test-name-pattern=get-asset-url bundle-exec.test.mjs` },
   B: { name: 'node tests: gateway core, hardening, policy', run: 'node --test tests/access/gateway-core.test.mjs tests/access/premium-hardening.test.mjs tests/access/premium-policy.test.mjs' },
   C: { name: 'real Chromium + real service worker (gateway-browser.py, scenarios g01-g09)', run: 'python3 tests/access/gateway-browser.py g0' },
+  E: { name: 'legacy migration guard (retired uploader cannot run by accident)', run: 'node --test tests/access/premium-legacy-guard.test.mjs' },
   D: { name: 'migration and removal tooling against fake storage', run: 'node --test tests/access/premium-migration.test.mjs' },
 };
 const M = [
@@ -38,6 +39,8 @@ const M = [
   { id: 'M11', defect: 'caller can choose the storage bucket', file: 'supabase/functions/get-asset-url/index.ts', from: 'const bucket = env("PREMIUM_BUCKET") || "ccu-premium"', to: 'const bucket = String(body.bucket || env("PREMIUM_BUCKET") || "ccu-premium")', cmd: 'A' },
   { id: 'M12', defect: 'encoded slash accepted as a path separator in a premium address', file: 'critical-care-universe/auth/gateway-core.js', from: 'if (/%2f|%5c/i.test(p)) return null;', to: '', cmd: 'B' },
   { id: 'M13', defect: 'anonymous visitors are served (no session is treated as allowed): the gateway skips the sign-in check', file: 'critical-care-universe/auth/gateway-core.js', from: 'if (!c) return fail({ ok: false, status: 401, error: "sign_in_required" });', to: '', cmd: 'B' },
+  { id: 'M14', defect: 'the legacy uploader guard is removed (the retired raw-key uploader runs without an override)', file: 'scripts/legacy/migrate-assets.legacy.mjs', from: 'if (!legacyAllowed()) {', to: 'if (false) {', cmd: 'E' },
+  { id: 'M15', defect: 'the retired command at the old path succeeds again (exit 0)', file: 'scripts/migrate-assets.mjs', from: 'process.exit(2);', to: 'process.exit(0);', cmd: 'E' },
 ];
 const results = [];
 if (dirty()) { console.error('REFUSED: the working tree has uncommitted changes to tracked files. Commit or stash first.\n' + dirty()); process.exit(2); }

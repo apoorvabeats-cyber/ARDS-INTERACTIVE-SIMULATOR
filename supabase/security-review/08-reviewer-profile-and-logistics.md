@@ -34,4 +34,4 @@ The database, bundle-execution and Apple-Deno suites need the PostgreSQL and Den
 
 ## What the reviewer should not do
 
-Do not run anything from `scripts/migrate-assets.mjs` or the manual workflow against any project. Do not use a production key anywhere. Do not run the removal or history tools in the production working copy.
+The legacy uploader (now `scripts/legacy/migrate-assets.legacy.mjs`, guarded; the old path is a stub) and the old manual workflow (now disabled under `.github/legacy-disabled/`) must not be run against any project. Do not use a production key anywhere. Do not run the removal or history tools in the production working copy.
