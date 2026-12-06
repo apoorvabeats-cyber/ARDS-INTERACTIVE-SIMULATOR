@@ -6,18 +6,20 @@ const sec = (ms) => Math.floor(ms / 1000);
 
 /** A stand-in for api.razorpay.com. Holds the provider's side of the truth; tests change it to simulate what the provider does. */
 export function fakeRazorpay() {
-  const s = { n: 0, payments: {}, refunds: {}, disputes: {}, subs: {}, orders: {}, calls: [], cancelFailures: 0, createFailures: 0, readFailures: 0 };
+  const s = { n: 0, payments: {}, refunds: {}, disputes: {}, subs: {}, orders: {}, calls: [], cancelFailures: 0, createFailures: 0, readFailures: 0, notFoundStatus: 400 };
   const id = (p) => p + '_' + String(++s.n).padStart(8, '0');
   const res = (ok, status, data) => ({ ok, status, data });
+  // Razorpay documents an unknown id as HTTP 400 BAD_REQUEST_ERROR "The id provided does not exist" (razorpay.com/docs/api: Fetch a Payment With ID, Create a Subscription). s.notFoundStatus = 404 simulates a 404 instead.
+  const missing = () => res(false, s.notFoundStatus, { error: { code: 'BAD_REQUEST_ERROR', description: 'The id provided does not exist', source: 'business', step: 'payment_initiation', reason: 'input_validation_failed', metadata: {} } });
   const provider = {
     async get(path) {
       s.calls.push(['GET', path]);
       if (s.readFailures > 0) { s.readFailures--; return res(false, 502, { error: { description: 'down' } }); }
       const lst = path.match(/^\/payments\/([^/]+)\/refunds$/);
-      if (lst) { if (!s.payments[lst[1]]) return res(false, 404, { error: { description: 'not found' } }); const items = Object.values(s.refunds).filter((r) => r.payment_id === lst[1]); return res(true, 200, structuredClone({ entity: 'collection', count: items.length, items })); }
+      if (lst) { if (!s.payments[lst[1]]) return missing(); const items = Object.values(s.refunds).filter((r) => r.payment_id === lst[1]); return res(true, 200, structuredClone({ entity: 'collection', count: items.length, items })); }
       const [, kind, key] = path.match(/^\/(\w+)\/([^/]+)$/) || [];
       const bag = { payments: s.payments, refunds: s.refunds, disputes: s.disputes, subscriptions: s.subs }[kind];
-      return bag && bag[key] ? res(true, 200, structuredClone(bag[key])) : res(false, 404, { error: { description: 'not found' } });
+      return bag && bag[key] ? res(true, 200, structuredClone(bag[key])) : missing();
     },
     async post(path, body) {
       s.calls.push(['POST', path, body]);
@@ -31,10 +33,11 @@ export function fakeRazorpay() {
       }
       const m = path.match(/^\/subscriptions\/([^/]+)\/cancel$/);
       if (m) {
-        const x = s.subs[m[1]]; if (!x) return res(false, 404, { error: { description: 'not found' } });
+        const x = s.subs[m[1]]; if (!x) return missing();
         if (s.cancelFailures > 0) { s.cancelFailures--; return res(false, 502, { error: { description: 'gateway timeout' } }); }
+        if (['cancelled', 'expired', 'completed'].includes(x.status)) return res(false, 400, { error: { code: 'BAD_REQUEST_ERROR', description: 'Subscription is not cancellable in ' + x.status + ' status.', field: 'status' } });     // per Razorpay's documentation
         if (body.cancel_at_cycle_end === 1) {
-          if (['created', 'authenticated'].includes(x.status)) return res(false, 400, { error: { description: 'no billing cycle is active' } });     // per Razorpay's documentation
+          if (['created', 'authenticated'].includes(x.status)) return res(false, 400, { error: { code: 'BAD_REQUEST_ERROR', description: 'Subscription cannot be cancelled since no billing cycle is going on' } });     // per Razorpay's documentation
           x.cancel_at_cycle_end = 1; return res(true, 200, structuredClone(x));                                                                       // stays 'active' until the cycle ends
         }
         x.status = 'cancelled'; return res(true, 200, structuredClone(x));

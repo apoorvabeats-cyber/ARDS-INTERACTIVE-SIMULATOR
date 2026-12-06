@@ -164,3 +164,27 @@ test('M10. the audit trail lists each administrator action with who, what, why a
   assert.ok(mine.every((x) => x.outcome), 'every entry carries its outcome');
   await db.close();
 });
+
+test('M11. Razorpay\'s documented error shapes: an unknown subscription id is HTTP 400 "The id provided does not exist" (a 404 means the same); either is "not found", never "cancelled" and never "unreachable"; an already-cancelled subscription is confirmed by reading it', async () => {
+  for (const status of [400, 404]) {
+    const { db, fp, w, accts } = await setup(3);
+    const [U, K, E] = accts; fp.state.notFoundStatus = status;
+    // verify: not found at the provider
+    let r = await act(w, U.ref, 'verify'); assert.equal(r.status, 200); assert.equal(r.body.outcome, 'not_found', 'HTTP ' + status);
+    assert.equal((await mand(db, U.ref)).provider_status, 'not_found'); assert.equal((await mand(db, U.ref)).status, 'unverified');
+    // cancel of an id the provider does not know: reported as not found, the mandate is NOT closed
+    r = await act(w, U.ref, 'cancel'); assert.equal(r.status, 409); assert.equal(r.body.error, 'not_found_at_provider');
+    assert.equal((await mand(db, U.ref)).status, 'unverified');
+    // reconciliation: not found is recorded for the administrator, not retried forever as "unreachable"
+    const rec = await w.flow.reconcileMandates(w.deps, { limit: 10, actor: 'test' }); const mine = (rec.out ?? rec).find((x) => x.ref === U.ref);
+    assert.equal(mine.result, 'not_found_at_provider', 'HTTP ' + status);
+    // a subscription Razorpay already cancelled: "Subscription is not cancellable in cancelled status." (400) on cancel, so the status is read back and confirmed
+    fp.state.subs[K.ref] = { id: K.ref, status: 'cancelled' };
+    r = await act(w, K.ref, 'cancel'); assert.equal(r.status, 200); assert.equal((await mand(db, K.ref)).status, 'cancelled');
+    assert.ok(fp.state.calls.some((c) => c[0] === 'POST' && c[1] === `/subscriptions/${K.ref}/cancel`));
+    // a subscription with no billing cycle yet ("no billing cycle is going on", 400 on cycle-end cancel): cancelled immediately, nothing was charged
+    fp.state.subs[E.ref] = { id: E.ref, status: 'authenticated' };
+    r = await act(w, E.ref, 'cancel'); assert.equal(r.status, 200); assert.equal(fp.state.subs[E.ref].status, 'cancelled');
+    await db.close();
+  }
+});

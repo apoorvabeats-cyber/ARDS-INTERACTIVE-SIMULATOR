@@ -3,7 +3,10 @@
 import { env, audit } from "./server.ts";
 import { loadCfg, notify, rpc, alertAdmins, events } from "./payio.ts";
 import * as appleLib from "npm:@apple/app-store-server-library@3.1.0";
-import { makeAppleVerifier } from "./applejws.mjs";
+import { X509Certificate } from "node:crypto";
+import * as jsrsasign from "npm:jsrsasign@11.1.5";
+import { makeAppleVerifier, chooseAppleLib, APPLE_ROOT_CA_G3_DER_B64 } from "./applejws.mjs";
+import { makePureAppleLib } from "./applepure.mjs";
 import { makeAppleApi } from "./appleapi.mjs";
 
 const b64u = (b: ArrayBuffer | Uint8Array | string) => { const u = typeof b === "string" ? new TextEncoder().encode(b) : new Uint8Array(b); let s = ""; for (const c of u) s += String.fromCharCode(c); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
@@ -60,11 +63,17 @@ export async function appleGet(path: string) {
 /** The verifier: Apple's official library, our bundle id and app id, Apple Root CA - G3 pinned. Built once; a missing setting makes every Apple call answer "not configured". */
 let verifierP: Promise<any> | null = null;
 export function appleVerifier() {
-  if (!verifierP) verifierP = makeAppleVerifier({
-    lib: appleLib, bundleId: env("APPLE_BUNDLE_ID"), appAppleId: env("APPLE_APP_ID") || undefined,
+  if (!verifierP) verifierP = (async () => {
+    // Supabase's hosted runtime (Deno 2.1.4-compatible) lacks X509Certificate members the official library needs: probe, and use the pure-JS equivalent there
+    const der = Uint8Array.from(atob(APPLE_ROOT_CA_G3_DER_B64), (c) => c.charCodeAt(0));
+    const { lib, backend } = chooseAppleLib({ official: appleLib, pure: makePureAppleLib(jsrsasign), X509Certificate, der });
+    console.log("apple verification backend:", backend);
+    return makeAppleVerifier({
+    lib, bundleId: env("APPLE_BUNDLE_ID"), appAppleId: env("APPLE_APP_ID") || undefined,
     environments: (env("APPLE_ENVIRONMENTS") || "Production,Sandbox").split(",").map((x: string) => x.trim()).filter(Boolean),
     onlineChecks: env("APPLE_ONLINE_CHECKS") !== "false",           // revocation (OCSP) on by default; only an explicit "false" turns it off
-  }).catch((e) => { verifierP = null; throw e; });
+    });
+  })().catch((e) => { verifierP = null; throw e; });
   return verifierP;
 }
 const appleApi = async () => makeAppleApi({ get: appleGet, verifier: await appleVerifier() });

@@ -247,3 +247,27 @@ test('D5. a notice that stays unresolved is reported: administrators are alerted
   assert.equal(rep.pending_notices.length, 1); assert.equal(rep.pending_notices[0].alerted, true); assert.equal(rep.pending_notices[0].order_id, O(110, 1));
   await db.close();
 });
+
+test('G8. Google\'s real order-id shapes: the signup order "GPA.xxxx-xxxx-xxxx-xxxxx" and renewal orders "…..0", "…..1" are separate orders, each priced by its own orders.get, and a void names exactly one of them', async () => {
+  const { db, fs, w, u } = await setup();
+  const t = TOK(80), SIGNUP = 'GPA.3345-4545-3433-12345', R0 = SIGNUP + '..0', R1 = SIGNUP + '..1';
+  assert.equal(encodeURIComponent(R0), R0, 'the id is sent in the orders.get path unchanged (dots are not escaped, and it is not a ".." path segment)');
+  const t0 = Date.now() - 62 * DAY;
+  fs.g.sub(t, { account: u, state: 'ACTIVE', expiry: t0 + 30 * DAY + 2 * DAY, order: SIGNUP, autoRenew: true, price: { code: 'INR', units: 79 }, start: t0, created: t0 });
+  assert.equal((await w.flow.verifyGooglePurchase(w.deps, { userId: u, token: t })).status, 200);
+  // first renewal: a different amount (tax, offer end), created a month after signup; the subscription's startTime is still the signup time
+  fs.g.sub(t, { expiry: t0 + 60 * DAY, order: R0, price: { code: 'INR', units: 93, nanos: 220000000 }, created: t0 + 30 * DAY });
+  await w.google('renew-0', gmsg(t, 2, t0 + 30 * DAY));
+  fs.g.sub(t, { expiry: Date.now() + 28 * DAY, order: R1, price: { code: 'INR', units: 93, nanos: 220000000 }, created: t0 + 60 * DAY });
+  await w.google('renew-1', gmsg(t, 2, t0 + 60 * DAY));
+  const rows = await db.q(`select order_id, status, price_micros::text pm, price_source, purchased_at from store_periods where user_id=$1 order by purchased_at`, [u]);
+  assert.deepEqual(rows.map((r) => [r.order_id, r.status, r.pm, r.price_source]), [[SIGNUP, 'valid', '79000000', 'google_order'], [R0, 'valid', '93220000', 'google_order'], [R1, 'valid', '93220000', 'google_order']]);
+  assert.equal(new Date(rows[1].purchased_at).getTime(), t0 + 30 * DAY, 'a renewal is dated by ITS order (orders.get createTime), not by the subscription\'s startTime');
+  assert.equal(new Date(rows[2].purchased_at).getTime(), t0 + 60 * DAY);
+  // Google refunds the first renewal only: that order is reversed, the signup order and the latest renewal stay valid, access continues
+  fs.g.order(R0, { state: 'REFUNDED', token: t });
+  assert.match(await w.google('void-r0', gvoid(t, R0, Date.now())), /voided:reversed/);
+  assert.deepEqual((await db.q(`select order_id, status from store_periods where user_id=$1 order by purchased_at`, [u])).map((r) => [r.order_id, r.status]), [[SIGNUP, 'valid'], [R0, 'reversed'], [R1, 'valid']]);
+  assert.equal((await row(db, u)).subscription_status, 'active');
+  await db.close();
+});

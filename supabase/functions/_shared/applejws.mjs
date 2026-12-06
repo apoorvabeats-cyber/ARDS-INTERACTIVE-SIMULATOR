@@ -33,14 +33,40 @@ export async function sha256Colon(bytes) {
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return [...d].map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(":");
 }
-const LABEL = { VERIFICATION_FAILURE: "signature_or_chain_invalid", INVALID_APP_IDENTIFIER: "wrong_app", INVALID_ENVIRONMENT: "wrong_environment", INVALID_CHAIN_LENGTH: "bad_chain_length", INVALID_CERTIFICATE: "bad_certificate", FAILURE: "malformed" };
+const LABEL = { VERIFICATION_FAILURE: "signature_or_chain_invalid", INVALID_APP_IDENTIFIER: "wrong_app", INVALID_ENVIRONMENT: "wrong_environment", INVALID_CHAIN_LENGTH: "bad_chain_length", INVALID_CERTIFICATE: "bad_certificate", FAILURE: "certificate_status_failed" };
+
+/**
+ * Can the official library run in THIS runtime? It needs several node:crypto X509Certificate members that Deno 2.1.4 (the version Supabase's hosted Edge Runtime is compatible with)
+ * does not implement; there every verification would fail closed. Returns { ok, missing } and never throws. X509Certificate: the class from node:crypto. der: a certificate to try it on.
+ */
+export function probeX509(X509Certificate, der) {
+  const missing = [];
+  let cert;
+  try { cert = new X509Certificate(der); } catch { return { ok: false, missing: ["constructor"] }; }
+  const attempt = (name, fn) => { try { const r = fn(); if (r === undefined) missing.push(name); } catch { missing.push(name); } };
+  attempt("raw", () => cert.raw); attempt("toString", () => cert.toString()); attempt("infoAccess", () => cert.infoAccess ?? ""); attempt("publicKey", () => cert.publicKey);
+  attempt("verify", () => cert.verify(cert.publicKey));                       // the root is self-signed: this is true
+  attempt("checkIssued", () => cert.checkIssued(cert));
+  return { ok: missing.length === 0, missing };
+}
+
+/**
+ * Picks the implementation to verify with: Apple's official library when this runtime can run it, otherwise the pure-JS equivalent (applepure.mjs). Neither usable -> the function says
+ * "not configured" (503) and verifies nothing; it never skips a check. Returns { lib, backend, missing }.
+ */
+export function chooseAppleLib({ official, pure, X509Certificate, der }) {
+  const probe = probeX509(X509Certificate, der);
+  if (probe.ok && official) return { lib: official, backend: "official", missing: [] };
+  if (pure) return { lib: pure, backend: "pure", missing: probe.missing };
+  throw new AppleVerifyError("not_configured:runtime_unsupported:" + probe.missing.join("+"));
+}
 
 /**
  * lib: { SignedDataVerifier, VerificationException, VerificationStatus, Environment } from @apple/app-store-server-library.
  * environments: any of "Production", "Sandbox". Production needs appAppleId.
  * rootsDer / trustedSha256: the trusted root(s). The defaults are Apple Root CA - G3 and its pinned fingerprint; tests pass their own test root.
  */
-export async function makeAppleVerifier({ lib, bundleId, appAppleId = /** @type {string | number | undefined} */ (undefined), environments = ["Production", "Sandbox"], rootsDer = undefined, trustedSha256 = [APPLE_ROOT_CA_G3_SHA256], onlineChecks = true }) {
+export async function makeAppleVerifier({ lib, bundleId, appAppleId = /** @type {string | number | undefined} */ (undefined), environments = ["Production", "Sandbox"], rootsDer = /** @type {Uint8Array[] | undefined} */ (undefined), trustedSha256 = [APPLE_ROOT_CA_G3_SHA256], onlineChecks = true }) {
   if (!bundleId) throw new AppleVerifyError("not_configured:bundle_id");
   const roots = rootsDer ?? [fromB64(APPLE_ROOT_CA_G3_DER_B64)];
   for (const r of roots) if (!trustedSha256.includes(await sha256Colon(r))) throw new AppleVerifyError("untrusted_root_certificate");          // a swapped or corrupted root stops the function

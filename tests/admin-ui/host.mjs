@@ -39,6 +39,7 @@ await build({
   entryPoints: [join(ROOT, 'supabase/functions/admin-access/index.ts')], outfile: join(HERE, '.build/admin-access.mjs'), bundle: true, format: 'esm', platform: 'node', logLevel: 'error',
   plugins: [{ name: 'deno-npm', setup(b) {
     b.onResolve({ filter: /^npm:@supabase\// }, () => ({ path: join(HERE, 'fake-supabase.mjs') }));
+    b.onResolve({ filter: /^npm:jsrsasign/ }, () => ({ path: pathToFileURL(join(ROOT, 'tests/db/node_modules/jsrsasign/lib/jsrsasign.js')).href, external: true }));
     b.onResolve({ filter: /^npm:@apple\/app-store-server-library/ }, () => ({ path: pathToFileURL(join(ROOT, 'tests/db/node_modules/@apple/app-store-server-library/dist/index.js')).href, external: true }));
   } }],
 });

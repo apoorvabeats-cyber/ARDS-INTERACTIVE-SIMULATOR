@@ -464,6 +464,12 @@ async function settleRazorpayPayment(deps, o) {
   return { ok: true, status: res.status, userId: exp.user_id, expiry: res.sync?.expiry ?? null };
 }
 
+/**
+ * "The provider has no such id". Razorpay documents this as HTTP 400 with error.code BAD_REQUEST_ERROR and description "The id provided does not exist" (not as 404); a 404 also means "no such thing".
+ * Either way it is NOT proof that nothing bills: a wrong API key or the wrong test/live mode answers the same. It is reported as "not found" and left to an administrator.
+ */
+const providerNotFound = (r) => !!r && !r.ok && (r.status === 404 || (r.status === 400 && /does not exist|not found/i.test(String(r.data?.error?.description ?? ""))));
+
 /** ---------------------------------------------------------------- mandates */
 /** Asks Razorpay to stop a subscription. atCycleEnd true: keep it until the cycle ends (it was already charged). Records the outcome. */
 async function cancelAtProvider(deps, ref, atCycleEnd) {
@@ -489,7 +495,7 @@ async function cancelOne(deps, ref) {
   if (!ok) {
     const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
     if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; st = g.data.status; err = null; data = g.data; http = g.status; }          // the provider itself says it is already stopped
-    else if (!g.ok && g.status === 404) { notFound = true; err = "not_found_at_provider"; http = 404; }
+    else if (providerNotFound(g)) { notFound = true; err = "not_found_at_provider"; http = g.status; }
   }
   return { ok, st, err, notFound, http, data };
 }
@@ -523,7 +529,7 @@ async function reconcileMandates(deps, { userId, limit = 25, actor = "system:rec
   const out = [];
   for (const m of list) {
     const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(m.ref));
-    if (!g.ok && g.status !== 404) { out.push({ ref: m.ref, result: "provider_unreachable" }); continue; }          // try again later; nothing is guessed
+    if (!g.ok && !providerNotFound(g)) { out.push({ ref: m.ref, result: "provider_unreachable" }); continue; }          // try again later; nothing is guessed
     const r = await deps.rpc("ccu_mandate_reconciled", { p_ref: m.ref, p_provider_status: g.ok ? String(g.data?.status ?? "") : null, p_found: g.ok, p_actor: actor });
     out.push({ ref: m.ref, result: r.conflict ? "conflict" : r.unrecognised ? "unrecognised" : r.not_found ? "not_found_at_provider" : r.status });
   }
@@ -697,7 +703,7 @@ async function adminMandateAction(deps, { ref, action, admin, reason }) {
   const rec = (outcome, providerStatus, http, response) => deps.rpc("ccu_mandate_admin_record", { p_ref: ref, p_admin: admin, p_reason: reason.trim(), p_action: action, p_outcome: outcome, p_provider_status: providerStatus ?? null, p_http: http ?? null, p_response: response ?? {} });
   if (action === "verify") {
     const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
-    const outcome = g.ok ? "verified" : g.status === 404 ? "not_found" : "unavailable";
+    const outcome = g.ok ? "verified" : providerNotFound(g) ? "not_found" : "unavailable";
     const r = await rec(outcome, g.ok ? String(g.data?.status ?? "") : null, g.status, providerSummary(g.data));
     if (r.unknown) return { status: 404, body: { error: "unknown_mandate" } };
     return { status: outcome === "unavailable" ? 502 : 200, body: { ok: outcome !== "unavailable", outcome, provider_status: g.ok ? g.data?.status ?? null : null, result: r } };

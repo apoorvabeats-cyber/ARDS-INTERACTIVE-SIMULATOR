@@ -4,7 +4,11 @@
 // What it does NOT prove: that Apple's real certificates, OCSP responders and payloads behave as the test chain does. That needs real sandbox notifications (README-access.md, "Live integration limits").
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import * as lib from '@apple/app-store-server-library';
+import * as official from '@apple/app-store-server-library';
+import * as jsrsasign from 'jsrsasign';
+import { makePureAppleLib } from '../../supabase/functions/_shared/applepure.mjs';
+// APPLE_LIB=pure runs this whole file against the pure-JS implementation used where the official library cannot run (Supabase's hosted Deno 2.1.4)
+const lib = process.env.APPLE_LIB === 'pure' ? makePureAppleLib(jsrsasign) : official;
 import { makeAppleVerifier, AppleVerifyError, APPLE_ROOT_CA_G3_DER_B64, APPLE_ROOT_CA_G3_SHA256, sha256Colon } from '../../supabase/functions/_shared/applejws.mjs';
 import { makeAppleApi } from '../../supabase/functions/_shared/appleapi.mjs';
 import { freshDb, stopServer } from './harness.mjs';
@@ -267,4 +271,56 @@ test('B7. a notification for a wrong product, or about someone else\'s subscript
   const v = await w.flow.verifyApplePurchase(w.deps, { userId: u2, transactionId: '2000000000000001' });
   assert.equal(v.status, 403, 'a transaction bound to another account cannot be claimed');
   await db.close();
+});
+
+// ---------------------------------------------------------------- C. revocation against a REAL OCSP responder (openssl's), over real HTTP
+// What this proves: the library's OCSP path works end to end with our wiring (good / revoked leaf / revoked intermediate / unknown / server error / garbage), in a normal Node process.
+// What it does NOT prove: that Apple's own responders (ocsp.apple.com) answer in the same shape. See tests/runtime/README.md.
+import { createServer as createHttp } from 'node:http';
+import { freePorts } from './apple-pki.mjs';
+
+async function ocspSetup(fn) {
+  const [pl, pi] = await freePorts(2); const pki = makePki({ ocspLeaf: `http://127.0.0.1:${pl}/`, ocspInter: `http://127.0.0.1:${pi}/` }); const started = [];
+  const start = async () => { for (const [w, port] of [['leaf', pl], ['inter', pi]]) { const r = pki.ocspResponder(w, port); started.push(r); } await started[0].ready(); };
+  try { return await fn({ pki, start, ports: { leaf: pl, inter: pi } }); } finally { await Promise.all(started.map((r) => r.close())); }
+}
+const signedTx = (pki) => pki.sign(txPayload({ id: '2000000000000077' }));
+
+test('C1. revocation on, every certificate reported "good" by a real OCSP responder: verified', async () => {
+  await ocspSetup(async ({ pki, start }) => {
+    await start(); const v = await verifierFor(pki, { onlineChecks: true });
+    const t = await v.transaction(signedTx(pki)); assert.equal(t.tx.transactionId, '2000000000000077');
+    assert.ok(await v.notification(pki.sign(notificationPayload(pki, { tx: txPayload({}) }))), 'a notification verifies the same way');
+  });
+});
+test('C2. a REVOKED signing certificate is rejected (not retryable: it will never become valid)', async () => {
+  await ocspSetup(async ({ pki, start }) => {
+    pki.revoke('leaf'); await start(); const v = await verifierFor(pki, { onlineChecks: true });
+    await rejects(v.transaction(signedTx(pki)), 'certificate_status_failed');                                  // exactly the revocation failure, not some other certificate problem
+    await assert.rejects(v.notification(pki.sign(notificationPayload(pki, { tx: txPayload({}) }))), (e) => e instanceof AppleVerifyError && !e.retryable && e.code === 'certificate_status_failed');
+  });
+});
+test('C3. a REVOKED intermediate certificate is rejected', async () => {
+  await ocspSetup(async ({ pki, start }) => {
+    pki.revoke('inter'); await start(); const v = await verifierFor(pki, { onlineChecks: true });
+    await rejects(v.transaction(signedTx(pki)), 'certificate_status_failed');
+  });
+});
+test('C4. a responder that answers with an HTTP error is RETRYABLE; one that answers with garbage (HTTP 200) is rejected, never accepted', async () => {
+  const [pl, pi] = await freePorts(2); const mk = (status, body) => new Promise((r) => { const s = createHttp((req, res) => { req.resume(); res.writeHead(status, { 'Content-Type': 'application/ocsp-response' }); res.end(body); }); s.listen(0, '127.0.0.1', () => r(s)); });
+  for (const [status, body, retry] of [[500, 'boom', true], [200, '<html>maintenance</html>', false], [200, Buffer.from([0x30, 0x03, 0x0a, 0x01, 0x02]), false]]) {      // 500 | an HTML page | a valid-looking OCSP "tryLater" (status 2) with no body
+    const sv = await mk(status, body), u = `http://127.0.0.1:${sv.address().port}/`;
+    try {
+      const pki = makePki({ ocsp: u }); const v = await verifierFor(pki, { onlineChecks: true });
+      await assert.rejects(v.transaction(signedTx(pki)), (e) => { assert.ok(e instanceof AppleVerifyError); assert.equal(e.retryable, retry, status + ' ' + String(body).slice(0, 20) + ' -> ' + e.code); return true; });
+    } finally { await new Promise((r) => sv.close(r)); }
+  }
+  void pl; void pi;
+});
+test('C5. a certificate whose serial the responder does not know ("unknown") is rejected', async () => {
+  await ocspSetup(async ({ pki, start }) => {
+    const fs = await import('node:fs'); const idx = pki.dir + '/index.txt'; fs.writeFileSync(idx, '');          // the responder's database no longer lists any certificate
+    await start(); const v = await verifierFor(pki, { onlineChecks: true });
+    await rejects(v.transaction(signedTx(pki)), 'certificate_status_failed');
+  });
 });
