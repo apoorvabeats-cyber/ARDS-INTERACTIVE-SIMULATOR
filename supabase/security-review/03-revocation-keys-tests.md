@@ -26,7 +26,7 @@ Evidence legend: see `README.md`.
 
 Limits of mutation testing here: mutants are hand-picked, a surviving behaviour not on the list is invisible, and some mutants also trip generated-file drift checks (each also fails behavioural tests; the report lists which).
 
-## 3.4 Regression results at commit 63f285d (run 2026-12-06)
+## 3.4 Regression results at commit 63f285d (run 2026-12-06; HISTORICAL, superseded by the full rerun on `e2bc9b0` in `START-HERE.md` section 4)
 
 | Suite | Result | Label |
 |---|---|---|

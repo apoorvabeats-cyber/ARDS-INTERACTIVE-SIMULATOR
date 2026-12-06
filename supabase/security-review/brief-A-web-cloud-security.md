@@ -9,7 +9,7 @@ Gateway and service worker; private Supabase bucket; authorization and signed UR
 - Repository: `apoorvabeats-cyber/ards-interactive-simulator` (public). Branch `feature/ccu-premium-content-protection`.
 - **Code under review: `63f285d`.**
 - Security review package added at `d11ec19` (documents only).
-- Follow-up commit(s) after `d11ec19` add documents, the retirement of the legacy upload tools and their test. The tip hash is given in the handoff message. Confirm the code is unchanged:
+- Follow-up commit(s) after `d11ec19` add documents, the retirement of the legacy upload tools and their test. The reference tip is `e2bc9b0e5245780283882d3afda7c9f7141fd277`; the final tip (documentation-only commit after it) is in the handoff message and `START-HERE.md`. Confirm the code is unchanged:
   `git diff --stat 63f285d..<tip> -- supabase/functions supabase/functions-bundled supabase/sql critical-care-universe ccu-gateway-sw.js 404.html index.html` must print nothing.
 - Base for the premium work: `4b3f486`. The branch is stacked on PR #60 (`e264a99`), which is stacked on PR #59 (`e7c29d9`). Neither is merged.
 
@@ -36,7 +36,7 @@ node --test tests/access/*.test.mjs supabase/functions/_shared/*.test.mjs
 python3 tests/access/gateway-browser.py ; python3 tests/access/gateway-boundary-browser.py    # needs Python 3, Playwright, Chromium
 node tests/security/mutation-runner.mjs                     # requires a clean tree; reverts every change; ~15 min
 ```
-Server tests under real Deno and PostgreSQL: `tests/runtime/bundle-exec.test.mjs` (needs Deno 2.1.4 and 2.9.6, see `tests/runtime/README.md`) and `tests/db/` (needs a non-root user, see `tests/db/README.md`). Results at `63f285d`: node 400/400, DB 201/201, bundle execution 98/98, Apple Deno 23/23, browsers 17, 15, 26, 43 (all pass).
+Server tests under real Deno and PostgreSQL: `tests/runtime/bundle-exec.test.mjs` (needs Deno 2.1.4 and 2.9.6, see `tests/runtime/README.md`) and `tests/db/` (needs a non-root user, see `tests/db/README.md`). Results at `63f285d` (historical; the current matrix, run on `e2bc9b0`, is `START-HERE.md` section 4): node 400/400, DB 201/201, bundle execution 98/98, Apple Deno 23/23, browsers 17, 15, 26, 43 (all pass).
 
 ## What to do (priority order)
 1. Attack the claim "a bypassed worker obtains nothing in strict mode" (Q1, Q2, Q12). Strict mode exists only in tests until a staging build is made.

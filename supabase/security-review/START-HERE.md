@@ -10,13 +10,15 @@
 |---|---|
 | Repository | `https://github.com/apoorvabeats-cyber/ards-interactive-simulator` (public) |
 | Branch under review | `feature/ccu-premium-content-protection` (no pull request; stacked on #60) |
-| **Application code under review** | **`63f285d`** (unchanged since) |
+| **Application code under review** | **`63f285d`** = `63f285d1b7582154128cbee4593bf4a789eea881` (unchanged since) |
+| **Verified reference tip** | **`e2bc9b0`** = `e2bc9b0e5245780283882d3afda7c9f7141fd277`. **Every heavy test result in section 4 was run against this exact commit** |
 | Premium branch base | `4b3f486` |
 | PR #59 (open, ready, base `main`) head | `e7c29d9588a232188b57fc6a49ad34e1fc626050` |
 | PR #60 (open, **draft**, base = #59's branch) head | `e264a992ed597258ab9c6a58dfa0247ce06f2504` |
-| Branch tip when this file was written | `339a687`; this file and the frozen-findings register are added in the one commit after it. The exact final tip is stated in the handoff message and by `git rev-parse origin/feature/ccu-premium-content-protection` |
+| This document | Committed in a **documentation-only** commit made after `e2bc9b0`. A commit cannot contain its own hash, so the final branch tip is given in the handoff message and by `git rev-parse origin/feature/ccu-premium-content-protection`. Between `e2bc9b0` and that tip only documentation and generated report files change (listed below) |
+| Older tips you may see in earlier copies of this file | `339a687` and `db6f0a6` are **superseded** earlier tips of the same branch; results once attributed to `339a687` are replaced by the `e2bc9b0` rerun in section 4 |
 
-Commits after `63f285d` change documents, the generated inventory files, the retirement of the legacy uploader and its test, and the mutation runner. They do not change application code. Prove it yourself:
+Commits after `63f285d` change documents, the generated inventory and report files, the retirement of the legacy uploader and its test, and the mutation runner. They do not change application code. Prove it yourself (use `e2bc9b0` or the final tip in place of `HEAD`):
 ```
 git merge-base --is-ancestor 63f285d HEAD && echo "63f285d is an ancestor"
 git diff --stat 63f285d..HEAD -- supabase/functions supabase/functions-bundled supabase/sql critical-care-universe ccu-gateway-sw.js 404.html index.html
@@ -24,6 +26,7 @@ git diff --stat 63f285d..HEAD -- supabase/functions supabase/functions-bundled s
 git diff --name-only 63f285d..HEAD | grep -v '^supabase/security-review/'
 #   lists only: .github/legacy-disabled/..., scripts/legacy/..., scripts/migrate-assets.mjs, tests/access/premium-legacy-guard.test.mjs,
 #   tests/security/mutation-runner.mjs, supabase/README-access.md, PREMIUM-MUTATION-RESULTS.md, PREMIUM-EXPOSURE-AUDIT.md, premium/inventory.csv, premium/exposure-history.csv
+#   (the final documentation-only commit adds supabase/security-review/START-HERE.pdf and edits files under supabase/security-review/, PREMIUM-MUTATION-RESULTS.md and the two generated inventory files)
 for n in 59 60; do gh api repos/apoorvabeats-cyber/ards-interactive-simulator/pulls/$n --jq '.head.sha'; done
 ```
 If any head or ancestry differs from the table, report it as a discrepancy before starting.
@@ -77,21 +80,38 @@ node tests/security/mutation-runner.mjs
 # by hand: run the retired stub at scripts/migrate-assets.mjs with Node and any arguments; it must print RETIRED and exit 2.
 # Run the guarded copy in scripts/legacy/ with Node and no override variable; it must print REFUSED and exit 2.
 ```
-Results the team recorded: at the code commit `63f285d` (see `supabase/security-review/03-revocation-keys-tests.md`) and again on the freeze day (below). Treat both as claims to check.
+### Evidence labels
 
-**Freeze-day rerun, 2026-12-06, on tip `339a687` (application code identical to `63f285d`), by the implementation team:**
+| Label | Meaning |
+|---|---|
+| **LOCAL** | Ran here against real components: real Deno, real PostgreSQL, real Chromium |
+| **SIMULATED** | Ran here against a fake: fake Supabase storage and `get-asset-url` in browser tests, fake Razorpay and store APIs |
+| **STAGING-VERIFIED** | Observed in a separate staging project. **Nothing has this label.** |
+| **UNVERIFIED** | Reasoned or documented only; needs staging, real providers, real devices, or human judgment |
 
-| Suite | Result | Label |
-|---|---|---|
-| Drift checks (inventory, manifest, key mapping, 18 bundles), `tsc` | clean | LOCAL |
-| Node tests (includes 7 legacy-guard tests) | 407 / 407 | LOCAL |
-| Database, real PostgreSQL | 201 / 201 | LOCAL |
-| Bundles under real Deno 2.1.4 and 2.9.6 | 98 / 98 | LOCAL |
-| Apple Deno build | 23 / 23 | LOCAL |
-| Gateway browser / boundary browser (fake server) | 17 / 17, 15 / 15 | SIMULATED |
-| Admin UI browser / access browser (fake server) | 26 / 26, 43 / 43 | SIMULATED |
-| Mutation testing, one full run of 20 defects | 20 caught, 0 survived, tree verified clean | LOCAL / SIMULATED |
-| STAGING-VERIFIED anything | none | |
+### Final test matrix: every row was run on `e2bc9b0e5245780283882d3afda7c9f7141fd277` (working tree clean before and after), 2026-12-06, by the implementation team (not independent)
+
+| Suite | Result | Run against | Label |
+|---|---|---|---|
+| Drift checks: inventory, manifest (mode `transition`), key mapping, 18 Edge Function bundles; `tsc` | clean | `e2bc9b0` | LOCAL |
+| Node tests (includes the 7 legacy-guard tests) | 407 / 407 | `e2bc9b0` | LOCAL |
+| Database, real PostgreSQL 17, real migrations, fake Razorpay | 201 / 201 | `e2bc9b0` | LOCAL (provider side SIMULATED) |
+| Edge Function bundles under real Deno 2.1.4 and 2.9.6 against PostgreSQL | 98 / 98 | `e2bc9b0` | LOCAL |
+| Apple verification under Deno | 23 / 23 | `e2bc9b0` | LOCAL |
+| Gateway browser (real Chromium and service worker, fake server) | 17 / 17 | `e2bc9b0` | SIMULATED |
+| Boundary browser, strict vs transition (fake server) | 15 / 15 | `e2bc9b0` | SIMULATED |
+| Admin UI browser (fake server) | 26 / 26 | `e2bc9b0` | SIMULATED |
+| Access browser (fake server) | 43 / 43 | `e2bc9b0` | SIMULATED |
+| Mutation testing: one full run, 20 deliberate defects (M1-M13 including variants, M14, M15) | **20 caught, 0 survived**; each change reverted, tree clean afterwards | `e2bc9b0` | LOCAL / SIMULATED |
+| Legacy uploader guard: old path stub exits 2 "RETIRED"; guarded copy exits 2 "REFUSED" without override; 7 guard tests | pass | `e2bc9b0` | LOCAL |
+| Real signed URLs, real bucket policies, CDN caching, revocation timing | not run | none | UNVERIFIED |
+| Razorpay test mode, Apple Sandbox, Google licence testers, notification delivery, native billing | not run | none | UNVERIFIED |
+| Real devices (iPhone Safari, Android Chrome, desktop Chrome and Safari, Firefox) | not run | none | UNVERIFIED |
+| Anything on a staging project | none exists | none | STAGING-VERIFIED: none |
+
+The drift checks, node tests and legacy-guard tests were additionally re-run on the final documentation-only commit; their results are in the handoff message, not in this file (a file cannot report on its own commit).
+
+**Earlier runs, superseded, kept so old copies can be reconciled:** the same suites passed with the same counts at `63f285d` (recorded in `03-revocation-keys-tests.md`; node was 400 then, 407 now because 7 guard tests were added) and at `339a687`. Neither is the basis of this matrix.
 
 ## 5. Security boundaries (what you may and may not do)
 

@@ -45,7 +45,7 @@ See `04-known-issues-and-exposure.md`.
 
 No Razorpay test-mode run; no Apple Sandbox / Google licence-tester run; no native app or billing plugin; no real notification delivery; 62 staging scenarios BLOCKED; chargebacks modelled from documentation only; payment migration not rehearsed on staging data; Razorpay isolation (P-1); D1 and D2 undecided.
 
-## F. Evidence summary (commit `63f285d` code)
+## F. Evidence summary (historical, run at `63f285d`; the current matrix, run on `e2bc9b0`, is in `START-HERE.md` section 4)
 
 LOCAL: node 400/400; database 201/201; bundle execution under Deno 2.1.4 and 2.9.6 98/98; Apple Deno 23/23; 20 mutation tests caught of 20 (M1-M13 variants plus M14, M15).
 SIMULATED: gateway browser 17/17, boundary browser 15/15, admin UI 26/26, access browser 43/43 (fake server and storage).
