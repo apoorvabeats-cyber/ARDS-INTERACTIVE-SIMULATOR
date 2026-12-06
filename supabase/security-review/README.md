@@ -19,6 +19,8 @@ Static source reading is never counted as runtime proof.
 
 ## Reading order
 
+**Independent reviewers: begin with `START-HERE.md`** (onboarding, commits, dependencies, commands, boundaries, deliverables, frozen findings register).
+
 | # | File | Contents |
 |---|---|---|
 | 1 | `01-architecture.md` | Architecture, trust-boundary diagram, authentication and entitlement flow, premium asset delivery flow |
