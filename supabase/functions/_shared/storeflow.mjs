@@ -17,6 +17,7 @@
 //   * a refund / void / revocation reverses ONLY the order it names; a newer valid order keeps the account's access;
 //   * an event older than the state already recorded changes nothing; a duplicate changes nothing and sends nothing.
 import { applyEvent } from "./payments.mjs";
+import { kindOf } from "./providererr.mjs";
 import { EventInFlight } from "./payflow.mjs";
 import { mapGoogle, mapGoogleOrder, mapGoogleVoided, mapApple, GOOGLE_REVOKE_TYPES, STORE_PRODUCT, validStorePrice, googleEnvironment } from "./stores.mjs";
 
@@ -105,7 +106,7 @@ async function withGoogleOrder(deps, { token, m }) {
   if (m.type !== "payment_captured" || !m.orderId) return { m };
   const unverified = (reason) => ({ ...m, priceMicros: null, currency: null, priceSource: "unverified", reconcileReason: reason });
   let o; try { o = deps.google.order ? await deps.google.order(m.orderId) : { ok: false, status: 501, data: null }; } catch { o = { ok: false, status: 0, data: null }; }
-  if (!o.ok) return { m: unverified(o.status === 404 ? "google_order_not_found" : "google_order_unreadable") };
+  if (!o.ok) return { m: unverified(kindOf(o) === "not_found" ? "google_order_not_found" : "google_order_unreadable") };
   const g = mapGoogleOrder(o.data, { token, orderId: m.orderId });
   if (!g.ok) return { m: unverified(g.reason), mismatch: g.reason };
   if (g.state === "refunded") return { m, refunded: true };
@@ -130,7 +131,7 @@ async function reverseGoogleOrder(deps, { userId, token, orderId, kind, eventAtM
       if (g.state === "processed" || g.state === "pending" || g.state === "unknown") return { ok: true, reject: true, outcome: "rejected:order_not_refunded" };
       if (g.state === "partially_refunded" || g.state === "pending_refund") return { ok: true, outcome: "no_change:" + g.state };                     // a partial refund never shortens access; a refund still pending is followed by its own notice
       if (g.state === "canceled") return { ok: true, outcome: "no_change:order_canceled_before_processing" };
-    } else if (o.status === 404) unconfirmed = true;
+    } else if (kindOf(o) === "not_found") unconfirmed = true;
     else throw new Error("store_read_failed");
   }
   const r = await reverseStoreOrder(deps, { userId, platform: "google_play", ref: token, orderId: orderId ?? null, kind: kind === "revoke" ? "revoke" : "void", eventAtMs, actor });
@@ -163,10 +164,24 @@ const googleMap = (deps, data, userId) => mapGoogle(data, { expectedAccountId: u
 const appleMap = (deps, s, userId) => mapApple(s.tx, s.renewal, { expectedAccountToken: userId, productId: deps.appleProduct ?? STORE_PRODUCT, now: deps.now() });
 
 /** ---------------------------------------------------------------- the app asks us to verify a purchase (also Restore Purchases) */
+/**
+ * What a failed Google read means to the caller. Only a real "no such purchase" answer is 404; an outage, a timeout, rate limiting or our own refused credentials are NOT "not found" and never grant anything.
+ * Results from fakes without a `kind` are classified by their HTTP status.
+ */
+export function googleReadFailure(g) {
+  const kind = g.kind === "not_configured" ? "not_configured" : kindOf(g);
+  switch (kind) {
+    case "not_configured": return { status: 503, body: { error: "store_not_configured" } };
+    case "auth_failed": return { status: 503, body: { error: "store_auth_failed" } };
+    case "rate_limited": case "unavailable": case "timeout": return { status: 503, body: { error: "store_unavailable" } };
+    case "malformed": return { status: 502, body: { error: "store_response_invalid" } };
+    default: return { status: 404, body: { error: "purchase_not_found" } };                // not_found, or a 4xx that says Google does not accept this purchase token
+  }
+}
+
 export async function verifyGooglePurchase(deps, { userId, token }) {
   const g = await deps.google.subscription(token);
-  if (g.status === 503) return { status: 503, body: { error: "store_not_configured" } };
-  if (!g.ok) return { status: 404, body: { error: "purchase_not_found" } };
+  if (!g.ok) return googleReadFailure(g);
   const m0 = googleMap(deps, g.data, userId);
   if (m0.type === "ignore") return { status: 400, body: { error: m0.reason } };
   if (!m0.accountMatches) return { status: 403, body: { error: "purchase_belongs_to_another_account" } };

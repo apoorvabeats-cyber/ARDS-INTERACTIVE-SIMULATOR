@@ -7,6 +7,73 @@ import * as appleLib from "npm:@apple/app-store-server-library@3.1.0";
 import { X509Certificate } from "node:crypto";
 import * as jsrsasign from "npm:jsrsasign@11.1.5";
 
+// ===== _shared/providererr.mjs =====
+// How an outbound call to a provider (Razorpay, Google Play API, App Store Server API, Google token services) is made and judged.
+//   * every call has a deadline (an AbortSignal); a call that exceeds it is a TIMEOUT: the outcome is UNKNOWN, so it is never treated as success and never as "not found";
+//   * the answer is classified once, here, so every caller distinguishes: not found / authentication failure / rate limited / provider unavailable / timeout / rejected request / malformed answer;
+//   * nothing is granted because a provider could not be reached: unreachable is retryable, and a retryable kind never means "no such thing".
+// Pure JavaScript with the fetch function injected (tests use fakes; the Edge Functions use the real one).
+
+/** Deadlines in milliseconds. A Supabase Edge Function has a wall-clock limit well above these; each is short enough that one slow provider cannot hold a request until the platform kills it. */
+const PROVIDER_TIMEOUT_MS = Object.freeze({ razorpay: 20_000, google: 15_000, googleToken: 10_000, apple: 15_000, mail: 10_000 });
+
+/** kind: ok | not_found | auth_failed | rate_limited | unavailable | timeout | rejected | malformed | not_configured */
+function classifyStatus(status) {
+  if (status >= 200 && status < 300) return "ok";
+  if (status === 404 || status === 410) return "not_found";
+  if (status === 401 || status === 403) return "auth_failed";
+  if (status === 429) return "rate_limited";
+  if (status === 408 || status >= 500 || status === 0 || !Number.isFinite(status)) return "unavailable";
+  return "rejected";                                                  // another 4xx: the provider refused THIS request (invalid request); not a verdict about existence or credentials
+}
+/** A retryable kind means: the verdict could not be reached; try again later, change nothing. */
+const isRetryableKind = (kind) => kind === "unavailable" || kind === "timeout" || kind === "rate_limited";
+
+/**
+ * One HTTP call with a deadline. Never throws. Resolves { ok, status, data, kind, retryable, retryAfterMs? }.
+ *   timeout / network error -> status 0, kind "timeout" | "unavailable", ok false, data null
+ *   2xx with a body that is not JSON (json: true) -> ok false, kind "malformed"
+ * The request body and headers (credentials) are never copied into the result.
+ * @param {any} fetchFn @param {string} url @param {any} [init] @param {{ timeoutMs?: number, json?: boolean }} [opts]
+ * @returns {Promise<{ ok: boolean, status: number, data: any, kind: string, retryable: boolean, retryAfterMs?: number }>}
+ */
+async function providerFetch(fetchFn, url, init = {}, { timeoutMs, json = true } = {}) {
+  const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : PROVIDER_TIMEOUT_MS.google;
+  const ctl = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => { timer = setTimeout(() => { ctl.abort(); reject(Object.assign(new Error("deadline"), { name: "TimeoutError" })); }, ms); });
+  deadline.catch(() => {});                                                                                // the race below consumes it; this keeps an unused rejection from being reported
+  const failure = (e) => ({ ok: false, status: 0, data: null, kind: !!e && (e.name === "TimeoutError" || e.name === "AbortError") ? "timeout" : "unavailable", retryable: true });
+  try {
+    // The deadline covers connecting AND reading the body, and it holds even for a fetch that ignores the abort signal.
+    const r = await Promise.race([fetchFn(url, { ...init, signal: ctl.signal }), deadline]);
+    let data = null, parsed = true;
+    const text = await Promise.race([r.text(), deadline]);
+    if (text) { try { data = JSON.parse(text); } catch { parsed = false; } }
+    const kind = classifyStatus(r.status);
+    if (kind === "ok" && json && (!parsed || data === null)) return { ok: false, status: r.status, data: null, kind: "malformed", retryable: false };
+    const ra = Number(r.headers?.get?.("retry-after"));
+    return { ok: kind === "ok", status: r.status, data: kind === "ok" || parsed ? data : null, kind, retryable: isRetryableKind(kind), ...(Number.isFinite(ra) && ra > 0 ? { retryAfterMs: Math.min(ra * 1000, 600_000) } : {}) };
+  } catch (e) { return failure(e); }
+  finally { clearTimeout(timer); }
+}
+
+/** For a result that came from a fake or an older shape without `kind`. */
+const kindOf = (r) => (r && r.kind) || classifyStatus(r ? r.status : 0);
+
+/**
+ * Text that is about to be written to a log: bearer tokens, purchase tokens inside URLs, token / signature / key query values and any long opaque string are replaced, then it is cut short.
+ * Errors thrown by the platform's fetch can quote the URL they were calling, and a Google purchase token or an id_token is part of that URL.
+ */
+function scrubLog(text) {
+  return String(text ?? "")
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer <redacted>")
+    .replace(/(tokens\/)[^\s/)?:'"]+/gi, "$1<redacted>")
+    .replace(/\b(id_token|access_token|refresh_token|token|signature|assertion|key|secret)=[^&\s)'"]+/gi, "$1=<redacted>")
+    .replace(/[A-Za-z0-9_+=-]{40,}/g, "<redacted>")
+    .slice(0, 300);
+}
+
 // ===== _shared/entitlement.mjs =====
 // The one place that decides who gets in. Pure: it reads a snapshot of the database and the server clock and returns a verdict.
 // Order: paid subscription, then beta, then the free trial, then nothing. Edge Functions call this; so do the tests.
@@ -267,6 +334,7 @@ function normaliseRazorpay(body) {
 
 
 
+
 const env = (k: string) => Deno.env.get(k) ?? "";
 function pickKey(namedJson: string, legacy: string): string {
   try { const all = JSON.parse(Deno.env.get(namedJson) ?? "{}"); const v = all.default ?? Object.values(all)[0]; if (typeof v === "string" && v) return v; } catch { /* legacy */ }
@@ -315,7 +383,7 @@ function serve(handler: (c: { req: Request; caller: Caller; body: any }) => Prom
       let body: any = {};
       try { const t = await req.text(); if (t.length > 20000) return json(req, { error: "too_large" }, 413); body = t ? JSON.parse(t) : {}; } catch { return json(req, { error: "bad_json" }, 400); }
       return await handler({ req, caller, body });
-    } catch (e) { console.error(JSON.stringify({ fn_error: String((e as Error)?.message ?? e).slice(0, 300) })); return json(req, { error: "server_error" }, 500); }
+    } catch (e) { console.error(JSON.stringify({ fn_error: scrubLog((e as Error)?.message ?? e) })); return json(req, { error: "server_error" }, 500); }
   });
 }
 
@@ -352,7 +420,7 @@ async function sendMail(to: string, subject: string, html: string) {
   const key = env("BREVO_API_KEY"), from = env("MAIL_FROM");
   if (!key || !from || !to) return false;
   try {
-    const r = await fetch("https://api.brevo.com/v3/smtp/email", { method: "POST", headers: { "api-key": key, "Content-Type": "application/json" }, body: JSON.stringify({ sender: { email: from, name: "Critical Care Universe" }, to: [{ email: to }], subject, htmlContent: html }) });
+    const r = await fetch("https://api.brevo.com/v3/smtp/email", { signal: AbortSignal.timeout(10_000), method: "POST", headers: { "api-key": key, "Content-Type": "application/json" }, body: JSON.stringify({ sender: { email: from, name: "Critical Care Universe" }, to: [{ email: to }], subject, htmlContent: html }) });
     return r.ok;
   } catch { return false; }
 }
@@ -367,7 +435,7 @@ function servePublic(handler: (c: { req: Request; raw: string }) => Promise<Resp
       const raw = await req.text();
       if (raw.length > 300000) return new Response(JSON.stringify({ error: "too_large" }), { status: 413, headers: { "Content-Type": "application/json" } });
       return await handler({ req, raw });
-    } catch (e) { console.error(JSON.stringify({ fn_error: String((e as Error)?.message ?? e).slice(0, 300) })); return new Response(JSON.stringify({ error: "server_error" }), { status: 500, headers: { "Content-Type": "application/json" } }); }
+    } catch (e) { console.error(JSON.stringify({ fn_error: scrubLog((e as Error)?.message ?? e) })); return new Response(JSON.stringify({ error: "server_error" }), { status: 500, headers: { "Content-Type": "application/json" } }); }
   });
 }
 
@@ -400,6 +468,7 @@ async function sha256Hex(text) {
 
 
 
+
 /** Tells the person and the administrators what a recorded reversal did. A PARTIAL refund never shortens access, and the email says so. */
 async function reversalFollowUp(deps, r, what) {
   if (!r || !r.user_id) return;
@@ -409,7 +478,7 @@ async function reversalFollowUp(deps, r, what) {
   if (r.floor?.lowered) await deps.alertAdmins("Paid-through date lowered on " + what.paymentId, `A verified full reversal of a payment made before the migration lowered the account's preserved paid-through date from ${r.floor.from} to ${r.floor.to} (${what.ref}). It is recorded in the audit log.`);
 }
 
-const need = (r, what) => { if (!r || !r.ok) throw new Error("gateway_read_failed:" + what); return r.data; };
+const need = (r, what) => { if (!r || !r.ok) throw new Error("gateway_read_failed:" + what + ":" + kindOf(r || { status: 0 })); return r.data; };      // the kind (timeout, unavailable, auth_failed ...) rides along so a log line says which; callers only test the prefix
 
 /** ---------------------------------------------------------------- checkout */
 async function beginCheckout(deps, { userId, email, mode, body }, opts = {}) {
@@ -441,7 +510,10 @@ async function beginCheckout(deps, { userId, email, mode, body }, opts = {}) {
     if (!deps.planRef) { await deps.rpc("ccu_fail_checkout", { p_checkout_id: r.checkout_id, p_mode: mode }); return { status: 503, body: { error: "auto_renew_not_configured" } }; }
     made = await deps.provider.post("/subscriptions", { plan_id: deps.planRef, total_count: 120, quantity: 1, customer_notify: 1, notes: { user_id: userId, plan_id: plan.plan_id, mode } });
   }
-  if (!made.ok || !made.data?.id) { await deps.rpc("ccu_fail_checkout", { p_checkout_id: r.checkout_id, p_mode: mode }); return { status: 502, body: { error: "gateway_error" } }; }
+  if (!made.ok || !made.data?.id) {
+    await deps.rpc("ccu_fail_checkout", { p_checkout_id: r.checkout_id, p_mode: mode });
+    return checkoutFailure(made);
+  }
   await deps.rpc("ccu_attach_checkout", { p_checkout_id: r.checkout_id, p_mode: mode, p_provider_ref: made.data.id });
   return { status: 200, body: mode === "one_time"
     ? { mode, order_id: made.data.id, amount: plan.price_paise, ...common, description: "CCU monthly access (one month, no auto-renewal)" }
@@ -476,6 +548,46 @@ async function settleRazorpayPayment(deps, o) {
   return { ok: true, status: res.status, userId: exp.user_id, expiry: res.sync?.expiry ?? null };
 }
 
+/** What a failed order / subscription creation means to the caller. Nothing is ever granted by it; an unreachable or slow gateway is "try again", not "payment failed". */
+function checkoutFailure(made) {
+  switch (made ? kindOf(made) : "unavailable") {
+    case "not_configured": return { status: 503, body: { error: "gateway_not_configured" } };
+    case "auth_failed": return { status: 503, body: { error: "gateway_not_configured" } };               // our own keys are refused: nothing the customer can fix, nothing was charged
+    case "timeout": case "unavailable": case "rate_limited": return { status: 502, body: { error: "gateway_error", retryable: true } };           // unreachable or slow: nothing was charged, trying again is right
+    default: return { status: 502, body: { error: "gateway_error" } };
+  }
+}
+
+/**
+ * Razorpay's documented answer when a subscription has no billing cycle yet (it was created or authenticated but never charged): HTTP 400 with this description. It is the ONLY error
+ * that permits ending the subscription immediately after a "cancel at cycle end" request was refused. Any other 400 (wrong state, malformed request, already cancelled, unknown reason) does not.
+ */
+const NO_BILLING_CYCLE = /^\s*subscription cannot be cancelled since no billing cycle is going on\.?\s*$/i;
+const noBillingCycle = (r) => !!r && !r.ok && r.status === 400 && NO_BILLING_CYCLE.test(String(r.data?.error?.description ?? ""));
+const UNCHARGED = new Set(["created", "authenticated"]);                                                  // subscription states in which nothing has ever been charged
+
+/**
+ * Stops one subscription at the provider, deliberately.
+ *   atCycleEnd true: first "keep it until the cycle ends" (the person already paid for it). Only when Razorpay answers with the exact "no billing cycle" error AND a fresh read shows the subscription
+ *   was never charged (created / authenticated), it is cancelled immediately. Every other failure is left alone and reported: kind (timeout / unavailable / rate_limited / auth_failed / rejected ...),
+ *   `review` true when a person must look at it (an unrecognised refusal, or contradictory provider state), `retryable` true when simply trying again is right.
+ *   atCycleEnd false: immediate cancel (an unpaid subscription nobody completed).
+ * Returns { r, kind, review, retryable } where r is the last cancel response.
+ */
+async function cancelSequence(deps, ref, atCycleEnd) {
+  const url = "/subscriptions/" + encodeURIComponent(ref) + "/cancel";
+  let r = await deps.provider.post(url, { cancel_at_cycle_end: atCycleEnd ? 1 : 0 });
+  let review = false;
+  if (!r.ok && atCycleEnd && noBillingCycle(r)) {
+    const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
+    if (g.ok && UNCHARGED.has(String(g.data?.status ?? ""))) r = await deps.provider.post(url, { cancel_at_cycle_end: 0 });
+    else if (g.ok) review = true;                                                                          // "no billing cycle" for a subscription that says it is active/halted/...: contradictory, never guessed
+  }
+  const kind = kindOf(r);
+  if (!r.ok && kind === "rejected") review = true;                                                          // a refusal we do not recognise: an administrator decides (cancelOne clears this only if a read proves the subscription is gone or stopped)
+  return { r, kind, review, retryable: kind === "timeout" || kind === "unavailable" || kind === "rate_limited" };
+}
+
 /**
  * "The provider has no such id". Razorpay documents this as HTTP 400 with error.code BAD_REQUEST_ERROR and description "The id provided does not exist" (not as 404); a 404 also means "no such thing".
  * Either way it is NOT proof that nothing bills: a wrong API key or the wrong test/live mode answers the same. It is reported as "not found" and left to an administrator.
@@ -485,15 +597,15 @@ const providerNotFound = (r) => !!r && !r.ok && (r.status === 404 || (r.status =
 /** ---------------------------------------------------------------- mandates */
 /** Asks Razorpay to stop a subscription. atCycleEnd true: keep it until the cycle ends (it was already charged). Records the outcome. */
 async function cancelAtProvider(deps, ref, atCycleEnd) {
-  let r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: atCycleEnd ? 1 : 0 });
-  if (!r.ok && atCycleEnd && r.status === 400) r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 0 });      // no billing cycle yet: nothing was charged
-  let ok = r.ok, providerStatus = r.data?.status ?? null, err = ok ? null : (r.data?.error?.description || "provider_error");
-  if (!ok) {                                                                                                     // already cancelled? ask the provider rather than assume
+  const seq = await cancelSequence(deps, ref, atCycleEnd);
+  const r = seq.r;
+  let ok = r.ok, providerStatus = r.data?.status ?? null, err = ok ? null : (seq.review ? "needs_review:" : "") + (r.data?.error?.description || seq.kind || "provider_error");
+  if (!ok) {                                                                                                // already cancelled? (read only: also settles an unrecognised refusal) ask the provider rather than assume
     const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
     if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; providerStatus = g.data.status; err = null; }
   }
-  await deps.rpc("ccu_mandate_cleanup_result", { p_ref: ref, p_ok: ok, p_error: err });
-  return { ok, providerStatus };
+  await deps.rpc("ccu_mandate_cleanup_result", { p_ref: ref, p_ok: ok, p_error: err ? String(err).slice(0, 300) : null });
+  return { ok, providerStatus, kind: ok ? "ok" : seq.kind, review: !ok && seq.review, retryable: !ok && seq.retryable };
 }
 
 /**
@@ -501,15 +613,15 @@ async function cancelAtProvider(deps, ref, atCycleEnd) {
  * or the wrong test/live mode, with a live subscription still billing. It is reported as notFound and left for an administrator.
  */
 async function cancelOne(deps, ref) {
-  let r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 1 });
-  if (!r.ok && r.status === 400) r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 0 });       // no billing cycle yet (nothing charged)
-  let ok = r.ok, st = r.data?.status ?? null, err = ok ? null : (r.data?.error?.description || "provider_error"), notFound = false, http = r.status, data = r.data;
+  const seq = await cancelSequence(deps, ref, true);
+  const r = seq.r;
+  let ok = r.ok, st = r.data?.status ?? null, err = ok ? null : (seq.review ? "needs_review:" : "") + (r.data?.error?.description || seq.kind || "provider_error"), notFound = false, http = r.status, data = r.data, review = seq.review, retryable = seq.retryable;
   if (!ok) {
     const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
-    if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; st = g.data.status; err = null; data = g.data; http = g.status; }          // the provider itself says it is already stopped
-    else if (providerNotFound(g)) { notFound = true; err = "not_found_at_provider"; http = g.status; }
+    if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; st = g.data.status; err = null; data = g.data; http = g.status; retryable = false; review = false; }          // the provider itself says it is already stopped
+    else if (providerNotFound(g)) { notFound = true; err = "not_found_at_provider"; http = g.status; retryable = false; review = false; }
   }
-  return { ok, st, err, notFound, http, data };
+  return { ok, st, err: err ? String(err).slice(0, 300) : null, notFound, review, retryable, kind: ok ? "ok" : seq.kind, http, data };
 }
 
 /**
@@ -519,15 +631,16 @@ async function cancelOne(deps, ref) {
 async function cancelAutoRenew(deps, { userId, actor }) {
   const list = (await deps.rpc("ccu_mandates_for_cancel", { p_user: userId })) ?? [];
   if (!list.length) return { status: 409, body: { error: "no_auto_renew" } };
-  let failed = 0, last = null, notFound = 0;
+  let failed = 0, last = null, notFound = 0, review = 0, retryable = 0;
   for (const m of list) {
     const c = await cancelOne(deps, m.ref);
     if (c.notFound) { notFound++; failed++; await deps.rpc("ccu_mandate_reconciled", { p_ref: m.ref, p_provider_status: null, p_found: false, p_actor: actor }); continue; }       // recorded as "provider says not found": an administrator decides
     const res = await deps.rpc("ccu_mandate_cancel_result", { p_user: userId, p_ref: m.ref, p_ok: c.ok, p_provider_status: c.st, p_error: c.err, p_actor: actor });
-    if (!c.ok) failed++; else last = res;
+    if (!c.ok) { failed++; if (c.review) review++; else if (c.retryable) retryable++; } else last = res;
   }
+  if (review) await deps.alertAdmins?.("A subscription could not be cancelled and needs review", `${review} auto-renewal reference(s) of one account were refused by the payment provider for a reason that is not understood. They are NOT marked cancelled and nothing was cancelled immediately. Please check them in the admin page (auto-renewal references).`);
   if (notFound) await deps.alertAdmins?.("A mandate could not be found at the payment provider", `${notFound} auto-renewal reference(s) of one account were not found at the provider when the person turned auto-renewal off. They are NOT marked cancelled. Please verify them in the admin page (auto-renewals to reconcile).`);
-  if (failed) return notFound === failed ? { status: 409, body: { error: "cancel_needs_review", remaining: failed } } : { status: 502, body: { error: "gateway_error", remaining: failed } };
+  if (failed) return notFound + review === failed ? { status: 409, body: { error: "cancel_needs_review", remaining: failed } } : retryable ? { status: 502, body: { error: "gateway_error", retryable: true, remaining: failed } } : { status: 502, body: { error: "gateway_error", remaining: failed } };
   await deps.notify(userId, "cancelled", { expiry: last?.sync?.expiry });
   return { status: 200, body: { ok: true, accessUntil: last?.sync?.expiry ?? null, mandate: last?.status ?? "cancelled" } };
 }
@@ -734,10 +847,11 @@ async function adminMandateAction(deps, { ref, action, admin, reason }) {
   if (action === "cancel") {
     const c = await cancelOne(deps, ref);
     const r = await rec(c.ok ? "cancelled" : c.notFound ? "not_found" : "provider_error", c.st, c.http, providerSummary(c.data));
+    if (!c.ok && c.review && !r.unknown && !r.error) return { status: 409, body: { error: "cancel_needs_review" } };
     if (r.unknown) return { status: 404, body: { error: "unknown_mandate" } };
     if (r.error) return { status: 409, body: { error: r.error } };
     if (c.notFound) { await deps.rpc("ccu_mandate_reconciled", { p_ref: ref, p_provider_status: null, p_found: false, p_actor: admin }); return { status: 409, body: { error: "not_found_at_provider" } }; }
-    return c.ok ? { status: 200, body: { ok: true, outcome: "cancelled", result: r } } : { status: 502, body: { error: "gateway_error" } };
+    return c.ok ? { status: 200, body: { ok: true, outcome: "cancelled", result: r } } : c.retryable ? { status: 502, body: { error: "gateway_error", retryable: true } } : { status: 502, body: { error: "gateway_error" } };
   }
   const r = await rec("closed", null, null, {});
   if (r.unknown) return { status: 404, body: { error: "unknown_mandate" } };
@@ -877,6 +991,7 @@ const APPLE_NOTIFICATION_TYPES = new Set(["SUBSCRIBED", "DID_RENEW", "DID_CHANGE
 
 
 
+
 const iso = (ms) => new Date(ms).toISOString();
 const rowOf = (s) => ({ product_id: s.product_id, transaction_reference: s.transaction_reference ?? null, subscription_status: s.subscription_status, mandate_status: s.mandate_status, auto_renew_status: !!s.auto_renew_status,
   purchase_date: s.purchase_date ?? null, expiry_date: s.expiry_date ?? null, grace_until: s.grace_until ?? null, verification_status: s.verification_status ?? "verified", last_event_at: s.last_event_at });
@@ -962,7 +1077,7 @@ async function withGoogleOrder(deps, { token, m }) {
   if (m.type !== "payment_captured" || !m.orderId) return { m };
   const unverified = (reason) => ({ ...m, priceMicros: null, currency: null, priceSource: "unverified", reconcileReason: reason });
   let o; try { o = deps.google.order ? await deps.google.order(m.orderId) : { ok: false, status: 501, data: null }; } catch { o = { ok: false, status: 0, data: null }; }
-  if (!o.ok) return { m: unverified(o.status === 404 ? "google_order_not_found" : "google_order_unreadable") };
+  if (!o.ok) return { m: unverified(kindOf(o) === "not_found" ? "google_order_not_found" : "google_order_unreadable") };
   const g = mapGoogleOrder(o.data, { token, orderId: m.orderId });
   if (!g.ok) return { m: unverified(g.reason), mismatch: g.reason };
   if (g.state === "refunded") return { m, refunded: true };
@@ -987,7 +1102,7 @@ async function reverseGoogleOrder(deps, { userId, token, orderId, kind, eventAtM
       if (g.state === "processed" || g.state === "pending" || g.state === "unknown") return { ok: true, reject: true, outcome: "rejected:order_not_refunded" };
       if (g.state === "partially_refunded" || g.state === "pending_refund") return { ok: true, outcome: "no_change:" + g.state };                     // a partial refund never shortens access; a refund still pending is followed by its own notice
       if (g.state === "canceled") return { ok: true, outcome: "no_change:order_canceled_before_processing" };
-    } else if (o.status === 404) unconfirmed = true;
+    } else if (kindOf(o) === "not_found") unconfirmed = true;
     else throw new Error("store_read_failed");
   }
   const r = await reverseStoreOrder(deps, { userId, platform: "google_play", ref: token, orderId: orderId ?? null, kind: kind === "revoke" ? "revoke" : "void", eventAtMs, actor });
@@ -1020,10 +1135,24 @@ const googleMap = (deps, data, userId) => mapGoogle(data, { expectedAccountId: u
 const appleMap = (deps, s, userId) => mapApple(s.tx, s.renewal, { expectedAccountToken: userId, productId: deps.appleProduct ?? STORE_PRODUCT, now: deps.now() });
 
 /** ---------------------------------------------------------------- the app asks us to verify a purchase (also Restore Purchases) */
+/**
+ * What a failed Google read means to the caller. Only a real "no such purchase" answer is 404; an outage, a timeout, rate limiting or our own refused credentials are NOT "not found" and never grant anything.
+ * Results from fakes without a `kind` are classified by their HTTP status.
+ */
+function googleReadFailure(g) {
+  const kind = g.kind === "not_configured" ? "not_configured" : kindOf(g);
+  switch (kind) {
+    case "not_configured": return { status: 503, body: { error: "store_not_configured" } };
+    case "auth_failed": return { status: 503, body: { error: "store_auth_failed" } };
+    case "rate_limited": case "unavailable": case "timeout": return { status: 503, body: { error: "store_unavailable" } };
+    case "malformed": return { status: 502, body: { error: "store_response_invalid" } };
+    default: return { status: 404, body: { error: "purchase_not_found" } };                // not_found, or a 4xx that says Google does not accept this purchase token
+  }
+}
+
 async function verifyGooglePurchase(deps, { userId, token }) {
   const g = await deps.google.subscription(token);
-  if (g.status === 503) return { status: 503, body: { error: "store_not_configured" } };
-  if (!g.ok) return { status: 404, body: { error: "purchase_not_found" } };
+  if (!g.ok) return googleReadFailure(g);
   const m0 = googleMap(deps, g.data, userId);
   if (m0.type === "ignore") return { status: 400, body: { error: m0.reason } };
   if (!m0.accountMatches) return { status: 403, body: { error: "purchase_belongs_to_another_account" } };
@@ -1222,19 +1351,18 @@ async function handleAppleSignedNotification(deps, { signedPayload }) {
 
 
 
+
 async function loadCfg() {
   const { data } = await db!.from("ccu_config").select("*").eq("id", 1).maybeSingle();
   const c = readConfig(data);
   return { planId: c.plan.id, periodDays: c.plan.periodDays, graceDays: c.graceDays, pricePaise: c.plan.pricePaise, currency: c.plan.currency, trialSeconds: c.trialSeconds };
 }
 
-/** Razorpay REST call with HTTP basic auth. The key secret never leaves this server. */
+/** Razorpay REST call with HTTP basic auth and a deadline. The key secret never leaves this server. Result: { ok, status, data, kind, retryable } (kind: see providererr.mjs). A timeout is status 0, kind "timeout": the outcome is UNKNOWN. */
 async function razorpay(path: string, method = "GET", body?: unknown) {
   const id = env("RAZORPAY_KEY_ID"), secret = env("RAZORPAY_KEY_SECRET");
-  if (!id || !secret) return { ok: false, status: 503, data: { error: "gateway_not_configured" } };
-  const r = await fetch("https://api.razorpay.com/v1" + path, { method, headers: { "Authorization": "Basic " + btoa(id + ":" + secret), "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
-  let data: any = null; try { data = await r.json(); } catch { /* non-JSON */ }
-  return { ok: r.ok, status: r.status, data };
+  if (!id || !secret) return { ok: false, status: 503, data: { error: "gateway_not_configured" }, kind: "not_configured", retryable: false };
+  return providerFetch(fetch, "https://api.razorpay.com/v1" + path, { method, headers: { "Authorization": "Basic " + btoa(id + ":" + secret), "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined }, { timeoutMs: PROVIDER_TIMEOUT_MS.razorpay });
 }
 
 /** The deployment's store mode ("production" | "staging") from the database. Anything unreadable or unexpected is "production": the strict one. */
@@ -1844,13 +1972,42 @@ function makePureAppleLib(jsrModule) {
 // Nothing from a response is used unless its JWS passed verification AND names the transaction we asked about.
 
 
+
+/**
+ * What Apple's answer means. A transaction Apple does not have is `null` (HTTP 404, and only that). Everything else that is not a good answer is an ERROR the caller must not read as "no such transaction":
+ *   no credentials -> not_configured (503 to the caller)        401 / 403 -> provider_auth_failed (our credentials are refused; not retryable until fixed)
+ *   429 -> rate_limited (retryable)                              5xx, network error, timeout -> provider_unavailable (retryable)
+ *   another 4xx -> provider_rejected (not retryable)             a 2xx without the signed value we need, or not JSON -> malformed_response (verification failure)
+ * No access is ever granted from any of these.
+ */
+function appleProviderError(r) {
+  const kind = kindOf(r);
+  if (kind === "ok") return null;
+  if (kind === "not_configured") return new AppleVerifyError("not_configured:credentials");
+  if (kind === "not_found") return null;                                   // callers treat "not found" as null BEFORE asking for an error
+  if (kind === "auth_failed") return new AppleVerifyError("provider_auth_failed");
+  if (kind === "rate_limited") return new AppleVerifyError("rate_limited", { retryable: true });
+  if (kind === "unavailable" || kind === "timeout") return new AppleVerifyError("provider_unavailable", { retryable: true });
+  if (kind === "malformed") return new AppleVerifyError("malformed_response");
+  return new AppleVerifyError("provider_rejected");
+}
+
 function makeAppleApi({ get, verifier }) {
+  /** One GET, classified: returns { data } on success, null on 404 (Apple does not have it), throws AppleVerifyError otherwise. */
+  async function read(path) {
+    const r = await get(path);
+    if (kindOf(r) === "not_found") return null;
+    const err = appleProviderError(r); if (err) throw err;
+    if (!r.data || typeof r.data !== "object") throw new AppleVerifyError("malformed_response");
+    return r;
+  }
   const sameEnv = (host, jwsEnv) => { if (host && host !== jwsEnv) throw new AppleVerifyError("wrong_environment"); };      // the host that answered and the signed environment must agree
 
   /** The one transaction with this exact id, verified. null when Apple does not have it. */
   async function transaction(transactionId) {
-    const t = await get("/inApps/v1/transactions/" + encodeURIComponent(transactionId));
-    if (!t.ok) return null;
+    const t = await read("/inApps/v1/transactions/" + encodeURIComponent(transactionId));
+    if (!t) return null;
+    if (typeof t.data.signedTransactionInfo !== "string") throw new AppleVerifyError("malformed_response");
     const v = await verifier.transaction(t.data?.signedTransactionInfo, { transactionId });
     sameEnv(t.env, v.env);
     return v.tx;
@@ -1861,8 +2018,8 @@ function makeAppleApi({ get, verifier }) {
     const first = await transaction(transactionId);
     if (!first) return null;
     const originalId = String(first.originalTransactionId);
-    const s = await get("/inApps/v1/subscriptions/" + encodeURIComponent(originalId));
-    if (!s.ok) return null;
+    const s = await read("/inApps/v1/subscriptions/" + encodeURIComponent(originalId));
+    if (!s) return null;
     for (const g of s.data?.data ?? []) for (const l of g.lastTransactions ?? []) {
       if (String(l.originalTransactionId) !== originalId) continue;
       const v = await verifier.transaction(l.signedTransactionInfo, { originalTransactionId: originalId });
@@ -1891,36 +2048,40 @@ function makeAppleApi({ get, verifier }) {
 
 
 
+
 const b64u = (b: ArrayBuffer | Uint8Array | string) => { const u = typeof b === "string" ? new TextEncoder().encode(b) : new Uint8Array(b); let s = ""; for (const c of u) s += String.fromCharCode(c); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
 const pem = (p: string) => Uint8Array.from(atob(p.replace(/-----[A-Z ]+-----/g, "").replace(/\s+/g, "")), (c) => c.charCodeAt(0));
 
 // ---------------- Google Play ----------------
+// Every call has a deadline (providererr.mjs). A timeout is never success and never "not found". Results: { ok, status, data, kind, retryable }.
+const notConfigured = { ok: false, status: 503, data: null, kind: "not_configured", retryable: false };
 let gTok: { t: string; exp: number } | null = null;
-async function googleToken(): Promise<string | null> {
-  if (gTok && gTok.exp > Date.now() + 60000) return gTok.t;
-  let sa: any; try { sa = JSON.parse(env("GOOGLE_SERVICE_ACCOUNT_JSON")); } catch { return null; }
-  if (!sa?.client_email || !sa?.private_key) return null;
+/** An access token for the Play Developer API: { token } or the failed result (kind not_configured | auth_failed | unavailable | timeout | rate_limited). */
+async function googleAccess(): Promise<{ token: string } | { fail: Record<string, unknown> }> {
+  if (gTok && gTok.exp > Date.now() + 60000) return { token: gTok.t };
+  let sa: any; try { sa = JSON.parse(env("GOOGLE_SERVICE_ACCOUNT_JSON")); } catch { return { fail: notConfigured }; }
+  if (!sa?.client_email || !sa?.private_key) return { fail: notConfigured };
   const now = Math.floor(Date.now() / 1000), head = b64u(JSON.stringify({ alg: "RS256", typ: "JWT" })), claim = b64u(JSON.stringify({ iss: sa.client_email, scope: "https://www.googleapis.com/auth/androidpublisher", aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3300 }));
-  const key = await crypto.subtle.importKey("pkcs8", pem(sa.private_key), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(head + "." + claim));
-  const r = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: head + "." + claim + "." + b64u(sig) }) });
-  if (!r.ok) return null; const j = await r.json(); gTok = { t: j.access_token, exp: Date.now() + (j.expires_in ?? 3000) * 1000 }; return gTok.t;
+  let sig: ArrayBuffer;
+  try { const key = await crypto.subtle.importKey("pkcs8", pem(sa.private_key), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]); sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(head + "." + claim)); } catch { return { fail: notConfigured }; }
+  const r = await providerFetch(fetch, "https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: head + "." + claim + "." + b64u(sig) }) }, { timeoutMs: PROVIDER_TIMEOUT_MS.googleToken });
+  if (!r.ok || !r.data?.access_token) return { fail: { ...r, ok: false, data: null, kind: r.ok ? "malformed" : (r.kind === "rejected" || r.kind === "not_found" ? "auth_failed" : r.kind) } };   // a refused token request (bad key, revoked account) is an authentication failure
+  gTok = { t: r.data.access_token, exp: Date.now() + (r.data.expires_in ?? 3000) * 1000 }; return { token: gTok.t };
 }
-async function googleSubscription(token: string) {
-  const at = await googleToken(), pkg = env("GOOGLE_PACKAGE_NAME"); if (!at || !pkg) return { ok: false, status: 503, data: null };
-  const r = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/subscriptionsv2/tokens/${encodeURIComponent(token)}`, { headers: { Authorization: "Bearer " + at } });
-  return { ok: r.ok, status: r.status, data: r.ok ? await r.json() : null };
+const gApi = (pkg: string) => `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(pkg)}`;
+async function googleCall(path: (pkg: string) => string, init: RequestInit = {}, json = true) {
+  const pkg = env("GOOGLE_PACKAGE_NAME"); if (!pkg) return notConfigured;
+  const a = await googleAccess(); if ("fail" in a) return a.fail as any;
+  const r = await providerFetch(fetch, gApi(pkg) + path(pkg), { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: "Bearer " + a.token } }, { timeoutMs: PROVIDER_TIMEOUT_MS.google, json });
+  if (r.kind === "auth_failed") gTok = null;                          // the cached token may have been revoked: the next call asks for a new one
+  return r;
 }
+function googleSubscription(token: string) { return googleCall(() => `/purchases/subscriptionsv2/tokens/${encodeURIComponent(token)}`); }
 /** orders.get: the order as Google has it (state, createTime, and total = the amount actually paid, with discounts and tax). */
-async function googleOrder(orderId: string) {
-  const at = await googleToken(), pkg = env("GOOGLE_PACKAGE_NAME"); if (!at || !pkg) return { ok: false, status: 503, data: null };
-  const r = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/orders/${encodeURIComponent(orderId)}`, { headers: { Authorization: "Bearer " + at } });
-  return { ok: r.ok, status: r.status, data: r.ok ? await r.json() : null };
-}
+function googleOrder(orderId: string) { return googleCall(() => `/orders/${encodeURIComponent(orderId)}`); }
 async function googleAcknowledge(productId: string, token: string) {
-  const at = await googleToken(), pkg = env("GOOGLE_PACKAGE_NAME"); if (!at || !pkg) return false;
-  const r = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/subscriptions/${encodeURIComponent(productId)}/tokens/${encodeURIComponent(token)}:acknowledge`, { method: "POST", headers: { Authorization: "Bearer " + at, "Content-Type": "application/json" }, body: "{}" });
-  return r.ok;                                                       // unacknowledged purchases are refunded by Google after about 3 days: always acknowledge after granting
+  const r = await googleCall(() => `/purchases/subscriptions/${encodeURIComponent(productId)}/tokens/${encodeURIComponent(token)}:acknowledge`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, false);
+  return r.ok;                                                       // unacknowledged purchases are refunded by Google after about 3 days: always acknowledge after granting; a failure here is retried by the next verification
 }
 
 // ---------------- Apple ----------------
@@ -1932,17 +2093,14 @@ async function appleJwt(): Promise<string | null> {
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(head + "." + claim));   // WebCrypto returns r||s, the JWT form
   return head + "." + claim + "." + b64u(sig);
 }
-/** GET against the App Store Server API, on the host of this deployment's environment. */
+/** GET against the App Store Server API, on the host of this deployment's environment, with a deadline. Result: { ok, status, data, env, kind, retryable } (kind: see providererr.mjs; not_configured = no credentials). */
 async function appleGet(path: string) {
-  const jwt = await appleJwt(); if (!jwt) return { ok: false, status: 503, data: null, env: "" };
+  let jwt: string | null = null; try { jwt = await appleJwt(); } catch { jwt = null; }       // an unreadable private key is a configuration fault, not a crash
+  if (!jwt) return { ...notConfigured, env: "" };
   // One host only: a production deployment never asks Apple's sandbox, a staging deployment never asks production. (Sandbox data is also refused by the verifier: this keeps the request itself honest.)
-  const hosts = (await storeMode()) === "staging" ? [["api.storekit-sandbox.itunes.apple.com", "Sandbox"]] : [["api.storekit.itunes.apple.com", "Production"]];
-  for (const [host, name] of hosts) {
-    const r = await fetch("https://" + host + path, { headers: { Authorization: "Bearer " + jwt } });
-    if (r.ok) return { ok: true, status: 200, data: await r.json(), env: name };
-    if (r.status !== 404 && r.status !== 401) return { ok: false, status: r.status, data: null, env: name };
-  }
-  return { ok: false, status: 404, data: null, env: "" };
+  const [host, name] = (await storeMode()) === "staging" ? ["api.storekit-sandbox.itunes.apple.com", "Sandbox"] : ["api.storekit.itunes.apple.com", "Production"];
+  const r = await providerFetch(fetch, "https://" + host + path, { headers: { Authorization: "Bearer " + jwt } }, { timeoutMs: PROVIDER_TIMEOUT_MS.apple });
+  return { ...r, env: name };
 }
 /** The verifier: Apple's official library, our bundle id and app id, Apple Root CA - G3 pinned. Built once; a missing setting makes every Apple call answer "not configured". */
 let verifierP: Promise<any> | null = null;

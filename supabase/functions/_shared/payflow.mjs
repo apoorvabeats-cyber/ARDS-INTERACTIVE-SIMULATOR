@@ -11,6 +11,7 @@
 // Rules: a browser's word or a webhook body never grants access by itself. The payment is re-read from the provider, checked against what WE asked for,
 // and only then handed to ccu_settle_payment. Nothing in this file writes to a table directly.
 import { checkPayment, maskMethod, normaliseRazorpay, validProviderPeriod } from "./payments.mjs";
+import { kindOf } from "./providererr.mjs";
 import { TERMS_VERSION, CONSENT_VERSION, CONSENT_TEXT, sha256Hex } from "./policy.mjs";
 
 /** Tells the person and the administrators what a recorded reversal did. A PARTIAL refund never shortens access, and the email says so. */
@@ -22,7 +23,7 @@ async function reversalFollowUp(deps, r, what) {
   if (r.floor?.lowered) await deps.alertAdmins("Paid-through date lowered on " + what.paymentId, `A verified full reversal of a payment made before the migration lowered the account's preserved paid-through date from ${r.floor.from} to ${r.floor.to} (${what.ref}). It is recorded in the audit log.`);
 }
 
-const need = (r, what) => { if (!r || !r.ok) throw new Error("gateway_read_failed:" + what); return r.data; };
+const need = (r, what) => { if (!r || !r.ok) throw new Error("gateway_read_failed:" + what + ":" + kindOf(r || { status: 0 })); return r.data; };      // the kind (timeout, unavailable, auth_failed ...) rides along so a log line says which; callers only test the prefix
 
 /** ---------------------------------------------------------------- checkout */
 export async function beginCheckout(deps, { userId, email, mode, body }, opts = {}) {
@@ -54,7 +55,10 @@ export async function beginCheckout(deps, { userId, email, mode, body }, opts = 
     if (!deps.planRef) { await deps.rpc("ccu_fail_checkout", { p_checkout_id: r.checkout_id, p_mode: mode }); return { status: 503, body: { error: "auto_renew_not_configured" } }; }
     made = await deps.provider.post("/subscriptions", { plan_id: deps.planRef, total_count: 120, quantity: 1, customer_notify: 1, notes: { user_id: userId, plan_id: plan.plan_id, mode } });
   }
-  if (!made.ok || !made.data?.id) { await deps.rpc("ccu_fail_checkout", { p_checkout_id: r.checkout_id, p_mode: mode }); return { status: 502, body: { error: "gateway_error" } }; }
+  if (!made.ok || !made.data?.id) {
+    await deps.rpc("ccu_fail_checkout", { p_checkout_id: r.checkout_id, p_mode: mode });
+    return checkoutFailure(made);
+  }
   await deps.rpc("ccu_attach_checkout", { p_checkout_id: r.checkout_id, p_mode: mode, p_provider_ref: made.data.id });
   return { status: 200, body: mode === "one_time"
     ? { mode, order_id: made.data.id, amount: plan.price_paise, ...common, description: "CCU monthly access (one month, no auto-renewal)" }
@@ -89,6 +93,46 @@ export async function settleRazorpayPayment(deps, o) {
   return { ok: true, status: res.status, userId: exp.user_id, expiry: res.sync?.expiry ?? null };
 }
 
+/** What a failed order / subscription creation means to the caller. Nothing is ever granted by it; an unreachable or slow gateway is "try again", not "payment failed". */
+function checkoutFailure(made) {
+  switch (made ? kindOf(made) : "unavailable") {
+    case "not_configured": return { status: 503, body: { error: "gateway_not_configured" } };
+    case "auth_failed": return { status: 503, body: { error: "gateway_not_configured" } };               // our own keys are refused: nothing the customer can fix, nothing was charged
+    case "timeout": case "unavailable": case "rate_limited": return { status: 502, body: { error: "gateway_error", retryable: true } };           // unreachable or slow: nothing was charged, trying again is right
+    default: return { status: 502, body: { error: "gateway_error" } };
+  }
+}
+
+/**
+ * Razorpay's documented answer when a subscription has no billing cycle yet (it was created or authenticated but never charged): HTTP 400 with this description. It is the ONLY error
+ * that permits ending the subscription immediately after a "cancel at cycle end" request was refused. Any other 400 (wrong state, malformed request, already cancelled, unknown reason) does not.
+ */
+export const NO_BILLING_CYCLE = /^\s*subscription cannot be cancelled since no billing cycle is going on\.?\s*$/i;
+export const noBillingCycle = (r) => !!r && !r.ok && r.status === 400 && NO_BILLING_CYCLE.test(String(r.data?.error?.description ?? ""));
+const UNCHARGED = new Set(["created", "authenticated"]);                                                  // subscription states in which nothing has ever been charged
+
+/**
+ * Stops one subscription at the provider, deliberately.
+ *   atCycleEnd true: first "keep it until the cycle ends" (the person already paid for it). Only when Razorpay answers with the exact "no billing cycle" error AND a fresh read shows the subscription
+ *   was never charged (created / authenticated), it is cancelled immediately. Every other failure is left alone and reported: kind (timeout / unavailable / rate_limited / auth_failed / rejected ...),
+ *   `review` true when a person must look at it (an unrecognised refusal, or contradictory provider state), `retryable` true when simply trying again is right.
+ *   atCycleEnd false: immediate cancel (an unpaid subscription nobody completed).
+ * Returns { r, kind, review, retryable } where r is the last cancel response.
+ */
+async function cancelSequence(deps, ref, atCycleEnd) {
+  const url = "/subscriptions/" + encodeURIComponent(ref) + "/cancel";
+  let r = await deps.provider.post(url, { cancel_at_cycle_end: atCycleEnd ? 1 : 0 });
+  let review = false;
+  if (!r.ok && atCycleEnd && noBillingCycle(r)) {
+    const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
+    if (g.ok && UNCHARGED.has(String(g.data?.status ?? ""))) r = await deps.provider.post(url, { cancel_at_cycle_end: 0 });
+    else if (g.ok) review = true;                                                                          // "no billing cycle" for a subscription that says it is active/halted/...: contradictory, never guessed
+  }
+  const kind = kindOf(r);
+  if (!r.ok && kind === "rejected") review = true;                                                          // a refusal we do not recognise: an administrator decides (cancelOne clears this only if a read proves the subscription is gone or stopped)
+  return { r, kind, review, retryable: kind === "timeout" || kind === "unavailable" || kind === "rate_limited" };
+}
+
 /**
  * "The provider has no such id". Razorpay documents this as HTTP 400 with error.code BAD_REQUEST_ERROR and description "The id provided does not exist" (not as 404); a 404 also means "no such thing".
  * Either way it is NOT proof that nothing bills: a wrong API key or the wrong test/live mode answers the same. It is reported as "not found" and left to an administrator.
@@ -98,15 +142,15 @@ export const providerNotFound = (r) => !!r && !r.ok && (r.status === 404 || (r.s
 /** ---------------------------------------------------------------- mandates */
 /** Asks Razorpay to stop a subscription. atCycleEnd true: keep it until the cycle ends (it was already charged). Records the outcome. */
 export async function cancelAtProvider(deps, ref, atCycleEnd) {
-  let r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: atCycleEnd ? 1 : 0 });
-  if (!r.ok && atCycleEnd && r.status === 400) r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 0 });      // no billing cycle yet: nothing was charged
-  let ok = r.ok, providerStatus = r.data?.status ?? null, err = ok ? null : (r.data?.error?.description || "provider_error");
-  if (!ok) {                                                                                                     // already cancelled? ask the provider rather than assume
+  const seq = await cancelSequence(deps, ref, atCycleEnd);
+  const r = seq.r;
+  let ok = r.ok, providerStatus = r.data?.status ?? null, err = ok ? null : (seq.review ? "needs_review:" : "") + (r.data?.error?.description || seq.kind || "provider_error");
+  if (!ok) {                                                                                                // already cancelled? (read only: also settles an unrecognised refusal) ask the provider rather than assume
     const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
     if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; providerStatus = g.data.status; err = null; }
   }
-  await deps.rpc("ccu_mandate_cleanup_result", { p_ref: ref, p_ok: ok, p_error: err });
-  return { ok, providerStatus };
+  await deps.rpc("ccu_mandate_cleanup_result", { p_ref: ref, p_ok: ok, p_error: err ? String(err).slice(0, 300) : null });
+  return { ok, providerStatus, kind: ok ? "ok" : seq.kind, review: !ok && seq.review, retryable: !ok && seq.retryable };
 }
 
 /**
@@ -114,15 +158,15 @@ export async function cancelAtProvider(deps, ref, atCycleEnd) {
  * or the wrong test/live mode, with a live subscription still billing. It is reported as notFound and left for an administrator.
  */
 async function cancelOne(deps, ref) {
-  let r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 1 });
-  if (!r.ok && r.status === 400) r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 0 });       // no billing cycle yet (nothing charged)
-  let ok = r.ok, st = r.data?.status ?? null, err = ok ? null : (r.data?.error?.description || "provider_error"), notFound = false, http = r.status, data = r.data;
+  const seq = await cancelSequence(deps, ref, true);
+  const r = seq.r;
+  let ok = r.ok, st = r.data?.status ?? null, err = ok ? null : (seq.review ? "needs_review:" : "") + (r.data?.error?.description || seq.kind || "provider_error"), notFound = false, http = r.status, data = r.data, review = seq.review, retryable = seq.retryable;
   if (!ok) {
     const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
-    if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; st = g.data.status; err = null; data = g.data; http = g.status; }          // the provider itself says it is already stopped
-    else if (providerNotFound(g)) { notFound = true; err = "not_found_at_provider"; http = g.status; }
+    if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; st = g.data.status; err = null; data = g.data; http = g.status; retryable = false; review = false; }          // the provider itself says it is already stopped
+    else if (providerNotFound(g)) { notFound = true; err = "not_found_at_provider"; http = g.status; retryable = false; review = false; }
   }
-  return { ok, st, err, notFound, http, data };
+  return { ok, st, err: err ? String(err).slice(0, 300) : null, notFound, review, retryable, kind: ok ? "ok" : seq.kind, http, data };
 }
 
 /**
@@ -132,15 +176,16 @@ async function cancelOne(deps, ref) {
 export async function cancelAutoRenew(deps, { userId, actor }) {
   const list = (await deps.rpc("ccu_mandates_for_cancel", { p_user: userId })) ?? [];
   if (!list.length) return { status: 409, body: { error: "no_auto_renew" } };
-  let failed = 0, last = null, notFound = 0;
+  let failed = 0, last = null, notFound = 0, review = 0, retryable = 0;
   for (const m of list) {
     const c = await cancelOne(deps, m.ref);
     if (c.notFound) { notFound++; failed++; await deps.rpc("ccu_mandate_reconciled", { p_ref: m.ref, p_provider_status: null, p_found: false, p_actor: actor }); continue; }       // recorded as "provider says not found": an administrator decides
     const res = await deps.rpc("ccu_mandate_cancel_result", { p_user: userId, p_ref: m.ref, p_ok: c.ok, p_provider_status: c.st, p_error: c.err, p_actor: actor });
-    if (!c.ok) failed++; else last = res;
+    if (!c.ok) { failed++; if (c.review) review++; else if (c.retryable) retryable++; } else last = res;
   }
+  if (review) await deps.alertAdmins?.("A subscription could not be cancelled and needs review", `${review} auto-renewal reference(s) of one account were refused by the payment provider for a reason that is not understood. They are NOT marked cancelled and nothing was cancelled immediately. Please check them in the admin page (auto-renewal references).`);
   if (notFound) await deps.alertAdmins?.("A mandate could not be found at the payment provider", `${notFound} auto-renewal reference(s) of one account were not found at the provider when the person turned auto-renewal off. They are NOT marked cancelled. Please verify them in the admin page (auto-renewals to reconcile).`);
-  if (failed) return notFound === failed ? { status: 409, body: { error: "cancel_needs_review", remaining: failed } } : { status: 502, body: { error: "gateway_error", remaining: failed } };
+  if (failed) return notFound + review === failed ? { status: 409, body: { error: "cancel_needs_review", remaining: failed } } : retryable ? { status: 502, body: { error: "gateway_error", retryable: true, remaining: failed } } : { status: 502, body: { error: "gateway_error", remaining: failed } };
   await deps.notify(userId, "cancelled", { expiry: last?.sync?.expiry });
   return { status: 200, body: { ok: true, accessUntil: last?.sync?.expiry ?? null, mandate: last?.status ?? "cancelled" } };
 }
@@ -347,10 +392,11 @@ export async function adminMandateAction(deps, { ref, action, admin, reason }) {
   if (action === "cancel") {
     const c = await cancelOne(deps, ref);
     const r = await rec(c.ok ? "cancelled" : c.notFound ? "not_found" : "provider_error", c.st, c.http, providerSummary(c.data));
+    if (!c.ok && c.review && !r.unknown && !r.error) return { status: 409, body: { error: "cancel_needs_review" } };
     if (r.unknown) return { status: 404, body: { error: "unknown_mandate" } };
     if (r.error) return { status: 409, body: { error: r.error } };
     if (c.notFound) { await deps.rpc("ccu_mandate_reconciled", { p_ref: ref, p_provider_status: null, p_found: false, p_actor: admin }); return { status: 409, body: { error: "not_found_at_provider" } }; }
-    return c.ok ? { status: 200, body: { ok: true, outcome: "cancelled", result: r } } : { status: 502, body: { error: "gateway_error" } };
+    return c.ok ? { status: 200, body: { ok: true, outcome: "cancelled", result: r } } : c.retryable ? { status: 502, body: { error: "gateway_error", retryable: true } } : { status: 502, body: { error: "gateway_error" } };
   }
   const r = await rec("closed", null, null, {});
   if (r.unknown) return { status: 404, body: { error: "unknown_mandate" } };

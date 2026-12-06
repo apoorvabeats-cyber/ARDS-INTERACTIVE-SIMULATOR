@@ -1,6 +1,7 @@
 // Google Play and Apple App Store server calls. Server only. Purchase state always comes from the store's own API over TLS,
 // never from the app and never from a notification's contents. Credentials come from Edge Function secrets and are never logged.
 import { env, audit } from "./server.ts";
+import { providerFetch, PROVIDER_TIMEOUT_MS } from "./providererr.mjs";
 import { loadCfg, notify, rpc, alertAdmins, events, storeMode } from "./payio.ts";
 import * as appleLib from "npm:@apple/app-store-server-library@3.1.0";
 import { X509Certificate } from "node:crypto";
@@ -13,32 +14,35 @@ const b64u = (b: ArrayBuffer | Uint8Array | string) => { const u = typeof b === 
 const pem = (p: string) => Uint8Array.from(atob(p.replace(/-----[A-Z ]+-----/g, "").replace(/\s+/g, "")), (c) => c.charCodeAt(0));
 
 // ---------------- Google Play ----------------
+// Every call has a deadline (providererr.mjs). A timeout is never success and never "not found". Results: { ok, status, data, kind, retryable }.
+const notConfigured = { ok: false, status: 503, data: null, kind: "not_configured", retryable: false };
 let gTok: { t: string; exp: number } | null = null;
-export async function googleToken(): Promise<string | null> {
-  if (gTok && gTok.exp > Date.now() + 60000) return gTok.t;
-  let sa: any; try { sa = JSON.parse(env("GOOGLE_SERVICE_ACCOUNT_JSON")); } catch { return null; }
-  if (!sa?.client_email || !sa?.private_key) return null;
+/** An access token for the Play Developer API: { token } or the failed result (kind not_configured | auth_failed | unavailable | timeout | rate_limited). */
+export async function googleAccess(): Promise<{ token: string } | { fail: Record<string, unknown> }> {
+  if (gTok && gTok.exp > Date.now() + 60000) return { token: gTok.t };
+  let sa: any; try { sa = JSON.parse(env("GOOGLE_SERVICE_ACCOUNT_JSON")); } catch { return { fail: notConfigured }; }
+  if (!sa?.client_email || !sa?.private_key) return { fail: notConfigured };
   const now = Math.floor(Date.now() / 1000), head = b64u(JSON.stringify({ alg: "RS256", typ: "JWT" })), claim = b64u(JSON.stringify({ iss: sa.client_email, scope: "https://www.googleapis.com/auth/androidpublisher", aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3300 }));
-  const key = await crypto.subtle.importKey("pkcs8", pem(sa.private_key), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(head + "." + claim));
-  const r = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: head + "." + claim + "." + b64u(sig) }) });
-  if (!r.ok) return null; const j = await r.json(); gTok = { t: j.access_token, exp: Date.now() + (j.expires_in ?? 3000) * 1000 }; return gTok.t;
+  let sig: ArrayBuffer;
+  try { const key = await crypto.subtle.importKey("pkcs8", pem(sa.private_key), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]); sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(head + "." + claim)); } catch { return { fail: notConfigured }; }
+  const r = await providerFetch(fetch, "https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: head + "." + claim + "." + b64u(sig) }) }, { timeoutMs: PROVIDER_TIMEOUT_MS.googleToken });
+  if (!r.ok || !r.data?.access_token) return { fail: { ...r, ok: false, data: null, kind: r.ok ? "malformed" : (r.kind === "rejected" || r.kind === "not_found" ? "auth_failed" : r.kind) } };   // a refused token request (bad key, revoked account) is an authentication failure
+  gTok = { t: r.data.access_token, exp: Date.now() + (r.data.expires_in ?? 3000) * 1000 }; return { token: gTok.t };
 }
-export async function googleSubscription(token: string) {
-  const at = await googleToken(), pkg = env("GOOGLE_PACKAGE_NAME"); if (!at || !pkg) return { ok: false, status: 503, data: null };
-  const r = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/subscriptionsv2/tokens/${encodeURIComponent(token)}`, { headers: { Authorization: "Bearer " + at } });
-  return { ok: r.ok, status: r.status, data: r.ok ? await r.json() : null };
+const gApi = (pkg: string) => `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(pkg)}`;
+async function googleCall(path: (pkg: string) => string, init: RequestInit = {}, json = true) {
+  const pkg = env("GOOGLE_PACKAGE_NAME"); if (!pkg) return notConfigured;
+  const a = await googleAccess(); if ("fail" in a) return a.fail as any;
+  const r = await providerFetch(fetch, gApi(pkg) + path(pkg), { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: "Bearer " + a.token } }, { timeoutMs: PROVIDER_TIMEOUT_MS.google, json });
+  if (r.kind === "auth_failed") gTok = null;                          // the cached token may have been revoked: the next call asks for a new one
+  return r;
 }
+export function googleSubscription(token: string) { return googleCall(() => `/purchases/subscriptionsv2/tokens/${encodeURIComponent(token)}`); }
 /** orders.get: the order as Google has it (state, createTime, and total = the amount actually paid, with discounts and tax). */
-export async function googleOrder(orderId: string) {
-  const at = await googleToken(), pkg = env("GOOGLE_PACKAGE_NAME"); if (!at || !pkg) return { ok: false, status: 503, data: null };
-  const r = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/orders/${encodeURIComponent(orderId)}`, { headers: { Authorization: "Bearer " + at } });
-  return { ok: r.ok, status: r.status, data: r.ok ? await r.json() : null };
-}
+export function googleOrder(orderId: string) { return googleCall(() => `/orders/${encodeURIComponent(orderId)}`); }
 export async function googleAcknowledge(productId: string, token: string) {
-  const at = await googleToken(), pkg = env("GOOGLE_PACKAGE_NAME"); if (!at || !pkg) return false;
-  const r = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/subscriptions/${encodeURIComponent(productId)}/tokens/${encodeURIComponent(token)}:acknowledge`, { method: "POST", headers: { Authorization: "Bearer " + at, "Content-Type": "application/json" }, body: "{}" });
-  return r.ok;                                                       // unacknowledged purchases are refunded by Google after about 3 days: always acknowledge after granting
+  const r = await googleCall(() => `/purchases/subscriptions/${encodeURIComponent(productId)}/tokens/${encodeURIComponent(token)}:acknowledge`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, false);
+  return r.ok;                                                       // unacknowledged purchases are refunded by Google after about 3 days: always acknowledge after granting; a failure here is retried by the next verification
 }
 
 // ---------------- Apple ----------------
@@ -50,17 +54,14 @@ export async function appleJwt(): Promise<string | null> {
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(head + "." + claim));   // WebCrypto returns r||s, the JWT form
   return head + "." + claim + "." + b64u(sig);
 }
-/** GET against the App Store Server API, on the host of this deployment's environment. */
+/** GET against the App Store Server API, on the host of this deployment's environment, with a deadline. Result: { ok, status, data, env, kind, retryable } (kind: see providererr.mjs; not_configured = no credentials). */
 export async function appleGet(path: string) {
-  const jwt = await appleJwt(); if (!jwt) return { ok: false, status: 503, data: null, env: "" };
+  let jwt: string | null = null; try { jwt = await appleJwt(); } catch { jwt = null; }       // an unreadable private key is a configuration fault, not a crash
+  if (!jwt) return { ...notConfigured, env: "" };
   // One host only: a production deployment never asks Apple's sandbox, a staging deployment never asks production. (Sandbox data is also refused by the verifier: this keeps the request itself honest.)
-  const hosts = (await storeMode()) === "staging" ? [["api.storekit-sandbox.itunes.apple.com", "Sandbox"]] : [["api.storekit.itunes.apple.com", "Production"]];
-  for (const [host, name] of hosts) {
-    const r = await fetch("https://" + host + path, { headers: { Authorization: "Bearer " + jwt } });
-    if (r.ok) return { ok: true, status: 200, data: await r.json(), env: name };
-    if (r.status !== 404 && r.status !== 401) return { ok: false, status: r.status, data: null, env: name };
-  }
-  return { ok: false, status: 404, data: null, env: "" };
+  const [host, name] = (await storeMode()) === "staging" ? ["api.storekit-sandbox.itunes.apple.com", "Sandbox"] : ["api.storekit.itunes.apple.com", "Production"];
+  const r = await providerFetch(fetch, "https://" + host + path, { headers: { Authorization: "Bearer " + jwt } }, { timeoutMs: PROVIDER_TIMEOUT_MS.apple });
+  return { ...r, env: name };
 }
 /** The verifier: Apple's official library, our bundle id and app id, Apple Root CA - G3 pinned. Built once; a missing setting makes every Apple call answer "not configured". */
 let verifierP: Promise<any> | null = null;

@@ -6,14 +6,16 @@
 import { servePublic, env } from "../_shared/server.ts";
 import { handleGoogleMessage } from "../_shared/storeflow.mjs";
 import { storeDeps } from "../_shared/storeio.ts";
+import { providerFetch, PROVIDER_TIMEOUT_MS } from "../_shared/providererr.mjs";
 
 const reply = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s, headers: { "Content-Type": "application/json" } });
 servePublic(async ({ req, raw }) => {
   const tok = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   const aud = env("GOOGLE_PUBSUB_AUDIENCE"), sender = env("GOOGLE_PUBSUB_SERVICE_ACCOUNT");
   if (!aud || !sender) return reply(503, { error: "not_configured" });
-  const ti = await fetch("https://oauth2.googleapis.com/tokeninfo?id_token=" + encodeURIComponent(tok));
-  const info: any = ti.ok ? await ti.json() : null;
+  const ti = await providerFetch(fetch, "https://oauth2.googleapis.com/tokeninfo?id_token=" + encodeURIComponent(tok), {}, { timeoutMs: PROVIDER_TIMEOUT_MS.googleToken });
+  if (ti.retryable) return reply(503, { error: "token_service_unavailable" });                       // Google's token service could not be asked: Pub/Sub delivers again; nothing is processed
+  const info: any = ti.ok ? ti.data : null;
   if (!info || info.aud !== aud || info.email !== sender || String(info.email_verified) !== "true") return reply(401, { error: "unauthorised" });
 
   let msg: any; try { const m = JSON.parse(raw).message; msg = { id: m.messageId, data: JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m.data), (c) => c.charCodeAt(0)))) }; } catch { return reply(400, { error: "bad_message" }); }

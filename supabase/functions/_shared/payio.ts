@@ -3,6 +3,7 @@
 import { db, audit, env, rupees, sendMail, ADMINS } from "./server.ts";
 import { readConfig } from "./entitlement.mjs";
 import { claimEvent } from "./payflow.mjs";
+import { providerFetch, PROVIDER_TIMEOUT_MS } from "./providererr.mjs";
 
 export async function loadCfg() {
   const { data } = await db!.from("ccu_config").select("*").eq("id", 1).maybeSingle();
@@ -10,13 +11,11 @@ export async function loadCfg() {
   return { planId: c.plan.id, periodDays: c.plan.periodDays, graceDays: c.graceDays, pricePaise: c.plan.pricePaise, currency: c.plan.currency, trialSeconds: c.trialSeconds };
 }
 
-/** Razorpay REST call with HTTP basic auth. The key secret never leaves this server. */
+/** Razorpay REST call with HTTP basic auth and a deadline. The key secret never leaves this server. Result: { ok, status, data, kind, retryable } (kind: see providererr.mjs). A timeout is status 0, kind "timeout": the outcome is UNKNOWN. */
 export async function razorpay(path: string, method = "GET", body?: unknown) {
   const id = env("RAZORPAY_KEY_ID"), secret = env("RAZORPAY_KEY_SECRET");
-  if (!id || !secret) return { ok: false, status: 503, data: { error: "gateway_not_configured" } };
-  const r = await fetch("https://api.razorpay.com/v1" + path, { method, headers: { "Authorization": "Basic " + btoa(id + ":" + secret), "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
-  let data: any = null; try { data = await r.json(); } catch { /* non-JSON */ }
-  return { ok: r.ok, status: r.status, data };
+  if (!id || !secret) return { ok: false, status: 503, data: { error: "gateway_not_configured" }, kind: "not_configured", retryable: false };
+  return providerFetch(fetch, "https://api.razorpay.com/v1" + path, { method, headers: { "Authorization": "Basic " + btoa(id + ":" + secret), "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined }, { timeoutMs: PROVIDER_TIMEOUT_MS.razorpay });
 }
 
 /** The deployment's store mode ("production" | "staging") from the database. Anything unreadable or unexpected is "production": the strict one. */

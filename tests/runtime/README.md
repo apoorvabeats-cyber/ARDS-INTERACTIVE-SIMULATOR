@@ -28,3 +28,21 @@ Not supported by either implementation, on purpose: Xcode / LocalTesting data (i
 Proved here: the modules load and run under Deno (with `npm:` imports, `Deno.env`, `node:crypto`); the pinned Apple Root CA G3 parses and matches its published SHA-256 fingerprint; chain, pinning, signature, bundle id, app id and environment checks; revocation: a revoked leaf, a revoked intermediate, an "unknown" certificate, an unreachable responder, HTTP 500 and garbage answers (unreachable and HTTP errors are retryable and never treated as valid); the real `storeio.ts` wiring builds the verifier and refuses forged data.
 
 **Not** proved here (needs the internet / accounts): Apple's real certificates, Apple's real OCSP responder, Supabase's own hosted runtime build (this uses a local Deno binary), real Sandbox notifications. Use `tests/sandbox/apple-live-readonly.mjs` and step P5 of `supabase/SANDBOX-TEST-MATRIX.md`.
+
+## The deployed bundles, executed (`bundle-exec.test.mjs`)
+
+`run-apple-deno.mjs` runs the shared modules. `bundle-exec.test.mjs` runs the **generated single-file bundles that are actually deployed** (`supabase/functions-bundled/{payment-webhook,verify-apple-transaction,apple-notifications,verify-google-purchase,google-play-notifications}.ts`) under real Deno, unchanged, with:
+
+* the **real migrated PostgreSQL** behind a small Supabase look-alike (`bundle-world.mjs`: table calls, `rpc`, user lookups), so the real SQL functions run;
+* **fake providers** (Razorpay, Google Play API, Google token endpoints, App Store Server API) that can time out, drop the connection, answer 401/403/404/429/5xx or non-JSON;
+* `bundle-host.ts`, which only (a) redirects the provider hostnames to the fake, refusing every other outbound host, and (b) pins `Deno.serve` to a local port.
+
+```
+cd tests/runtime && chmod -R a+rX ../..
+DENO_CACHE_ROOT=/tmp/denodirs DENOS=2.1.4=/path/deno-2.1.4,2.9.6=/path/deno-2.9.6 \
+  runuser -u <non-root user> -- node --test --test-force-exit bundle-exec.test.mjs     # PostgreSQL will not run as root
+```
+
+`DENO_CACHE_ROOT` must be writable by that user (each Deno version gets its own npm cache; the first run downloads the npm packages, so set `DENO_CERT` if you are behind a proxy). 23 scenarios per Deno version cover: signature and replay handling, a provider timeout / 401 / 503 / network error leaving nothing granted and the retry applying exactly once, six simultaneous deliveries of one event applied once, Apple 404 vs 5xx vs 429 vs 401 vs timeout vs malformed answers, data signed by a root other than Apple's refused, a production deployment never contacting Apple's sandbox host, a Google licence-tester purchase refused, and a scan of everything the bundles printed for any generated key, token, purchase token, bearer token or e-mail address.
+
+What it cannot show: Apple's real root (the bundle pins it, so well-formed data from a test root is *refused*, which is what is asserted), real provider behaviour, or Supabase's hosted runtime build. Apple *acceptance* paths run in `run-apple-deno.mjs`, which injects a test root.

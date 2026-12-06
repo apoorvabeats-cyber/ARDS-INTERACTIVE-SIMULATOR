@@ -8,6 +8,7 @@
 //     Apple's signed data is verified against Apple Root CA G3, which is pinned in the code by its SHA-256 fingerprint; no certificate is configured by hand.
 //   BREVO_API_KEY, MAIL_FROM                 (optional: payment emails)
 // Injected by Supabase (never set by hand): SUPABASE_URL and the server key.
+import { scrubLog } from "./providererr.mjs";
 import { createClient } from "npm:@supabase/supabase-js@2.119.2";
 import { resolveEntitlement, readConfig } from "./entitlement.mjs";
 import { hmacHex } from "./payments.mjs";
@@ -60,7 +61,7 @@ export function serve(handler: (c: { req: Request; caller: Caller; body: any }) 
       let body: any = {};
       try { const t = await req.text(); if (t.length > 20000) return json(req, { error: "too_large" }, 413); body = t ? JSON.parse(t) : {}; } catch { return json(req, { error: "bad_json" }, 400); }
       return await handler({ req, caller, body });
-    } catch (e) { console.error(JSON.stringify({ fn_error: String((e as Error)?.message ?? e).slice(0, 300) })); return json(req, { error: "server_error" }, 500); }
+    } catch (e) { console.error(JSON.stringify({ fn_error: scrubLog((e as Error)?.message ?? e) })); return json(req, { error: "server_error" }, 500); }
   });
 }
 
@@ -97,7 +98,7 @@ export async function sendMail(to: string, subject: string, html: string) {
   const key = env("BREVO_API_KEY"), from = env("MAIL_FROM");
   if (!key || !from || !to) return false;
   try {
-    const r = await fetch("https://api.brevo.com/v3/smtp/email", { method: "POST", headers: { "api-key": key, "Content-Type": "application/json" }, body: JSON.stringify({ sender: { email: from, name: "Critical Care Universe" }, to: [{ email: to }], subject, htmlContent: html }) });
+    const r = await fetch("https://api.brevo.com/v3/smtp/email", { signal: AbortSignal.timeout(10_000), method: "POST", headers: { "api-key": key, "Content-Type": "application/json" }, body: JSON.stringify({ sender: { email: from, name: "Critical Care Universe" }, to: [{ email: to }], subject, htmlContent: html }) });
     return r.ok;
   } catch { return false; }
 }
@@ -112,6 +113,6 @@ export function servePublic(handler: (c: { req: Request; raw: string }) => Promi
       const raw = await req.text();
       if (raw.length > 300000) return new Response(JSON.stringify({ error: "too_large" }), { status: 413, headers: { "Content-Type": "application/json" } });
       return await handler({ req, raw });
-    } catch (e) { console.error(JSON.stringify({ fn_error: String((e as Error)?.message ?? e).slice(0, 300) })); return new Response(JSON.stringify({ error: "server_error" }), { status: 500, headers: { "Content-Type": "application/json" } }); }
+    } catch (e) { console.error(JSON.stringify({ fn_error: scrubLog((e as Error)?.message ?? e) })); return new Response(JSON.stringify({ error: "server_error" }), { status: 500, headers: { "Content-Type": "application/json" } }); }
   });
 }
