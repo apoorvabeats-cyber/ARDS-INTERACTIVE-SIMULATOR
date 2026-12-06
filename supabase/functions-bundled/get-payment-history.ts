@@ -4,6 +4,30 @@
 // (The function checks the caller itself. See supabase/README-access.md.)
 import { createClient } from "npm:@supabase/supabase-js@2.119.2";
 
+// ===== _shared/logsafe.mjs =====
+// What may be written to a log. Server only; pure, so it is tested without Deno.
+// Logs carry identifiers (internal user ids), actions, results and error CATEGORIES. They never carry an e-mail address, a bearer / authentication token, a purchase token, a signature,
+// a payment-provider payload or a key. Anything that is still free text (an error message from a library or the platform) goes through scrubLog first.
+
+/** Text that is about to be logged: e-mail addresses, bearer tokens, purchase tokens inside URLs, token / signature / key query values and long opaque strings are replaced, then it is cut short. */
+function scrubLog(text) {
+  return String(text ?? "")
+    .replace(/[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, "<email>")
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer <redacted>")
+    .replace(/(tokens\/)[^\s/)?:'"]+/gi, "$1<redacted>")
+    .replace(/\b(id_token|access_token|refresh_token|token|signature|assertion|key|secret|password)=[^&\s)'"]+/gi, "$1=<redacted>")
+    .replace(/[A-Za-z0-9_+=-]{40,}/g, "<redacted>")
+    .slice(0, 300);
+}
+
+/** An error reduced to a category that is safe to log: the database error CODE (never its message or detail, which can quote the row, for example an e-mail address) or a fixed word. */
+function errorCategory(e) {
+  const code = e && typeof e === "object" ? String(e.code ?? "") : "";
+  if (/^[0-9A-Z]{5}$/.test(code)) return "db:" + code;                       // a Postgres SQLSTATE
+  if (/^PGRST\d{3}$/.test(code)) return "api:" + code;
+  return "error";
+}
+
 // ===== _shared/entitlement.mjs =====
 // The one place that decides who gets in. Pure: it reads a snapshot of the database and the server clock and returns a verdict.
 // Order: paid subscription, then beta, then the free trial, then nothing. Edge Functions call this; so do the tests.
@@ -264,6 +288,7 @@ function normaliseRazorpay(body) {
 
 
 
+
 const env = (k: string) => Deno.env.get(k) ?? "";
 function pickKey(namedJson: string, legacy: string): string {
   try { const all = JSON.parse(Deno.env.get(namedJson) ?? "{}"); const v = all.default ?? Object.values(all)[0]; if (typeof v === "string" && v) return v; } catch { /* legacy */ }
@@ -312,7 +337,7 @@ function serve(handler: (c: { req: Request; caller: Caller; body: any }) => Prom
       let body: any = {};
       try { const t = await req.text(); if (t.length > 20000) return json(req, { error: "too_large" }, 413); body = t ? JSON.parse(t) : {}; } catch { return json(req, { error: "bad_json" }, 400); }
       return await handler({ req, caller, body });
-    } catch (e) { console.error(JSON.stringify({ fn_error: String((e as Error)?.message ?? e).slice(0, 300) })); return json(req, { error: "server_error" }, 500); }
+    } catch (e) { console.error(JSON.stringify({ fn_error: scrubLog((e as Error)?.message ?? e) })); return json(req, { error: "server_error" }, 500); }
   });
 }
 
@@ -364,7 +389,7 @@ function servePublic(handler: (c: { req: Request; raw: string }) => Promise<Resp
       const raw = await req.text();
       if (raw.length > 300000) return new Response(JSON.stringify({ error: "too_large" }), { status: 413, headers: { "Content-Type": "application/json" } });
       return await handler({ req, raw });
-    } catch (e) { console.error(JSON.stringify({ fn_error: String((e as Error)?.message ?? e).slice(0, 300) })); return new Response(JSON.stringify({ error: "server_error" }), { status: 500, headers: { "Content-Type": "application/json" } }); }
+    } catch (e) { console.error(JSON.stringify({ fn_error: scrubLog((e as Error)?.message ?? e) })); return new Response(JSON.stringify({ error: "server_error" }), { status: 500, headers: { "Content-Type": "application/json" } }); }
   });
 }
 
