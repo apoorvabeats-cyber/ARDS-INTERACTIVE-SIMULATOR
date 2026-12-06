@@ -36,3 +36,12 @@ service worker returns the bytes with the right MIME, Cache-Control: no-store, n
 - **Browser support** relies on service workers. Without one, premium pages do not open (fail closed). iOS Safari and Android Chrome behaviour, and long video seeking, must be verified live.
 - **Case-colliding filenames** (`..._V2.html` vs `..._v2.html`, `V3`/`v3`) work in the bucket (keys are case-sensitive) but break a checkout on macOS or Windows. Hygiene issue; rename later.
 - **File names stay visible.** `premium-manifest.json` must be public so the gateway can recognise addresses, and the repository itself is public, so the *names* and sizes of premium files are visible to anyone. Contents are not. Hashing the names would not help while the repository is public.
+
+## Additions from the implementation-team self-audit
+
+- **Server allowlist.** `get-asset-url` signs only paths in `_shared/premium-paths.mjs` (generated from the same inventory as the public manifest by `scripts/premium-manifest.mjs`; a drift test fails if they differ). A path that merely looks valid gets the same "missing" answer as an absent file and storage is never asked.
+- **Order on the server:** authenticate, count (1..20), rate limit (per account), path syntax, de-duplicate, entitlement, then per path allowlist, then sign. Nothing is signed before the entitlement check (mutant M3).
+- **Rate limit.** In-memory, per function instance: 60 calls/minute and 1500 paths/5 minutes per account, 429 + `Retry-After`. Limits: resets on restart, per instance, not applied before sign-in, cannot stop a paying user saving files they are entitled to. A platform-level limit is still recommended.
+- **Canonical storage keys.** `assetKey()` stores objects under lower-case keys (an upper-case letter becomes `~~x`, a space `~20`), so two repository paths that differ only by case (`…_V2.html`/`…_v2.html`, `…_V3.html`/`…_v3.html`) get different keys even on a case-insensitive store. Reversible; the complete mapping is `PREMIUM-KEY-MAPPING.md` / `premium/KEY-MAPPING.csv`. Originals are not renamed or deleted. Upload reads those two names from git, not the working tree.
+- **Gateway:** `%2f`/`%5c` in a premium address are refused before decoding; the app script is injected only after the page is controlled by the worker (removes a first-visit race).
+- See `PREMIUM-TRUST-BOUNDARY.md`, `PREMIUM-REVOCATION-WINDOW.md`, `PREMIUM-MUTATION-RESULTS.md`, `PREMIUM-HISTORY-REMEDIATION.md`, `PREMIUM-DEVICE-TEST-PLAN.md`, `PREMIUM-SELF-AUDIT.md`.
