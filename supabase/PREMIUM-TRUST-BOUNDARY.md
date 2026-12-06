@@ -43,7 +43,7 @@ So the worker bypass is not an attack on the control: a bypassed worker simply h
 ## Findings that come out of this (also in the self-audit)
 
 1. **Transition mode is not protection** (b02, b03, b06, b15). It must not be deployed as if it were. Strict plus removal of public copies is the only protected state.
-2. **First-visit race** between the gate script and the worker (a premium script 404'd before the worker controlled the page) — fixed locally (`ccuGateway.controlled()`); retested.
+2. **First-visit race** between the gate script and the worker (a premium script 404'd before the worker controlled the page) — fixed on this branch (`ccuGateway.controlled()`, present since base commit `4b3f486`); confirmed again by the boundary tests.
 3. **Restored tab bounces to the landing page** (b09): fails closed but is a usability issue. Recommendation: let `404.html` load the access libraries or remember the return URL.
 4. **The worker fails open to the network if its manifest cannot be loaded.** Harmless in strict mode with no public copies; in transition mode it returns the public copy.
 5. `404.html` hard-codes `/ccu-gateway-sw.js` and scope `/`. Hosting under a subpath would break it.

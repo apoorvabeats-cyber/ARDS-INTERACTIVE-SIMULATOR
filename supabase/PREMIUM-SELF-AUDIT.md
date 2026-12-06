@@ -55,7 +55,7 @@ In transition mode a missing storage object falls back to the public copy, and a
 
 **M-3 (fixed). Case-colliding names could share or corrupt storage keys on a case-insensitive store.** Two pairs: `Cardiac_Rhythm_Decision_Simulator_V2/v2` and `…V3/v3`. A case-folding store would silently overwrite one with the other, and a case-insensitive checkout would hold only one working-tree copy. Fixed with reversible lower-case canonical keys (782 of 897 keys equal the path; 115 are encoded) and upload/removal reading those two files from git. 15 existing protected videos keep their keys. Mutants M8, M9 caught. Residual: the repository still has the two case-colliding file names (hygiene); originals were not renamed or deleted.
 
-**M-4 (fixed). First-visit race.** The gate script could request a premium script before the worker controlled the page; it 404'd. Fixed with `ccuGateway.controlled()`; retested in a real browser.
+**M-4 (fixed on this branch). First-visit race.** The gate script could request a premium script before the worker controlled the page; it 404'd. The fix (`ccuGateway.controlled()`, gate waits for it) is already present in base commit `4b3f486`; this audit's boundary tests (b01, b03, b07) confirm it in a real browser.
 
 **M-5 (open). Revocation window is unproven.** About one minute by design with the default 60 s link, up to five minutes if configured; storage/CDN caching of signed responses is unobserved; in-flight streams and saved copies are outside any bound. `PREMIUM-REVOCATION-WINDOW.md`. Requires staging.
 
