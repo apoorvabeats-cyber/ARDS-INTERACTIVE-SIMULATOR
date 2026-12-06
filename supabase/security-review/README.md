@@ -40,6 +40,7 @@ Static source reading is never counted as runtime proof.
 | 13 | `13-reviewer-selection-and-access-checklists.md` | Reviewer selection checklist and safe-access checklist |
 | 14 | `14-report-template-A-web-cloud.md` | Report template for the web/cloud reviewer |
 | 15 | `15-report-template-B-payment.md` | Report template for the payment reviewer |
+| 16 | `16-independent-reviewer-discovery.md` | How to find and verify two independent reviewers: sources, checks, red flags, comparison table (no candidate contacted or verified) |
 
 ## Existing reports (unchanged, authoritative detail)
 
