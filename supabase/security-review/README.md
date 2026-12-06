@@ -4,7 +4,11 @@ Branch `feature/ccu-premium-content-protection`. Package written 2026-12-06 agai
 
 **Who wrote this:** the implementation team. Every finding, test and claim here is an **implementation-team self-audit**. None of it is independent. The purpose of the package is to let someone who did not write the code check it.
 
-**Nothing has been deployed, migrated, uploaded, merged or rewritten. Production is untouched. No staging environment exists.** The 897 premium files (401.8 MB) are still public on `main` and in Git history. A local pass does not mean they are protected.
+**Nothing has been deployed, migrated, uploaded, merged or rewritten. Production is untouched. No staging environment exists.** The 897 premium files (401.8 MiB, about 421 MB) are still public on `main` and in Git history. A local pass does not mean they are protected.
+
+## Two finding-id schemes
+
+`START-HERE.md` freezes the findings as **F1-F8**. `04-known-issues-and-exposure.md` uses its own list (H1-H3 high, M-n medium, L-n low). They describe the same open items from different angles; neither marks anything resolved, and the F-ids are the ones the reviewers' reports should cite.
 
 ## Evidence labels (used in every file of this package)
 
@@ -41,6 +45,7 @@ Static source reading is never counted as runtime proof.
 | 14 | `14-report-template-A-web-cloud.md` | Report template for the web/cloud reviewer |
 | 15 | `15-report-template-B-payment.md` | Report template for the payment reviewer |
 | 16 | `16-independent-reviewer-discovery.md` | How to find and verify two independent reviewers: sources, checks, red flags, comparison table (no candidate contacted or verified) |
+| 17 | `17-final-package-audit.md` | The team's internal self-audit of this package (not independent): checks, 14 discrepancies found, and how each was resolved |
 
 ## Existing reports (unchanged, authoritative detail)
 
@@ -48,7 +53,7 @@ Static source reading is never counted as runtime proof.
 
 ## Key facts at a glance
 
-- Premium files: **897** (401.8 MB): 335 images, 172 scripts, 149 pages, 89 3D models, 58 audio, 48 videos, 28 data files, 14 stylesheets, 4 text. Public-required: 57. Repository-internal: 251 at `63f285d` (260 once this package is added).
+- Premium files: **897** (401.8 MiB, about 421 MB): 335 images, 172 scripts, 149 pages, 89 3D models, 58 audio, 48 videos, 28 data files, 14 stylesheets, 4 text. Public-required: 57. Repository-internal: 251 at `63f285d`, 274 at `227c1a6` (the count changes whenever tracked files are added; the current figure is in `supabase/premium/inventory.csv`).
 - Server: Supabase Edge Function `get-asset-url` (Deno). Storage: private bucket `ccu-premium`. Browser: service worker `ccu-gateway-sw.js` (scope `/`).
 - Gateway mode today: **transition** (public copies still served as a fallback). Only **strict** mode plus removal of public copies protects anything.
 - Price and policy unchanged: Rs 580/month, 15-minute trial, beta rules, no voluntary refunds.

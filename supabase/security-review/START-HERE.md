@@ -35,7 +35,7 @@ If any head or ancestry differs from the table, report it as a discrepancy befor
 
 - **Web and cloud security reviewer:** `supabase/security-review/brief-A-web-cloud-security.md`
 - **Payment security reviewer:** `supabase/security-review/brief-B-payment-security.md` (and `09-razorpay-isolation-risk.md`, `10-owner-decisions-pending.md`)
-- Both: `supabase/security-review/13-reviewer-selection-and-access-checklists.md` (selection and access rules), `supabase/security-review/README.md` (index and the evidence labels LOCAL / SIMULATED / STAGING-VERIFIED / UNVERIFIED), `04-known-issues-and-exposure.md`, `11-final-handoff-checklist.md`.
+- Both: `supabase/security-review/13-reviewer-selection-and-access-checklists.md` (selection and access rules), `supabase/security-review/16-independent-reviewer-discovery.md` (how the owner finds and verifies reviewers; nothing in it is a verified candidate) and `supabase/security-review/17-final-package-audit.md` (the team's internal self-audit of this package and its corrections), `supabase/security-review/README.md` (index and the evidence labels LOCAL / SIMULATED / STAGING-VERIFIED / UNVERIFIED), `04-known-issues-and-exposure.md`, `11-final-handoff-checklist.md`.
 
 ## 3. Local dependencies
 
@@ -111,11 +111,19 @@ node tests/security/mutation-runner.mjs
 
 The drift checks, node tests and legacy-guard tests were additionally re-run on the final documentation-only commit; their results are in the handoff message, not in this file (a file cannot report on its own commit).
 
-**Earlier runs, superseded, kept so old copies can be reconciled:** the same suites passed with the same counts at `63f285d` (recorded in `03-revocation-keys-tests.md`; node was 400 then, 407 now because 7 guard tests were added) and at `339a687`. Neither is the basis of this matrix.
+**Earlier runs, superseded, kept so old copies can be reconciled.** Counts differ from this matrix, so they are not "the same":
+
+| Commit | Node | Database | Bundle | Apple | Browsers | Mutation | Notes |
+|---|---|---|---|---|---|---|---|
+| `63f285d` era (`03-revocation-keys-tests.md`, historical) | **400/400** | 201/201 | 98/98 | 23/23 | 17, 15, 26, 43 | **18 caught of 18**, recorded at `54827c7` (application code identical to `63f285d`) | The exact commit of every run other than the mutation run is NOT VERIFIED now |
+| `339a687` (superseded earlier tip) | 407/407 | not attributed here | not attributed here | not attributed here | not attributed here | 20 of 20 | Superseded by the `e2bc9b0` rerun; do not rely on it |
+| **`e2bc9b0`** (this matrix) | **407/407** | 201/201 | 98/98 | 23/23 | 17, 15, 26, 43 | **20 caught of 20** | Node 407 = 400 + 7 legacy-guard tests; mutants 20 = 18 + M14 and M15 (added in `8cd0099`) |
+
+The heavy suites were **not** re-run on any later documentation-only commit; only quick checks (drift checks, node tests, guard tests) were. Neither earlier row is the basis of this matrix.
 
 ## 5. Security boundaries (what you may and may not do)
 
-- **No production.** Do not call, scan, load-test or log in to `criticalcareuniverse.in` or the production Supabase project (its URL is public in `critical-care-universe/auth/config.js`; that does not authorise testing it). Reading public pages and the public repository is fine.
+- **No production. Production testing is not authorised.** Do not call, scan, load-test or log in to `criticalcareuniverse.in` or the production Supabase project (its URL is public in `critical-care-universe/auth/config.js`; that does not authorise testing it). Reading public pages and the public repository is fine.
 - **No real money, no real customer data.** No real payment; no `rzp_live_` key; test-mode credentials only, supplied by the owner for a **separate staging project that does not exist yet**.
 - **Do not run the retired uploader** or any migration, upload, removal, history or deployment tool against any project. Do not run `scripts/premium-remove-public-copies.mjs --apply` in a working copy you care about.
 - **No secrets in files, chat, issues or reports.** If you find one, report where, not what.
@@ -132,7 +140,7 @@ These are held at their current severity. **They may be downgraded only with ind
 
 | ID | Finding | Severity | Evidence today |
 |---|---|---|---|
-| F1 | **897 premium files (401.8 MB) are public** on `main` and fetchable without sign-in | High | inventory (LOCAL list); live fetch UNVERIFIED |
+| F1 | **897 premium files (401.8 MiB, about 421 MB) are public** on `main` and fetchable without sign-in | High | inventory (LOCAL list); live fetch UNVERIFIED |
 | F2 | **Git history exposure**: the 897 files plus 42 deleted files are in public history, reachable from clones, forks, old commits and PR refs; permanent for existing copies | High | documented |
 | F3 | **Strict mode is not staging-verified.** Transition mode (current default) provides no protection; strict mode is tested only against a fake server and storage | High | SIMULATED |
 | F4 | **Razorpay test/live isolation gap (P-1):** no runtime or database check of the key mode; Razorpay payments are always stored `environment = 'Production'`; a production project with test keys would accept test payments into the production ledger undetected | High if misconfigured | source review (LOCAL); behaviour UNVERIFIED |

@@ -4,7 +4,7 @@ Evidence legend: see `README.md`. Severity is the implementation team's own view
 
 ## 4.1 Production exposure today (as of this package)
 
-- **All 897 premium files (401.8 MB) are public on `main`** and fetchable without sign-in. Nothing has been migrated or removed. Every protection in this branch is inactive in production because the branch is not merged or deployed. (Source: `PREMIUM-EXPOSURE-AUDIT.md`, `inventory.csv`; the live fact itself is UNVERIFIED by this package because no live request was made in this phase.)
+- **All 897 premium files (401.8 MiB, about 421 MB) are public on `main`** and fetchable without sign-in. Nothing has been migrated or removed. Every protection in this branch is inactive in production because the branch is not merged or deployed. (Source: `PREMIUM-EXPOSURE-AUDIT.md`, `inventory.csv`; the live fact itself is UNVERIFIED by this package because no live request was made in this phase.)
 - **Git history:** the 897 files plus 42 files deleted earlier are in the public history (about 991 MiB pack, 1,213 commits when measured). `raw.githubusercontent.com` at old commits, other branches, tags, pull-request refs and forks keep them. Removing files from the tree does not change this. `PREMIUM-HISTORY-REMEDIATION.md` lists three options (accept, rewrite and force-push with GitHub Support purge, new private repository). **None has been run.** Anything already cloned or forked cannot be recalled.
 - Treat the already-exposed content as published.
 
@@ -36,7 +36,7 @@ Findings fixed on this branch (each with a caught mutant): server allowlist (M-1
 ## 4.3 Corrections to earlier reports (the earlier reports are kept unchanged)
 
 - `PREMIUM-SELF-AUDIT.md` L-6 says objects are not uploaded with an explicit cache-control. Correction: `premium-migrate.mjs` sends `cache-control: private, max-age=0` with each upload. Whether storage honours it, and what the CDN does, is still UNVERIFIED, so the finding stands in weaker form.
-- That report gave 238 repository-internal files; the inventory at `63f285d` says **251** (260 with this package) because the audit added files (documents, tests, mapping). Premium (897) and public-required (57) are unchanged.
+- That report gave 238 repository-internal files; the inventory at `63f285d` says **251** (274 at `227c1a6`; the count changes whenever tracked files are added) because the audit added files (documents, tests, mapping). Premium (897) and public-required (57) are unchanged.
 - The self-audit says the first-visit race was fixed on this branch; the fix (`ccuGateway.controlled()`) is already in base commit `4b3f486`.
 
 ## 4.4 Things deliberately not done

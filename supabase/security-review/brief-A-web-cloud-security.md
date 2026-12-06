@@ -22,7 +22,9 @@ Gateway and service worker; private Supabase bucket; authorization and signed UR
 ## What exists, and what does not
 - Exists: LOCAL tests (real Deno, PostgreSQL, Chromium + a real service worker); SIMULATED browser tests against a fake server and storage; 20 mutation tests, all caught.
 - **Does not exist:** any staging project, any real signed-URL test, any real-device test, any measurement of revocation or caching, any run of the bucket-verify SQL. **Nothing is STAGING-VERIFIED.**
-- **The 897 premium files (401.8 MB) are public today** and in Git history. Transition mode (the current default) does not protect them.
+- **The 897 premium files (401.8 MiB, about 421 MB) are public today** and in Git history. Transition mode (the current default) does not protect them.
+
+**Production testing is not authorised.** No production access of any kind (see `START-HERE.md` section 5).
 
 ## Reproduce locally (offline; no production access)
 ```

@@ -27,7 +27,7 @@ node scripts/premium-manifest.mjs --check       # manifest (mode transition)
 node scripts/premium-keys.mjs --check           # canonical keys, no collisions
 node scripts/bundle-edge-functions.mjs --check  # 18 bundles up to date
 node --test tests/access/*.test.mjs supabase/functions/_shared/*.test.mjs
-node tests/security/mutation-runner.mjs         # 18 mutants, requires a clean tree; reverts each
+node tests/security/mutation-runner.mjs         # 20 mutants (M1-M15 with variants), requires a clean tree; reverts each
 python3 tests/access/gateway-browser.py ; python3 tests/access/gateway-boundary-browser.py
 ```
 The database, bundle-execution and Apple-Deno suites need the PostgreSQL and Deno set-up that the test files in `tests/db/` and `tests/runtime/` expect (see `tests/db/README.md` and `tests/runtime/README.md`; the harness I used here also needs a non-root database user and Deno installs that are not scripted); the mutation runner refuses to start on a dirty tree and verifies a clean tree afterwards.
