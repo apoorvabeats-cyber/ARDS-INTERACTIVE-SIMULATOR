@@ -145,7 +145,25 @@ function maskMethod(p) {
 }
 
 const DAY = 86400000;
-const extendExpiry = (currentExpiryMs, nowMs, periodDays) => Math.max(nowMs, currentExpiryMs || 0) + periodDays * DAY;
+/** One month = one calendar month in UTC, clamped to the end of a shorter month (31 Jan + 1 month = 28 or 29 Feb). The SQL function ccu_add_month does the same. */
+function addMonthUtc(ms) {
+  const d = new Date(ms), y = d.getUTCFullYear(), m = d.getUTCMonth(), day = d.getUTCDate();
+  const last = new Date(Date.UTC(y, m + 2, 0)).getUTCDate();                       // last day of the NEXT month
+  return Date.UTC(y, m + 1, Math.min(day, last), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
+}
+/** A payment made while a paid period is running starts when that period ends; otherwise it starts now. */
+const extendExpiry = (currentExpiryMs, nowMs) => addMonthUtc(Math.max(nowMs, currentExpiryMs || 0));
+
+/**
+ * The provider's own billing-cycle dates (Razorpay subscription current_start / current_end, Unix seconds) are used only when they describe one monthly cycle:
+ * whole seconds, end after start, 28 to 31 days long. Anything else is ignored and the calendar-month rule applies. Returns ISO strings or null.
+ */
+function validProviderPeriod(startSec, endSec) {
+  if (!Number.isInteger(startSec) || !Number.isInteger(endSec) || startSec <= 0 || endSec <= startSec) return null;
+  const days = (endSec - startSec) / 86400;
+  if (days < 28 - 1 / 24 || days > 31 + 1 / 24) return null;
+  return { start: new Date(startSec * 1000).toISOString(), end: new Date(endSec * 1000).toISOString() };
+}
 
 /**
  * Subscription state machine. sub: a user_subscriptions-shaped object or null. seen: Set of payment ids already applied.
@@ -162,7 +180,7 @@ function applyEvent({ sub, seen = new Set(), event, now, cfg }) {
     case "payment_captured": {
       if (event.paymentId && seen.has(event.paymentId)) return { sub: s, duplicate: true };          // duplicate delivery: no second extension
       if (event.paymentId) seen.add(event.paymentId);
-      const to = event.expiryMs && event.platform !== "web" ? event.expiryMs : extendExpiry(exp, nowMs, cfg.periodDays);
+      const to = event.expiryMs && event.platform !== "web" ? event.expiryMs : extendExpiry(exp, nowMs);
       s.subscription_status = "active"; s.verification_status = "verified"; s.grace_until = null;
       s.expiry_date = iso(to); s.purchase_date = s.purchase_date || iso(nowMs); s.transaction_reference = event.paymentId || s.transaction_reference;
       if (event.autoRenew === true) { s.auto_renew_status = true; s.mandate_status = "active"; }
@@ -188,22 +206,35 @@ function applyEvent({ sub, seen = new Set(), event, now, cfg }) {
   }
 }
 
-/** Razorpay webhook body -> normalised events. Unknown events return [] and are acknowledged without effect. */
+/**
+ * Razorpay webhook body -> normalised events. Unknown events return [] and are acknowledged without effect.
+ * Event names and payload fields below are the ones in Razorpay's published webhook documentation (payments, refunds, disputes, subscriptions):
+ *   payment.captured / payment.failed                     payload.payment.entity
+ *   refund.created | .processed | .failed | .speed_changed payload.refund.entity {id, payment_id, amount, status} and payload.payment.entity
+ *   payment.dispute.created | .won | .lost | .closed | .under_review | .action_required   payload.dispute.entity {id, payment_id, amount, currency, amount_deducted, status, phase, reason_code, respond_by, created_at} and payload.payment.entity
+ *   subscription.authenticated | .activated | .charged | .pending | .halted | .cancelled | .completed   payload.subscription.entity {id, status, current_start, current_end, ...}; .charged also has payload.payment.entity
+ * subscription.updated, .paused and .resumed do not change what we sell and are ignored.
+ */
 function normaliseRazorpay(body) {
   const ev = body && body.event, P = body && body.payload || {};
-  const pay = P.payment && P.payment.entity, sub = P.subscription && P.subscription.entity, ref = P.refund && P.refund.entity;
+  const pay = P.payment && P.payment.entity, sub = P.subscription && P.subscription.entity, ref = P.refund && P.refund.entity, dsp = P.dispute && P.dispute.entity;
   const uid = (pay && pay.notes && pay.notes.user_id) || (sub && sub.notes && sub.notes.user_id) || null;
-  const base = { userId: uid, platform: "web" };
+  const at = Number.isInteger(body && body.created_at) ? new Date(body.created_at * 1000).toISOString() : null;
+  const base = { userId: uid, platform: "web", eventAt: at };
   switch (ev) {
-    case "payment.captured": return [{ ...base, type: "payment_captured", paymentId: pay.id, orderId: pay.order_id, subscriptionRef: pay.subscription_id || null, amount: pay.amount, currency: pay.currency, method: maskMethod(pay), purchaseReference: pay.subscription_id || pay.order_id }];
-    case "payment.failed": return [{ ...base, type: "payment_failed", paymentId: pay.id, orderId: pay.order_id, amount: pay.amount, reason: pay.error_description || pay.error_code || null, purchaseReference: pay.subscription_id || pay.order_id }];
-    case "refund.processed": case "refund.created": return [{ ...base, type: "refunded", paymentId: ref.payment_id, refundId: ref.id, amount: ref.amount, purchaseReference: null }];
-    case "subscription.activated": return [{ ...base, type: "pending", autoRenew: true, purchaseReference: sub.id }];
-    case "subscription.charged": return [{ ...base, type: "payment_captured", paymentId: pay && pay.id, subscriptionRef: sub.id, amount: pay && pay.amount, currency: pay && pay.currency, method: maskMethod(pay), autoRenew: true, purchaseReference: sub.id }];
-    case "subscription.pending": return [{ ...base, type: "renewal_failed", purchaseReference: sub.id }];
-    case "subscription.halted": return [{ ...base, type: "halted", purchaseReference: sub.id }];
-    case "subscription.cancelled": return [{ ...base, type: "cancelled", purchaseReference: sub.id }];
-    case "subscription.completed": return [{ ...base, type: "expired", purchaseReference: sub.id }];
+    case "payment.captured": return pay ? [{ ...base, type: "payment_captured", paymentId: pay.id, orderId: pay.order_id, subscriptionRef: pay.subscription_id || null, amount: pay.amount, currency: pay.currency, method: maskMethod(pay), purchaseReference: pay.subscription_id || pay.order_id }] : [];
+    case "payment.failed": return pay ? [{ ...base, type: "payment_failed", paymentId: pay.id, orderId: pay.order_id, amount: pay.amount, reason: pay.error_description || pay.error_code || null, purchaseReference: pay.subscription_id || pay.order_id }] : [];
+    case "refund.created": case "refund.processed": case "refund.failed": case "refund.speed_changed":
+      return ref ? [{ ...base, type: "refund_update", eventName: ev, refundId: ref.id, paymentId: ref.payment_id, amount: ref.amount, status: ref.status }] : [];
+    case "payment.dispute.created": case "payment.dispute.won": case "payment.dispute.lost": case "payment.dispute.closed": case "payment.dispute.under_review": case "payment.dispute.action_required":
+      return dsp ? [{ ...base, type: "dispute", eventName: ev, disputeId: dsp.id, paymentId: dsp.payment_id }] : [];
+    case "subscription.authenticated": return sub ? [{ ...base, type: "mandate", event: "authenticated", ref: sub.id, providerStatus: sub.status }] : [];
+    case "subscription.activated": return sub ? [{ ...base, type: "mandate", event: "activated", ref: sub.id, providerStatus: sub.status }] : [];
+    case "subscription.charged": return pay && sub ? [{ ...base, type: "payment_captured", paymentId: pay.id, subscriptionRef: sub.id, orderId: pay.order_id, amount: pay.amount, currency: pay.currency, method: maskMethod(pay), purchaseReference: sub.id, periodHint: { start: sub.current_start, end: sub.current_end } }] : [];
+    case "subscription.pending": return sub ? [{ ...base, type: "mandate", event: "pending", ref: sub.id, providerStatus: sub.status }, { ...base, type: "renewal_failed", purchaseReference: sub.id }] : [];
+    case "subscription.halted": return sub ? [{ ...base, type: "mandate", event: "halted", ref: sub.id, providerStatus: sub.status }] : [];
+    case "subscription.cancelled": return sub ? [{ ...base, type: "mandate", event: "cancelled", ref: sub.id, providerStatus: sub.status }] : [];
+    case "subscription.completed": return sub ? [{ ...base, type: "mandate", event: "completed", ref: sub.id, providerStatus: sub.status }] : [];
     default: return [];
   }
 }

@@ -145,7 +145,25 @@ function maskMethod(p) {
 }
 
 const DAY = 86400000;
-const extendExpiry = (currentExpiryMs, nowMs, periodDays) => Math.max(nowMs, currentExpiryMs || 0) + periodDays * DAY;
+/** One month = one calendar month in UTC, clamped to the end of a shorter month (31 Jan + 1 month = 28 or 29 Feb). The SQL function ccu_add_month does the same. */
+function addMonthUtc(ms) {
+  const d = new Date(ms), y = d.getUTCFullYear(), m = d.getUTCMonth(), day = d.getUTCDate();
+  const last = new Date(Date.UTC(y, m + 2, 0)).getUTCDate();                       // last day of the NEXT month
+  return Date.UTC(y, m + 1, Math.min(day, last), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
+}
+/** A payment made while a paid period is running starts when that period ends; otherwise it starts now. */
+const extendExpiry = (currentExpiryMs, nowMs) => addMonthUtc(Math.max(nowMs, currentExpiryMs || 0));
+
+/**
+ * The provider's own billing-cycle dates (Razorpay subscription current_start / current_end, Unix seconds) are used only when they describe one monthly cycle:
+ * whole seconds, end after start, 28 to 31 days long. Anything else is ignored and the calendar-month rule applies. Returns ISO strings or null.
+ */
+function validProviderPeriod(startSec, endSec) {
+  if (!Number.isInteger(startSec) || !Number.isInteger(endSec) || startSec <= 0 || endSec <= startSec) return null;
+  const days = (endSec - startSec) / 86400;
+  if (days < 28 - 1 / 24 || days > 31 + 1 / 24) return null;
+  return { start: new Date(startSec * 1000).toISOString(), end: new Date(endSec * 1000).toISOString() };
+}
 
 /**
  * Subscription state machine. sub: a user_subscriptions-shaped object or null. seen: Set of payment ids already applied.
@@ -162,7 +180,7 @@ function applyEvent({ sub, seen = new Set(), event, now, cfg }) {
     case "payment_captured": {
       if (event.paymentId && seen.has(event.paymentId)) return { sub: s, duplicate: true };          // duplicate delivery: no second extension
       if (event.paymentId) seen.add(event.paymentId);
-      const to = event.expiryMs && event.platform !== "web" ? event.expiryMs : extendExpiry(exp, nowMs, cfg.periodDays);
+      const to = event.expiryMs && event.platform !== "web" ? event.expiryMs : extendExpiry(exp, nowMs);
       s.subscription_status = "active"; s.verification_status = "verified"; s.grace_until = null;
       s.expiry_date = iso(to); s.purchase_date = s.purchase_date || iso(nowMs); s.transaction_reference = event.paymentId || s.transaction_reference;
       if (event.autoRenew === true) { s.auto_renew_status = true; s.mandate_status = "active"; }
@@ -188,22 +206,35 @@ function applyEvent({ sub, seen = new Set(), event, now, cfg }) {
   }
 }
 
-/** Razorpay webhook body -> normalised events. Unknown events return [] and are acknowledged without effect. */
+/**
+ * Razorpay webhook body -> normalised events. Unknown events return [] and are acknowledged without effect.
+ * Event names and payload fields below are the ones in Razorpay's published webhook documentation (payments, refunds, disputes, subscriptions):
+ *   payment.captured / payment.failed                     payload.payment.entity
+ *   refund.created | .processed | .failed | .speed_changed payload.refund.entity {id, payment_id, amount, status} and payload.payment.entity
+ *   payment.dispute.created | .won | .lost | .closed | .under_review | .action_required   payload.dispute.entity {id, payment_id, amount, currency, amount_deducted, status, phase, reason_code, respond_by, created_at} and payload.payment.entity
+ *   subscription.authenticated | .activated | .charged | .pending | .halted | .cancelled | .completed   payload.subscription.entity {id, status, current_start, current_end, ...}; .charged also has payload.payment.entity
+ * subscription.updated, .paused and .resumed do not change what we sell and are ignored.
+ */
 function normaliseRazorpay(body) {
   const ev = body && body.event, P = body && body.payload || {};
-  const pay = P.payment && P.payment.entity, sub = P.subscription && P.subscription.entity, ref = P.refund && P.refund.entity;
+  const pay = P.payment && P.payment.entity, sub = P.subscription && P.subscription.entity, ref = P.refund && P.refund.entity, dsp = P.dispute && P.dispute.entity;
   const uid = (pay && pay.notes && pay.notes.user_id) || (sub && sub.notes && sub.notes.user_id) || null;
-  const base = { userId: uid, platform: "web" };
+  const at = Number.isInteger(body && body.created_at) ? new Date(body.created_at * 1000).toISOString() : null;
+  const base = { userId: uid, platform: "web", eventAt: at };
   switch (ev) {
-    case "payment.captured": return [{ ...base, type: "payment_captured", paymentId: pay.id, orderId: pay.order_id, subscriptionRef: pay.subscription_id || null, amount: pay.amount, currency: pay.currency, method: maskMethod(pay), purchaseReference: pay.subscription_id || pay.order_id }];
-    case "payment.failed": return [{ ...base, type: "payment_failed", paymentId: pay.id, orderId: pay.order_id, amount: pay.amount, reason: pay.error_description || pay.error_code || null, purchaseReference: pay.subscription_id || pay.order_id }];
-    case "refund.processed": case "refund.created": return [{ ...base, type: "refunded", paymentId: ref.payment_id, refundId: ref.id, amount: ref.amount, purchaseReference: null }];
-    case "subscription.activated": return [{ ...base, type: "pending", autoRenew: true, purchaseReference: sub.id }];
-    case "subscription.charged": return [{ ...base, type: "payment_captured", paymentId: pay && pay.id, subscriptionRef: sub.id, amount: pay && pay.amount, currency: pay && pay.currency, method: maskMethod(pay), autoRenew: true, purchaseReference: sub.id }];
-    case "subscription.pending": return [{ ...base, type: "renewal_failed", purchaseReference: sub.id }];
-    case "subscription.halted": return [{ ...base, type: "halted", purchaseReference: sub.id }];
-    case "subscription.cancelled": return [{ ...base, type: "cancelled", purchaseReference: sub.id }];
-    case "subscription.completed": return [{ ...base, type: "expired", purchaseReference: sub.id }];
+    case "payment.captured": return pay ? [{ ...base, type: "payment_captured", paymentId: pay.id, orderId: pay.order_id, subscriptionRef: pay.subscription_id || null, amount: pay.amount, currency: pay.currency, method: maskMethod(pay), purchaseReference: pay.subscription_id || pay.order_id }] : [];
+    case "payment.failed": return pay ? [{ ...base, type: "payment_failed", paymentId: pay.id, orderId: pay.order_id, amount: pay.amount, reason: pay.error_description || pay.error_code || null, purchaseReference: pay.subscription_id || pay.order_id }] : [];
+    case "refund.created": case "refund.processed": case "refund.failed": case "refund.speed_changed":
+      return ref ? [{ ...base, type: "refund_update", eventName: ev, refundId: ref.id, paymentId: ref.payment_id, amount: ref.amount, status: ref.status }] : [];
+    case "payment.dispute.created": case "payment.dispute.won": case "payment.dispute.lost": case "payment.dispute.closed": case "payment.dispute.under_review": case "payment.dispute.action_required":
+      return dsp ? [{ ...base, type: "dispute", eventName: ev, disputeId: dsp.id, paymentId: dsp.payment_id }] : [];
+    case "subscription.authenticated": return sub ? [{ ...base, type: "mandate", event: "authenticated", ref: sub.id, providerStatus: sub.status }] : [];
+    case "subscription.activated": return sub ? [{ ...base, type: "mandate", event: "activated", ref: sub.id, providerStatus: sub.status }] : [];
+    case "subscription.charged": return pay && sub ? [{ ...base, type: "payment_captured", paymentId: pay.id, subscriptionRef: sub.id, orderId: pay.order_id, amount: pay.amount, currency: pay.currency, method: maskMethod(pay), purchaseReference: sub.id, periodHint: { start: sub.current_start, end: sub.current_end } }] : [];
+    case "subscription.pending": return sub ? [{ ...base, type: "mandate", event: "pending", ref: sub.id, providerStatus: sub.status }, { ...base, type: "renewal_failed", purchaseReference: sub.id }] : [];
+    case "subscription.halted": return sub ? [{ ...base, type: "mandate", event: "halted", ref: sub.id, providerStatus: sub.status }] : [];
+    case "subscription.cancelled": return sub ? [{ ...base, type: "mandate", event: "cancelled", ref: sub.id, providerStatus: sub.status }] : [];
+    case "subscription.completed": return sub ? [{ ...base, type: "mandate", event: "completed", ref: sub.id, providerStatus: sub.status }] : [];
     default: return [];
   }
 }
@@ -324,6 +355,244 @@ function servePublic(handler: (c: { req: Request; raw: string }) => Promise<Resp
   });
 }
 
+// ===== _shared/policy.mjs =====
+// The wording and versions that auto-renewal consent is recorded against. Pure; shared by the server and the tests.
+// The screen shows CONSENT_TEXT; the server stores CONSENT_VERSION plus a SHA-256 fingerprint of this exact text with every consent,
+// so the wording a person agreed to can always be shown later even if the screen text changes.
+const TERMS_VERSION = "2026-12-06";
+const CONSENT_VERSION = "autorenew-2026-12-06";
+const CONSENT_TEXT = "I authorise automatic monthly charges of ₹580 until I turn auto-renewal off.";
+
+async function sha256Hex(text) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// ===== _shared/payflow.mjs =====
+// Payment orchestration for website (Razorpay) payments. Pure JavaScript with injected dependencies, so the Edge Functions and the tests run the SAME code.
+//
+//   deps.rpc(name, args)            call a SQL function (all state changes happen there, each as one transaction); throws on a database error
+//   deps.provider.get(path)         Razorpay REST read   -> { ok, status, data }
+//   deps.provider.post(path, body)  Razorpay REST write  -> { ok, status, data }
+//   deps.notify(userId, kind, o)    email the account holder (best effort)
+//   deps.alertAdmins(subject, text) email the administrators (best effort)
+//   deps.events.begin(key, type) -> { duplicate }    deps.events.finish(key, outcome)     webhook delivery log (payment_events)
+//   deps.planRef                    the Razorpay plan id used for auto-renewal (secret RAZORPAY_PLAN_ID)
+//
+// Rules: a browser's word or a webhook body never grants access by itself. The payment is re-read from the provider, checked against what WE asked for,
+// and only then handed to ccu_settle_payment. Nothing in this file writes to a table directly.
+
+
+
+const need = (r, what) => { if (!r || !r.ok) throw new Error("gateway_read_failed:" + what); return r.data; };
+
+/** ---------------------------------------------------------------- checkout */
+async function beginCheckout(deps, { userId, email, mode, body }) {
+  if (mode !== "one_time" && mode !== "auto_renew") return { status: 400, body: { error: "bad_mode" } };
+  const plan = await deps.rpc("ccu_active_plan");
+  if (!plan) return { status: 409, body: { error: "plan_not_available" } };
+  let consentSha = "-", consentVersion = "-", termsVersion = String(body.terms_version ?? "");
+  if (mode === "auto_renew") {
+    if (body.auto_renew_consent !== true) return { status: 400, body: { error: "auto_renew_consent_required" } };           // off by default; never implied
+    if (body.consent_version !== CONSENT_VERSION || body.terms_version !== TERMS_VERSION) return { status: 409, body: { error: "terms_outdated" } };
+    consentSha = await sha256Hex(CONSENT_TEXT); consentVersion = CONSENT_VERSION; termsVersion = TERMS_VERSION;
+  }
+  const r = await deps.rpc("ccu_begin_checkout", { p_user: userId, p_mode: mode, p_amount: plan.price_paise, p_plan_id: plan.plan_id, p_plan_version: plan.version, p_terms_version: termsVersion || TERMS_VERSION, p_consent_version: consentVersion, p_consent_sha: consentSha });
+  for (const ref of r.stale_mandates ?? []) await cancelAtProvider(deps, ref, false);                          // best effort: a subscription nobody paid for
+  if (r.error) return { status: 409, body: { error: r.error } };
+  const common = { name: "Critical Care Universe", currency: "INR", prefill_email: email };
+  if (r.reuse) {
+    return { status: 200, body: mode === "one_time"
+      ? { mode, order_id: r.order_id, amount: r.amount, ...common, description: "CCU monthly access (one month, no auto-renewal)" }
+      : { mode, subscription_id: r.subscription_id, amount: r.amount, ...common, description: "CCU monthly access, renews every month until you turn auto-renewal off" } };
+  }
+  let made;
+  if (mode === "one_time") made = await deps.provider.post("/orders", { amount: plan.price_paise, currency: "INR", receipt: ("ccu_" + crypto.randomUUID().replace(/-/g, "")).slice(0, 40), notes: { user_id: userId, plan_id: plan.plan_id, mode } });
+  else {
+    if (!deps.planRef) { await deps.rpc("ccu_fail_checkout", { p_checkout_id: r.checkout_id, p_mode: mode }); return { status: 503, body: { error: "auto_renew_not_configured" } }; }
+    made = await deps.provider.post("/subscriptions", { plan_id: deps.planRef, total_count: 120, quantity: 1, customer_notify: 1, notes: { user_id: userId, plan_id: plan.plan_id, mode } });
+  }
+  if (!made.ok || !made.data?.id) { await deps.rpc("ccu_fail_checkout", { p_checkout_id: r.checkout_id, p_mode: mode }); return { status: 502, body: { error: "gateway_error" } }; }
+  await deps.rpc("ccu_attach_checkout", { p_checkout_id: r.checkout_id, p_mode: mode, p_provider_ref: made.data.id });
+  return { status: 200, body: mode === "one_time"
+    ? { mode, order_id: made.data.id, amount: plan.price_paise, ...common, description: "CCU monthly access (one month, no auto-renewal)" }
+    : { mode, subscription_id: made.data.id, amount: plan.price_paise, ...common, description: "CCU monthly access, renews every month until you turn auto-renewal off" } };
+}
+
+/** ---------------------------------------------------------------- a captured payment */
+/**
+ * o: { paymentId, ref (order id, or subscription id), kind: "order" | "subscription" | "renewal", userId (if the caller is known), periodHint {start,end} in Unix seconds, actor, reason }
+ * Returns { ok, status, ... }. Throws only for things a retry can fix (provider unreachable, database error).
+ */
+async function settleRazorpayPayment(deps, o) {
+  const pay = need(await deps.provider.get("/payments/" + encodeURIComponent(o.paymentId)), "payment");
+  const exp = await deps.rpc("ccu_expected_amount", { p_ref: o.ref });
+  if (exp.amount_paise == null || !exp.user_id) { await deps.audit?.(o.actor, "payment_rejected", o.paymentId, { code: "unknown_order" }); return { ok: false, status: "unknown_order" }; }
+  if (o.userId && o.userId !== exp.user_id) return { ok: false, status: "unknown_order" };                       // someone else's order, or one we never made
+  const chk = checkPayment({ payment: pay, expected: { amountPaise: exp.amount_paise, currency: "INR", orderId: o.kind === "order" ? o.ref : undefined } });
+  if (!chk.ok) { await deps.audit?.(o.actor, "payment_rejected", o.paymentId, { code: chk.code }); return { ok: false, status: chk.code }; }
+  let hint = null;
+  if (o.kind !== "order") {
+    let h = o.periodHint;
+    if (!h) { const s = await deps.provider.get("/subscriptions/" + encodeURIComponent(o.ref)); if (s.ok) h = { start: s.data.current_start, end: s.data.current_end }; }       // first charge, read at checkout time
+    hint = h ? validProviderPeriod(h.start, h.end) : null;
+    if (h && !hint) await deps.audit?.(o.actor, "provider_period_rejected", o.paymentId, { start: h.start, end: h.end });
+  }
+  const res = await deps.rpc("ccu_settle_payment", {
+    p_user: exp.user_id, p_gateway: "razorpay", p_payment_id: o.paymentId, p_order_ref: o.ref, p_amount: pay.amount, p_method: maskMethod(pay), p_kind: o.kind,
+    p_provider_start: hint?.start ?? null, p_provider_end: hint?.end ?? null, p_actor: o.actor, p_reason: o.reason ?? null });
+  for (const x of res.extra_mandates ?? []) await cancelAtProvider(deps, x.ref, true);                           // a second live mandate: end it so the person is never billed twice
+  if (res.status === "applied" || res.status === "recovered") await deps.notify(exp.user_id, "success", { amountPaise: pay.amount, expiry: res.sync?.expiry });
+  return { ok: true, status: res.status, userId: exp.user_id, expiry: res.sync?.expiry ?? null };
+}
+
+/** ---------------------------------------------------------------- mandates */
+/** Asks Razorpay to stop a subscription. atCycleEnd true: keep it until the cycle ends (it was already charged). Records the outcome. */
+async function cancelAtProvider(deps, ref, atCycleEnd) {
+  let r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: atCycleEnd ? 1 : 0 });
+  if (!r.ok && atCycleEnd && r.status === 400) r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 0 });      // no billing cycle yet: nothing was charged
+  let ok = r.ok, providerStatus = r.data?.status ?? null, err = ok ? null : (r.data?.error?.description || "provider_error");
+  if (!ok) {                                                                                                     // already cancelled? ask the provider rather than assume
+    const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
+    if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; providerStatus = g.data.status; err = null; }
+  }
+  await deps.rpc("ccu_mandate_cleanup_result", { p_ref: ref, p_ok: ok, p_error: err });
+  return { ok, providerStatus };
+}
+
+/** The person turned auto-renewal off. The mandate is marked cancelled ONLY after the provider confirms; a failure leaves it active and can simply be retried. */
+async function cancelAutoRenew(deps, { userId, actor }) {
+  const m = await deps.rpc("ccu_mandate_for_cancel", { p_user: userId });
+  if (!m) return { status: 409, body: { error: "no_auto_renew" } };
+  let r = await deps.provider.post("/subscriptions/" + encodeURIComponent(m.ref) + "/cancel", { cancel_at_cycle_end: 1 });
+  if (!r.ok && r.status === 400) r = await deps.provider.post("/subscriptions/" + encodeURIComponent(m.ref) + "/cancel", { cancel_at_cycle_end: 0 });       // no billing cycle yet (nothing charged)
+  let ok = r.ok, st = r.data?.status ?? null, err = ok ? null : (r.data?.error?.description || "provider_error");
+  if (!ok) { const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(m.ref)); if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; st = g.data.status; err = null; } }
+  const res = await deps.rpc("ccu_mandate_cancel_result", { p_user: userId, p_ref: m.ref, p_ok: ok, p_provider_status: st, p_error: err, p_actor: actor });
+  if (!ok) return { status: 502, body: { error: "gateway_error" } };
+  await deps.notify(userId, "cancelled", { expiry: res.sync?.expiry });
+  return { status: 200, body: { ok: true, accessUntil: res.sync?.expiry ?? null, mandate: res.status } };
+}
+
+async function cleanupMandates(deps) {
+  const list = await deps.rpc("ccu_mandates_to_cleanup");
+  const out = [];
+  for (const m of list) out.push({ ref: m.ref, ...(await cancelAtProvider(deps, m.ref, m.status === "superseded")) });
+  return out;
+}
+
+/** ---------------------------------------------------------------- reversals and disputes */
+async function handleRefundEvent(deps, ev) {
+  const rf = need(await deps.provider.get("/refunds/" + encodeURIComponent(ev.refundId)), "refund");                      // the provider's own current state, not the webhook's
+  if (rf.payment_id !== ev.paymentId) return "refund_payment_mismatch";
+  const r = await deps.rpc("ccu_record_reversal", { p_gateway: "razorpay", p_reversal_id: rf.id, p_kind: "refund", p_payment_id: rf.payment_id, p_amount: rf.amount, p_status: rf.status, p_event_at: null, p_actor: "gateway:razorpay" });
+  if (r.changed && r.user_id) await deps.notify(r.user_id, "reversal", { amountPaise: r.reversed_paise });
+  if (r.changed && r.partial) await deps.alertAdmins("Partial refund on " + rf.payment_id, `Razorpay reports a partial refund (${rf.amount} paise, refund ${rf.id}) on payment ${rf.payment_id}. Access is NOT shortened automatically: a partial refund does not by itself end a month. Review in the admin Payments tab.`);
+  if (r.pending_payment) return "reversal_waiting_for_payment";
+  return r.changed ? (r.full ? "refunded" : r.partial ? "partially_refunded" : "refund_pending") : "refund_unchanged";
+}
+
+async function handleDisputeEvent(deps, ev, eventId) {
+  const d = need(await deps.provider.get("/disputes/" + encodeURIComponent(ev.disputeId)), "dispute");
+  if (d.payment_id !== ev.paymentId) return "dispute_payment_mismatch";
+  const ts = (n) => (Number.isInteger(n) ? new Date(n * 1000).toISOString() : null);
+  const r = await deps.rpc("ccu_record_dispute", {
+    p_gateway: "razorpay", p_event_key: "razorpay:" + eventId + ":" + ev.eventName, p_event_type: ev.eventName, p_dispute_id: d.id, p_payment_id: d.payment_id, p_amount: d.amount ?? null, p_currency: d.currency ?? null,
+    p_amount_deducted: d.amount_deducted ?? 0, p_status: String(d.status), p_phase: d.phase ?? null, p_reason_code: d.reason_code ?? null, p_respond_by: ts(d.respond_by), p_provider_created: ts(d.created_at), p_event_at: ev.eventAt, p_actor: "gateway:razorpay" });
+  if (r.duplicate) return "duplicate_dispute_event";
+  if (r.alert) await deps.alertAdmins("Dispute " + ev.eventName.replace("payment.dispute.", "") + ": " + d.id, `Razorpay reports dispute ${d.id} on payment ${d.payment_id} (status ${d.status}, phase ${d.phase ?? "n/a"}, amount ${d.amount ?? "n/a"} paise${r.linked ? "" : ", payment NOT found in our records"}${r.conflict ? ", CONFLICTING final outcomes" : ""}). Respond-by: ${ts(d.respond_by) ?? "n/a"}. Open the admin Payments tab to inspect.`);
+  const rev = r.reversal;
+  if (rev?.changed && rev.user_id) await deps.notify(rev.user_id, "reversal", { amountPaise: rev.reversed_paise });
+  return "dispute_" + d.status + (rev?.changed ? "_reversed" : "");
+}
+
+async function handleMandateEvent(deps, ev) {
+  const r = await deps.rpc("ccu_mandate_event", { p_ref: ev.ref, p_event: ev.event, p_provider_status: ev.providerStatus ?? null, p_event_at: ev.eventAt, p_actor: "gateway:razorpay" });
+  for (const x of r.extra_mandates ?? []) await cancelAtProvider(deps, x.ref, true);
+  if (r.status === "cancelled" && r.user_id) await deps.notify(r.user_id, "cancelled", { expiry: r.sync?.expiry });
+  return r.unknown ? "mandate_unknown" : r.ignored ? "mandate_ignored" : r.stale ? "mandate_stale" : "mandate_" + r.status;
+}
+
+/** ---------------------------------------------------------------- the webhook, after its signature has been verified */
+async function processWebhook(deps, { body, eventId }) {
+  const key = "razorpay:" + eventId;
+  const { duplicate } = await deps.events.begin(key, String(body.event ?? "").slice(0, 80));   // duplicate = this delivery already finished; a delivery that FAILED part-way is retried
+  if (duplicate) return { duplicate: true, outcomes: [] };
+  const outcomes = [];
+  try {
+    for (const ev of normaliseRazorpay(body)) {
+      if (ev.type === "payment_captured") {
+        const ref = ev.subscriptionRef || ev.orderId;
+        const owner = await deps.rpc("ccu_resolve_owner", { p_ref: ref, p_payment_id: ev.paymentId });
+        if (!owner.user_id) { outcomes.push("payment_captured:unknown_owner"); continue; }
+        const r = await settleRazorpayPayment(deps, { paymentId: ev.paymentId, ref, kind: ev.subscriptionRef ? "renewal" : "order", periodHint: ev.periodHint ?? null, actor: "gateway:razorpay" });
+        outcomes.push(r.ok ? r.status : "payment_rejected:" + r.status);
+      } else if (ev.type === "payment_failed") {
+        const r = await deps.rpc("ccu_payment_failed", { p_order_ref: ev.orderId ?? "-", p_reason: ev.reason ?? "" });
+        if (r.updated && r.user_id) await deps.notify(r.user_id, "failed");
+        outcomes.push(r.updated ? "failed_recorded" : "failed_ignored");
+      } else if (ev.type === "refund_update") outcomes.push(await handleRefundEvent(deps, ev));
+      else if (ev.type === "dispute") outcomes.push(await handleDisputeEvent(deps, ev, eventId));
+      else if (ev.type === "mandate") outcomes.push(await handleMandateEvent(deps, ev));
+      else if (ev.type === "renewal_failed") {
+        const owner = await deps.rpc("ccu_resolve_owner", { p_ref: ev.purchaseReference, p_payment_id: null });
+        if (owner.user_id) await deps.notify(owner.user_id, "renewal_failed", {});                          // NO access is granted for a failed charge; the paid-through date is unchanged
+        outcomes.push("renewal_failed");
+      }
+    }
+  } catch (e) {
+    await deps.events.fail?.(key, String(e?.message ?? e).slice(0, 200));
+    throw e;                                                                                                // the caller answers 500 so Razorpay delivers it again
+  }
+  await deps.events.finish(key, outcomes.join(",").slice(0, 200) || "ignored");
+  return { duplicate: false, outcomes };
+}
+
+/** ---------------------------------------------------------------- administration (every one records WHO, WHY, WHICH payment and WHICH account) */
+const reasonOk = (r) => typeof r === "string" && r.trim().length >= 10 && r.length <= 500;
+
+async function adminReconcilePayment(deps, { paymentId, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  const pay = need(await deps.provider.get("/payments/" + encodeURIComponent(paymentId)), "payment");
+  const ref = pay.order_id || null;
+  const owner = await deps.rpc("ccu_resolve_owner", { p_ref: ref, p_payment_id: paymentId });
+  if (!owner.user_id) return { status: 409, body: { error: "unknown_owner" } };                                    // a payment we have no record of can never be granted by hand
+  const exp = ref ? await deps.rpc("ccu_expected_amount", { p_ref: ref }) : { via: null };
+  const r = await settleRazorpayPayment(deps, { paymentId, ref, kind: exp.via === "mandate" ? "renewal" : "order", actor: admin, reason });
+  if (!r.ok) return { status: 409, body: { error: r.status } };
+  return { status: 200, body: { ok: true, result: r.status, expiry: r.expiry } };
+}
+
+/** Revoke only what the PROVIDER confirms was returned: the payment's real refunded amount, minus what refund events already recorded. */
+async function adminRevokePayment(deps, { paymentId, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  const pay = need(await deps.provider.get("/payments/" + encodeURIComponent(paymentId)), "payment");
+  const refunded = Number.isInteger(pay.amount_refunded) ? pay.amount_refunded : 0;
+  if (refunded <= 0) return { status: 409, body: { error: "no_provider_evidence" } };
+  const insp = await deps.rpc("ccu_admin_inspect_payment", { p_payment_id: paymentId, p_admin: admin });
+  if (!insp.found) return { status: 404, body: { error: "unknown_payment" } };
+  const others = (insp.reversals ?? []).filter((x) => x.reversal_id !== "admin:" + paymentId).reduce((a, x) => a + (x.counted_paise || 0), 0);
+  const mine = (insp.reversals ?? []).filter((x) => x.reversal_id === "admin:" + paymentId).reduce((a, x) => a + (x.counted_paise || 0), 0);
+  const delta = Math.max(0, Math.min(refunded, pay.amount) - others);                                       // only what the provider returned and our records do not already show
+  if (delta === mine) return { status: 200, body: { ok: true, result: "already_reflected" } };
+  const r = await deps.rpc("ccu_record_reversal", { p_gateway: "razorpay", p_reversal_id: "admin:" + paymentId, p_kind: "refund", p_payment_id: paymentId, p_amount: delta, p_status: "processed", p_event_at: null, p_actor: admin, p_reason: reason });
+  return { status: 200, body: { ok: true, result: r.full ? "revoked" : "partially_reversed", reversed_paise: r.reversed_paise } };
+}
+
+async function adminRecalc(deps, { userId, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  return { status: 200, body: await deps.rpc("ccu_admin_recalc", { p_user: userId, p_admin: admin, p_reason: reason }) };
+}
+
+/** Re-read one dispute from the provider and apply it (for a dispute whose webhook was missed or arrived before its payment was recorded). */
+async function adminRefreshDispute(deps, { disputeId, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  const d = need(await deps.provider.get("/disputes/" + encodeURIComponent(disputeId)), "dispute");
+  const out = await handleDisputeEvent(deps, { eventName: "payment.dispute." + d.status, disputeId: d.id, paymentId: d.payment_id, eventAt: null }, "admin-" + disputeId + "-" + d.status);
+  await deps.audit?.(admin, "admin_dispute_refreshed", disputeId, { reason, payment_id: d.payment_id });
+  return { status: 200, body: { ok: true, result: out } };
+}
+
 // ===== _shared/payio.ts =====
 // Database side of payments: turns a VERIFIED payment or store event into a subscription row. Server only.
 // Nothing here is reachable from a browser, and nothing here trusts a browser's word that a payment succeeded.
@@ -346,53 +615,77 @@ async function razorpay(path: string, method = "GET", body?: unknown) {
   return { ok: r.ok, status: r.status, data };
 }
 
-/** Records the start of a payment attempt. The amount is what WE asked for; it is later compared with what the gateway reports. */
-async function recordAttempt(userId: string, gateway: string, orderId: string, amountPaise: number, planId: string, extra: Record<string, unknown> = {}) {
-  const { error } = await db!.from("payment_transactions").insert({ user_id: userId, account_ref: userId, gateway, order_id: orderId, amount_paise: amountPaise, payment_status: "created", plan_id: planId, purchase_reference: orderId, ...extra });
-  if (error) throw new Error("db_write_failed");
+/** Calls one of the transactional SQL functions (ccu_*). Each one is a single database transaction, so nothing here can leave a payment half applied. */
+async function rpc(name: string, args: Record<string, unknown> = {}) {
+  const { data, error } = await db!.rpc(name, args);
+  if (error) throw new Error("db_rpc_failed:" + name + ":" + String(error.code ?? "").slice(0, 10));
+  return data;
 }
 
-async function findAttempt(gateway: string, ref: string) {
-  const { data } = await db!.from("payment_transactions").select("*").eq("gateway", gateway).eq("order_id", ref).order("created_at", { ascending: true }).limit(1).maybeSingle();
+const provider = { get: (path: string) => razorpay(path), post: (path: string, body: unknown) => razorpay(path, "POST", body) };
+
+/** The administrators' own addresses (ADMIN_EMAILS), for alerts that need a human (disputes, reconciliation). */
+async function alertAdmins(subject: string, text: string) {
+  for (const to of ADMINS) await sendMail(to, "[CCU] " + subject, `<p>${text.replace(/[<>&]/g, "")}</p>`);
+}
+
+/** payment_events: every webhook delivery is logged once. A delivery that FAILED part-way is processed again when Razorpay retries it. */
+const events = {
+  async begin(key: string, type: string) {
+    const { error } = await db!.from("payment_events").insert({ event_key: key, gateway: "razorpay", event_type: type });
+    if (!error) return { duplicate: false };
+    const { data: prev } = await db!.from("payment_events").select("processed_at").eq("event_key", key).maybeSingle();
+    return { duplicate: !!prev?.processed_at };
+  },
+  async finish(key: string, outcome: string) { await db!.from("payment_events").update({ processed_at: new Date().toISOString(), outcome }).eq("event_key", key); },
+  async fail(key: string, why: string) { await db!.from("payment_events").update({ processed_at: null, outcome: "failed:" + why }).eq("event_key", key); },
+};
+
+/** Everything payflow.mjs needs, wired to the real database and the real gateway. */
+function payDeps() {
+  return { rpc, provider, notify, alertAdmins, events, audit, planRef: env("RAZORPAY_PLAN_ID") };
+}
+
+async function loadSub(userId: string, platform: string) {
+  const { data } = await db!.from("user_subscriptions").select("*").eq("user_id", userId).eq("platform", platform).limit(1).maybeSingle();
   return data;
 }
 
 /**
- * Atomically claims a captured payment. Exactly one caller wins for a given payment id, however many times the browser
- * callback and the webhook (or a retry) arrive. Returns the transaction row if THIS call is the first to apply it, else null.
+ * Google Play / App Store events only. (Website payments never come through here: they are applied by ccu_settle_payment, in the database.)
+ * Compare-and-swap on the row's version, so two events for the same account cannot overwrite each other; the unique (user_id, platform) index
+ * means two first-time events cannot create two rows.
  */
+async function applyToSub(userId: string, platform: "google_play" | "apple", ref: string, event: Record<string, unknown>) {
+  if ((platform as string) === "web") throw new Error("web_payments_are_applied_in_sql");
+  const cfg = await loadCfg();
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const existing = await loadSub(userId, platform);
+    const { sub, duplicate } = applyEvent({ sub: existing, seen: new Set(), event: { ...event, userId, platform, purchaseReference: ref }, now: Date.now(), cfg });
+    if (duplicate) return { sub: existing, changed: false };
+    const row: Record<string, unknown> = { user_id: userId, account_ref: userId, platform, product_id: cfg.planId, purchase_reference: ref || sub.purchase_reference, transaction_reference: sub.transaction_reference, subscription_status: sub.subscription_status, mandate_status: sub.mandate_status, auto_renew_status: !!sub.auto_renew_status, purchase_date: sub.purchase_date, expiry_date: sub.expiry_date, grace_until: sub.grace_until, verification_status: sub.verification_status, last_event_at: sub.last_event_at };
+    if (existing) {
+      const { data, error } = await db!.from("user_subscriptions").update({ ...row, version: (existing.version ?? 0) + 1 }).eq("id", existing.id).eq("version", existing.version ?? 0).select("*");
+      if (error) throw new Error("db_write_failed");
+      if (data && data.length) return { sub: data[0], changed: true };
+      continue;                                                                                                // someone else changed the row first: read it again and redo the calculation
+    }
+    const { data, error } = await db!.from("user_subscriptions").insert({ ...row, version: 1 }).select("*");
+    if (!error && data && data.length) return { sub: data[0], changed: true };
+    if (error && error.code !== "23505") throw new Error("db_write_failed");                                  // 23505: another first-time event created the row; loop and update it
+  }
+  throw new Error("db_conflict");
+}
+
+/** Store purchase records (Google Play / App Store). The entitlement itself comes from the store's own state and does not depend on this row. */
 async function claimCapture(o: { userId: string; gateway: string; paymentId: string; orderId: string | null; amountPaise: number; method: string | null; planId: string }) {
   const d = db!;
-  const { data: same } = await d.from("payment_transactions").select("id,payment_status").eq("gateway", o.gateway).eq("transaction_id", o.paymentId).maybeSingle();
-  if (same) return null;                                       // this exact payment was already recorded
-  if (o.orderId) {
-    const { data: won } = await d.from("payment_transactions").update({ transaction_id: o.paymentId, payment_status: "captured", payment_method: o.method, amount_paise: o.amountPaise, settlement_status: "captured", failure_reason: null })
-      .eq("gateway", o.gateway).eq("order_id", o.orderId).is("transaction_id", null).in("payment_status", ["created", "pending", "authorized", "failed"]).select("*").limit(1);
-    if (won && won.length) return won[0];
-  }
-  // renewal charges have no pre-created order row: insert (the unique index on gateway+transaction_id makes a second insert fail)
-  const { data: ins, error } = await d.from("payment_transactions").insert({ user_id: o.userId, account_ref: o.userId, gateway: o.gateway, transaction_id: o.paymentId, order_id: o.orderId, amount_paise: o.amountPaise, payment_method: o.method, payment_status: "captured", plan_id: o.planId, purchase_reference: o.orderId, settlement_status: "captured" }).select("*").maybeSingle();
+  const { data: same } = await d.from("payment_transactions").select("id").eq("gateway", o.gateway).eq("transaction_id", o.paymentId).maybeSingle();
+  if (same) return null;
+  const now = new Date().toISOString();
+  const { data: ins, error } = await d.from("payment_transactions").insert({ user_id: o.userId, account_ref: o.userId, gateway: o.gateway, transaction_id: o.paymentId, order_id: o.orderId, amount_paise: o.amountPaise, payment_method: o.method, payment_status: "captured", plan_id: o.planId, purchase_reference: o.orderId, settlement_status: "captured", kind: "store", captured_at: now, applied_at: now }).select("*").maybeSingle();
   if (error) return null;
   return ins;
-}
-
-async function loadSub(userId: string, platform: string) {
-  const { data } = await db!.from("user_subscriptions").select("*").eq("user_id", userId).eq("platform", platform).order("expiry_date", { ascending: false, nullsFirst: false }).limit(1).maybeSingle();
-  return data;
-}
-
-/** Runs the pure state machine and saves the result. One subscription row per user per platform, extended or changed in place. */
-async function applyToSub(userId: string, platform: "web" | "google_play" | "apple", ref: string, event: Record<string, unknown>) {
-  const cfg = await loadCfg();
-  const existing = await loadSub(userId, platform);
-  const { sub, duplicate } = applyEvent({ sub: existing, seen: new Set(), event: { ...event, userId, platform, purchaseReference: ref }, now: Date.now(), cfg });
-  if (duplicate) return { sub: existing, changed: false };
-  const keepRef = existing && existing.mandate_status === "active" && String(existing.purchase_reference).startsWith("sub_") && platform === "web" && String(ref).startsWith("order_");
-  const row: Record<string, unknown> = { user_id: userId, account_ref: userId, platform, product_id: cfg.planId, purchase_reference: keepRef ? existing.purchase_reference : (ref || sub.purchase_reference), transaction_reference: sub.transaction_reference, subscription_status: sub.subscription_status, mandate_status: sub.mandate_status, auto_renew_status: !!sub.auto_renew_status, purchase_date: sub.purchase_date, expiry_date: sub.expiry_date, grace_until: sub.grace_until, verification_status: sub.verification_status, last_event_at: sub.last_event_at };
-  const q = existing ? db!.from("user_subscriptions").update(row).eq("id", existing.id) : db!.from("user_subscriptions").insert(row);
-  const { data, error } = await q.select("*").maybeSingle();
-  if (error) throw new Error("db_write_failed");
-  return { sub: data, changed: true };
 }
 
 async function emailOf(userId: string): Promise<string> {
@@ -406,30 +699,22 @@ async function notify(userId: string, kind: "success" | "failed" | "reversal" | 
   const T: Record<string, [string, string]> = {
     success: ["Payment received: Critical Care Universe", `Thank you. We received ${rupees(o.amountPaise ?? 0)}. Your access runs until ${exp}. Your receipt is in the app under Subscription.`],
     failed: ["Payment not completed: Critical Care Universe", "Your payment could not be completed and no charge was kept. You can try again from the app."],
-    reversal: ["Payment reversed: Critical Care Universe", `A reversal of ${rupees(o.amountPaise ?? 0)} was recorded on your payment by your payment provider or the app store, under its rules. Access linked to that payment has ended. Write to support if you have questions.`],
-    cancelled: ["Auto-renewal cancelled: Critical Care Universe", `Auto-renewal is off, so you will not be charged again. Your access continues until ${exp}.`],
+    reversal: ["Payment reversed: Critical Care Universe", `A reversal of ${rupees(o.amountPaise ?? 0)} was recorded on your payment by your payment provider or the app store, under its rules. Only the month paid by that payment is affected; any other month you have paid for stays valid. Write to support if you have questions.`],
+    cancelled: ["Auto-renewal cancelled: Critical Care Universe", `Auto-renewal is off, so you will not be charged again. Your access continues until ${exp || "the end of the month you have paid for"}.`],
     expiry: ["Your Critical Care Universe access has ended", "Your paid period has ended. You can subscribe again at any time from the app. Your account and data are kept."],
-    renewal_failed: ["Renewal payment failed: Critical Care Universe", `We could not collect your renewal payment, so your access has not been extended. It continues until ${exp} and then ends unless a payment succeeds. Please check your payment method, or buy another month from the app.`],
+    renewal_failed: ["Renewal payment failed: Critical Care Universe", `We could not collect your renewal payment, so your access has not been extended. It ends on the date you were already paid to, unless a payment succeeds. Please check your payment method, or buy another month from the app.`],
   };
   const [s, b] = T[kind]; await sendMail(to, s, `<p>${b}</p><p>Critical Care Universe</p>`);
-}
-
-/** Apply one verified capture end to end: claim it once, extend access, email, audit. */
-async function settleCapture(o: { userId: string; gateway: string; paymentId: string; orderId: string | null; amountPaise: number; method: string | null; autoRenew?: boolean; actor: string }) {
-  const cfg = await loadCfg();
-  const claimed = await claimCapture({ userId: o.userId, gateway: o.gateway, paymentId: o.paymentId, orderId: o.orderId, amountPaise: o.amountPaise, method: o.method, planId: cfg.planId });
-  if (!claimed) return { applied: false, duplicate: true };
-  const { sub } = await applyToSub(o.userId, "web", o.orderId ?? o.paymentId, { type: "payment_captured", paymentId: o.paymentId, autoRenew: o.autoRenew === true ? true : o.autoRenew === false ? false : undefined });
-  await audit(o.actor, "payment_captured", o.paymentId, { amount_paise: o.amountPaise, gateway: o.gateway });
-  await notify(o.userId, "success", { amountPaise: o.amountPaise, expiry: sub?.expiry_date });
-  return { applied: true, duplicate: false, sub };
 }
 
 // ===== payment-webhook/index.ts =====
 // Edge Function: payment-webhook. Razorpay calls this. There is no user token; the caller is authenticated by an HMAC-SHA256 signature of the
 // RAW request body made with RAZORPAY_WEBHOOK_SECRET. Every delivery is recorded once in payment_events, so a repeated delivery changes nothing.
-// A webhook only prompts a re-read: the payment is fetched from Razorpay again and checked before access changes.
+// A webhook only prompts a re-read: the payment, refund or dispute is fetched from Razorpay again and checked before anything changes.
+// All the logic is in _shared/payflow.mjs (tested in Node against a real PostgreSQL); every state change is one SQL function (supabase/sql/ccu-payment-integrity-migration.sql).
+// A failure part-way answers 500, so Razorpay delivers the event again; nothing is lost and nothing is applied twice.
 // Deploy: supabase functions deploy payment-webhook --no-verify-jwt   (set this URL in Razorpay > Webhooks, with the events listed in the setup guide)
+
 
 
 
@@ -441,53 +726,7 @@ servePublic(async ({ req, raw }) => {
   if (!secret) return reply(503, { error: "not_configured" });
   if (!(await verifyWebhookSignature(raw, req.headers.get("x-razorpay-signature") ?? "", secret))) return reply(401, { error: "bad_signature" });
   let body: any; try { body = JSON.parse(raw); } catch { return reply(400, { error: "bad_json" }); }
-
   const eventId = req.headers.get("x-razorpay-event-id") || (await hmacHex(secret, raw)).slice(0, 40);
-  const key = "razorpay:" + eventId;
-  const { error: insErr } = await db!.from("payment_events").insert({ event_key: key, gateway: "razorpay", event_type: String(body.event ?? "").slice(0, 80) });
-  if (insErr) {                                                                   // seen before: skip if it finished, retry if it did not
-    const { data: prev } = await db!.from("payment_events").select("processed_at").eq("event_key", key).maybeSingle();
-    if (prev?.processed_at) return reply(200, { ok: true, duplicate: true });
-  }
-  const cfg = await loadCfg();
-  const outcomes: string[] = [];
-  for (const ev of normaliseRazorpay(body) as any[]) {
-    // who does this belong to? Our own record of the order or subscription we created, never a field the payer could set.
-    const ref = ev.subscriptionRef || ev.orderId || ev.purchaseReference || null;
-    let userId: string | null = null, expectedAmount = cfg.pricePaise, orderRow: any = null;
-    if (ref) { const { data } = await db!.from("payment_transactions").select("user_id,amount_paise,order_id").eq("gateway", "razorpay").eq("order_id", ref).order("created_at").limit(1).maybeSingle(); if (data) { orderRow = data; userId = data.user_id; expectedAmount = data.amount_paise; } }
-    if (!userId && ev.paymentId) { const { data } = await db!.from("payment_transactions").select("user_id").eq("gateway", "razorpay").eq("transaction_id", ev.paymentId).maybeSingle(); if (data) userId = data.user_id; }
-    if (!userId && ev.userId && /^[0-9a-f-]{36}$/i.test(ev.userId)) {              // subscription renewal charges: the subscription's own notes, set by create-payment-order
-      const { data } = await db!.from("user_subscriptions").select("user_id").eq("user_id", ev.userId).eq("platform", "web").maybeSingle(); if (data) userId = data.user_id;
-    }
-    if (!userId) { outcomes.push(ev.type + ":unknown_owner"); continue; }
-
-    if (ev.type === "payment_captured") {
-      const p = await razorpay("/payments/" + ev.paymentId);
-      if (!p.ok) throw new Error("gateway_read_failed");                           // 500 so Razorpay retries
-      const isSub = !!ev.subscriptionRef;
-      const chk = checkPayment({ payment: p.data, expected: { amountPaise: isSub ? cfg.pricePaise : expectedAmount, currency: "INR", orderId: isSub ? undefined : orderRow?.order_id } });
-      if (!chk.ok) { await audit("gateway:razorpay", "payment_rejected", ev.paymentId, { code: chk.code }); outcomes.push("payment_rejected:" + chk.code); continue; }
-      const r = await settleCapture({ userId, gateway: "razorpay", paymentId: ev.paymentId, orderId: ev.orderId || ev.subscriptionRef, amountPaise: p.data.amount, method: maskMethod(p.data), autoRenew: isSub ? true : undefined, actor: "gateway:razorpay" });
-      outcomes.push(r.duplicate ? "duplicate_payment" : "applied");
-    } else if (ev.type === "payment_failed") {
-      await db!.from("payment_transactions").update({ payment_status: "failed", failure_reason: String(ev.reason ?? "").slice(0, 200) || null }).eq("gateway", "razorpay").eq("order_id", ev.orderId ?? "-").is("transaction_id", null).in("payment_status", ["created", "pending", "authorized"]);
-      await notify(userId, "failed"); outcomes.push("failed_recorded");
-    } else if (ev.type === "refunded") {
-      const p = await razorpay("/payments/" + ev.paymentId); if (!p.ok) throw new Error("gateway_read_failed");
-      const refunded = Math.min(p.data.amount_refunded ?? ev.amount ?? 0, p.data.amount);     // absolute figure from the gateway: refund.created and refund.processed can both arrive
-      const full = refunded >= p.data.amount;
-      await db!.from("payment_transactions").update({ refunded_paise: refunded, payment_status: full ? "refunded" : "partially_refunded" }).eq("gateway", "razorpay").eq("transaction_id", ev.paymentId);
-      if (full) await applyToSub(userId, "web", ev.purchaseReference ?? "", { type: "refunded" });
-      await notify(userId, "reversal", { amountPaise: refunded }); await audit("gateway:razorpay", "reversal_recorded", ev.paymentId, { refunded_paise: refunded }); outcomes.push(full ? "refunded" : "partially_refunded");
-    } else {
-      const r = await applyToSub(userId, "web", ev.purchaseReference ?? "", ev);
-      if (ev.type === "cancelled") await notify(userId, "cancelled", { expiry: r.sub?.expiry_date });
-      if (ev.type === "renewal_failed") await notify(userId, "renewal_failed", { expiry: r.sub?.grace_until ?? r.sub?.expiry_date });
-      if (ev.type === "expired") await notify(userId, "expiry");
-      outcomes.push(ev.type);
-    }
-  }
-  await db!.from("payment_events").update({ processed_at: new Date().toISOString(), outcome: outcomes.join(",").slice(0, 200) || "ignored" }).eq("event_key", key);
-  return reply(200, { ok: true });
+  const r = await processWebhook(payDeps(), { body, eventId });          // throws on anything a retry could fix: servePublic answers 500
+  return reply(200, { ok: true, duplicate: r.duplicate });
 });

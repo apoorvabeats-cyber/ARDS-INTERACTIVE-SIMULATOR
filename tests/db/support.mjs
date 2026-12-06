@@ -1,0 +1,127 @@
+// Shared test support: a fake Razorpay (it behaves like the documented REST API, with failure switches) and the wiring of payflow.mjs onto a real test database.
+import * as flow from '../../supabase/functions/_shared/payflow.mjs';
+
+export const PRICE = 58000;
+const sec = (ms) => Math.floor(ms / 1000);
+
+/** A stand-in for api.razorpay.com. Holds the provider's side of the truth; tests change it to simulate what the provider does. */
+export function fakeRazorpay() {
+  const s = { n: 0, payments: {}, refunds: {}, disputes: {}, subs: {}, orders: {}, calls: [], cancelFailures: 0, createFailures: 0, readFailures: 0 };
+  const id = (p) => p + '_' + String(++s.n).padStart(8, '0');
+  const res = (ok, status, data) => ({ ok, status, data });
+  const provider = {
+    async get(path) {
+      s.calls.push(['GET', path]);
+      if (s.readFailures > 0) { s.readFailures--; return res(false, 502, { error: { description: 'down' } }); }
+      const [, kind, key] = path.match(/^\/(\w+)\/([^/]+)$/) || [];
+      const bag = { payments: s.payments, refunds: s.refunds, disputes: s.disputes, subscriptions: s.subs }[kind];
+      return bag && bag[key] ? res(true, 200, structuredClone(bag[key])) : res(false, 404, { error: { description: 'not found' } });
+    },
+    async post(path, body) {
+      s.calls.push(['POST', path, body]);
+      if (path === '/orders') {
+        if (s.createFailures > 0) { s.createFailures--; return res(false, 500, { error: { description: 'boom' } }); }
+        const o = { id: id('order'), amount: body.amount, currency: 'INR', status: 'created', notes: body.notes }; s.orders[o.id] = o; return res(true, 200, o);
+      }
+      if (path === '/subscriptions') {
+        if (s.createFailures > 0) { s.createFailures--; return res(false, 500, { error: { description: 'boom' } }); }
+        const x = { id: id('sub'), plan_id: body.plan_id, status: 'created', notes: body.notes, paid_count: 0, current_start: null, current_end: null }; s.subs[x.id] = x; return res(true, 200, x);
+      }
+      const m = path.match(/^\/subscriptions\/([^/]+)\/cancel$/);
+      if (m) {
+        const x = s.subs[m[1]]; if (!x) return res(false, 404, { error: { description: 'not found' } });
+        if (s.cancelFailures > 0) { s.cancelFailures--; return res(false, 502, { error: { description: 'gateway timeout' } }); }
+        if (body.cancel_at_cycle_end === 1) {
+          if (['created', 'authenticated'].includes(x.status)) return res(false, 400, { error: { description: 'no billing cycle is active' } });     // per Razorpay's documentation
+          x.cancel_at_cycle_end = 1; return res(true, 200, structuredClone(x));                                                                       // stays 'active' until the cycle ends
+        }
+        x.status = 'cancelled'; return res(true, 200, structuredClone(x));
+      }
+      return res(false, 404, { error: { description: 'unknown path' } });
+    },
+  };
+  /** The provider captures a payment (on an order, or as the charge of a subscription cycle). */
+  s.capture = (o = {}) => {
+    const p = { id: o.id || id('pay'), amount: o.amount ?? PRICE, currency: 'INR', status: 'captured', order_id: o.order_id ?? null, method: 'upi', amount_refunded: 0, notes: o.notes || {}, subscription_id: o.subscription_id ?? null };
+    s.payments[p.id] = p; return p;
+  };
+  /** A subscription cycle is charged: the provider moves the subscription to its next cycle and captures the payment. */
+  s.charge = (subId, o = {}) => {
+    const x = s.subs[subId]; const start = o.start ?? (x.current_end ? x.current_end * 1000 : Date.now() - 5000); const end = o.end ?? addMonth(start);
+    x.status = 'active'; x.paid_count++; x.current_start = sec(start); x.current_end = sec(end);
+    return s.capture({ amount: o.amount ?? PRICE, order_id: id('order'), subscription_id: subId });
+  };
+  s.refund = (paymentId, o = {}) => {
+    const p = s.payments[paymentId]; const amount = o.amount ?? p.amount; const r = { id: o.id || id('rfnd'), payment_id: paymentId, amount, currency: 'INR', status: o.status || 'processed', speed_processed: 'normal' };
+    s.refunds[r.id] = r; if (r.status === 'processed') p.amount_refunded = Math.min(p.amount, (p.amount_refunded || 0) + amount); return r;
+  };
+  s.dispute = (paymentId, o = {}) => {
+    const p = s.payments[paymentId]; const d = s.disputes[o.id] || { id: o.id || id('disp'), payment_id: paymentId, amount: o.amount ?? p.amount, currency: 'INR', amount_deducted: 0, reason_code: '1000', respond_by: sec(Date.now() + 7 * 864e5), status: 'open', phase: 'chargeback', created_at: sec(Date.now()) };
+    Object.assign(d, { status: o.status || d.status, phase: o.phase || d.phase, amount_deducted: o.status === 'lost' ? (o.amount_deducted ?? d.amount) : d.amount_deducted }); s.disputes[d.id] = d; return d;
+  };
+  return { provider, state: s };
+}
+export function addMonth(ms) { const d = new Date(ms); const y = d.getUTCFullYear(), m = d.getUTCMonth(), day = d.getUTCDate(); const last = new Date(Date.UTC(y, m + 2, 0)).getUTCDate(); return Date.UTC(y, m + 1, Math.min(day, last), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()); }
+
+/** Webhook bodies in the documented Razorpay shapes. */
+let seq = 0;
+const env = (event, payload) => ({ entity: 'event', account_id: 'acc_test', event, contains: Object.keys(payload), payload, created_at: sec(Date.now()) + (seq++ % 1) });
+export const hook = {
+  paymentCaptured: (p) => env('payment.captured', { payment: { entity: p } }),
+  paymentFailed: (p) => env('payment.failed', { payment: { entity: { ...p, status: 'failed', error_description: 'declined' } } }),
+  subscriptionCharged: (sub, p) => env('subscription.charged', { subscription: { entity: sub }, payment: { entity: p } }),
+  subscription: (name, sub) => env('subscription.' + name, { subscription: { entity: sub } }),
+  refund: (name, r, p) => env('refund.' + name, { refund: { entity: r }, payment: { entity: p } }),
+  dispute: (name, d, p) => env('payment.dispute.' + name, { payment: { entity: p }, dispute: { entity: d } }),
+};
+
+/** payflow's dependencies, wired to a real database and the fake provider. */
+export function wire(db, fp, extra = {}) {
+  const sent = [], alerts = [];
+  const deps = {
+    rpc: db.rpc, provider: fp.provider, planRef: 'plan_TEST',
+    notify: async (userId, kind, o) => { sent.push({ userId, kind, ...o }); },
+    alertAdmins: async (subject, text) => { alerts.push({ subject, text }); },
+    audit: async (actor, action, target, detail) => { await db.q(`insert into access_audit_log (actor, action, target, detail) values ($1,$2,$3,$4)`, [actor, action, target, JSON.stringify(detail || {})]); },
+    events: {
+      async begin(key, type) { const r = await db.q(`insert into payment_events (event_key, gateway, event_type) values ($1,'razorpay',$2) on conflict do nothing returning 1`, [key, type]); if (r.length) return { duplicate: false }; const p = await db.q(`select processed_at from payment_events where event_key=$1`, [key]); return { duplicate: !!p[0]?.processed_at }; },
+      async finish(key, outcome) { await db.q(`update payment_events set processed_at = now(), outcome = $2 where event_key = $1`, [key, outcome]); },
+      async fail(key, why) { await db.q(`update payment_events set processed_at = null, outcome = $2 where event_key = $1`, [key, 'failed:' + why]); },
+    },
+    ...extra,
+  };
+  return { deps, sent, alerts, flow, webhook: (body, eventId) => flow.processWebhook(deps, { body, eventId: eventId || 'evt_' + Math.random().toString(36).slice(2) }) };
+}
+
+/** A complete website purchase the way the app does it: checkout -> provider captures -> verify. Returns { orderId, paymentId, result }. */
+export async function buy(db, fp, w, userId, o = {}) {
+  const co = await flow.beginCheckout(w.deps, { userId, email: 'x@example.com', mode: 'one_time', body: {} });
+  if (co.status !== 200) return { checkout: co };
+  const order = co.body.order_id;
+  const pay = fp.state.capture({ order_id: order, amount: o.amount ?? PRICE, notes: { user_id: userId } });
+  const result = await flow.settleRazorpayPayment(w.deps, { paymentId: pay.id, ref: order, kind: 'order', userId, actor: 'verify-payment' });
+  return { orderId: order, paymentId: pay.id, result, checkout: co };
+}
+/** Moves a recorded payment into the past (a test cannot wait a month), then rebuilds the account from the ledger. */
+export async function backdate(db, paymentId, days) {
+  await db.q(`update payment_periods set captured_at = captured_at - ($2 || ' days')::interval where payment_id = $1`, [paymentId, String(days)]);
+  await db.q(`update payment_transactions set captured_at = captured_at - ($2 || ' days')::interval where transaction_id = $1`, [paymentId, String(days)]);
+  const u = (await db.q(`select user_id from payment_periods where payment_id=$1`, [paymentId]))[0].user_id;
+  await db.rpc('ccu_admin_recalc', { p_user: u, p_admin: 'test@example.com', p_reason: 'test: time travel for the ledger' });
+}
+export const expiryOf = async (db, userId) => { const r = await db.q(`select expiry_date from user_subscriptions where user_id=$1 and platform='web'`, [userId]); return r[0]?.expiry_date ? new Date(r[0].expiry_date).getTime() : null; };
+export const periods = (db, userId) => db.q(`select payment_id, status, reversal_status, reversed_paise, period_start, period_end from payment_periods where user_id=$1 order by captured_at, id`, [userId]);
+export const MONTH_MS = 31 * 864e5;
+
+let late = 0;
+/** One more legitimate payment for the account, without the checkout guards (an abandoned/failed attempt the person later paid). Returns the provider's payment. */
+export async function payLate(db, fp, w, userId, o = {}) {
+  const orderId = 'order_late_' + (++late) + '_' + Math.random().toString(36).slice(2, 8);
+  await db.q(`insert into payment_transactions (user_id, account_ref, gateway, order_id, amount_paise, payment_status, plan_id, purchase_reference, kind, failure_reason)
+              values ($1,$1,'razorpay',$2,$3,'failed','CCU_MONTHLY',$2,'order','abandoned')`, [userId, orderId, PRICE]);
+  const pay = fp.state.capture({ order_id: orderId, amount: PRICE, notes: { user_id: userId } });
+  const r = await flow.settleRazorpayPayment(w.deps, { paymentId: pay.id, ref: orderId, kind: 'order', actor: 'gateway:razorpay' });
+  if (o.days) await backdate(db, pay.id, o.days);
+  return { pay, result: r };
+}
+export const near = (assert, a, b, ms = 60000) => assert.ok(Math.abs(a - b) <= ms, `${new Date(a).toISOString()} should be within ${ms}ms of ${new Date(b).toISOString()}`);

@@ -1,8 +1,16 @@
 // Edge Function: admin-access. Administrators only (verified email listed in ADMIN_EMAILS). Everything the dashboard needs.
 // Actions: dashboard | get_config | set_config | list_users | set_beta | set_selected | transactions
+//          payment_inspect | reconcile_list | payment_reconcile | entitlement_recalc | payment_revoke | dispute_refresh | mandate_cleanup
+// The payment actions are narrow on purpose: none can grant access that no verified payment supports, none revokes more than the provider has actually returned,
+// and every one needs a written reason and records the administrator, the time, the payment and the account (access_audit_log).
+// There is no refund button: refunds are not offered, and a reversal the provider makes is recorded from the provider's own data.
 // Beta shutdown only changes ccu_config. It never deletes or rewrites a doctor's approval record.
 // Deploy: supabase functions deploy admin-access --no-verify-jwt
-import { serve, json, db, audit, UUID, env } from "../_shared/server.ts";
+import { serve, json, db, audit, UUID } from "../_shared/server.ts";
+import { adminReconcilePayment, adminRevokePayment, adminRecalc, adminRefreshDispute, cleanupMandates } from "../_shared/payflow.mjs";
+import { payDeps, rpc } from "../_shared/payio.ts";
+
+const PAY = /^pay_[A-Za-z0-9]{6,40}$/, DISP = /^disp_[A-Za-z0-9]{6,40}$/;
 
 const MODES = ["open", "selected", "closed"];
 const STATUSES = ["pending", "approved", "rejected"];
@@ -20,7 +28,8 @@ serve(async ({ req, caller, body }) => {
     if ("beta_access_mode" in p) { if (!MODES.includes(p.beta_access_mode)) return bad("beta_access_mode"); up.beta_access_mode = p.beta_access_mode; }
     for (const f of ["beta_start_date", "beta_end_date", "beta_shutdown_effective_at"]) if (f in p) { const v = iso(p[f]); if (v === undefined) return bad(f); up[f] = v; }
     if ("beta_shutdown_message" in p) { const m = p.beta_shutdown_message; if (m !== null && (typeof m !== "string" || m.length > 1000)) return bad("beta_shutdown_message"); up.beta_shutdown_message = m; }
-    if ("plan_price_paise" in p) { if (!Number.isInteger(p.plan_price_paise) || p.plan_price_paise < 100 || p.plan_price_paise > 10000000) return bad("plan_price_paise"); up.plan_price_paise = p.plan_price_paise; }
+    // The price is tied to the provider's plan through a plan VERSION (ccu_plan_versions). It cannot be edited here, so it can never drift from what subscribers are billed.
+    if ("plan_price_paise" in p) return json(req, { error: "price_is_plan_versioned" }, 409);
     if (Object.keys(up).length === 1) return json(req, { error: "nothing_to_change" }, 400);
     const { data, error } = await d.from("ccu_config").update(up).eq("id", 1).select("*").maybeSingle();
     if (error) return json(req, { error: "db_error" }, 500);
@@ -72,6 +81,7 @@ serve(async ({ req, caller, body }) => {
     const rows = pay.data ?? [], sum = (st: string[]) => rows.filter((r: any) => st.includes(r.payment_status));
     const collected = sum(["captured", "partially_refunded", "refunded"]).reduce((n: number, r: any) => n + r.amount_paise - r.refunded_paise, 0);
     // beta entitlement count follows the same rule as the resolver
+    const un: any = await rpc("ccu_unapplied");
     const betaLive = !!cfg.data && cfg.data.beta_program_active && cfg.data.beta_access_mode !== "closed";
     const entitledNow = betaLive ? (cfg.data.beta_access_mode === "selected" ? selected : approved) : 0;
     return json(req, {
@@ -79,7 +89,7 @@ serve(async ({ req, caller, body }) => {
       beta: { approved, selected, pending, entitledNow, programActive: !!cfg.data?.beta_program_active, mode: cfg.data?.beta_access_mode, closure: cfg.data?.beta_shutdown_effective_at ?? cfg.data?.beta_end_date ?? null },
       trials: { running: trialsRun, paused: trialsPaused, expired: trialsDone, recent: (trialsAll.data ?? []).slice(0, 50).map((t: any) => ({ ...t, remaining_seconds: Math.max(0, (cfg.data?.trial_seconds ?? 900) - t.seconds_used) })) },
       subscriptions: { active: subsActive, expired: subsExpired, cancelledAutoRenewals: cancelled, upcomingRenewals: upcoming.data ?? [], refundedOrRevoked: refunded },
-      payments: { revenuePaise: collected, successful: sum(["captured", "partially_refunded", "refunded"]).length, failed: sum(["failed"]).length, pending: sum(["created", "pending", "authorized"]).length, refunds: rows.filter((r: any) => r.refunded_paise > 0).length },
+      payments: { revenuePaise: collected, successful: sum(["captured", "partially_refunded", "refunded"]).length, failed: sum(["failed"]).length, pending: sum(["created", "pending", "authorized"]).length, refunds: rows.filter((r: any) => r.refunded_paise > 0).length, needsAttention: { unappliedPayments: (un?.payments ?? []).length, waitingReversals: (un?.reversals ?? []).length, openDisputes: (un?.disputes_open ?? []).length } },
     });
   }
 
@@ -98,6 +108,37 @@ serve(async ({ req, caller, body }) => {
     if (typeof q.email === "string" && q.email.includes("@")) { const { data: u } = await d.from("beta_access").select("user_id").ilike("email", q.email.trim()).limit(5); const ids = new Set((u ?? []).map((x: any) => x.user_id)); rowsOut = rowsOut.filter((r: any) => ids.has(r.account_ref)); }
     return json(req, { transactions: rowsOut });
   }
+
+
+  // ------------------------------------------------ payment administration (audited; see the header)
+  if (a === "reconcile_list") return json(req, { unapplied: await rpc("ccu_unapplied") });
+
+  if (a === "payment_inspect") {
+    const id = String(body.payment_id ?? ""); if (!PAY.test(id)) return json(req, { error: "bad_request" }, 400);
+    return json(req, await rpc("ccu_admin_inspect_payment", { p_payment_id: id, p_admin: caller.email }));
+  }
+
+  if (a === "payment_reconcile" || a === "payment_revoke") {
+    const id = String(body.payment_id ?? ""); if (!PAY.test(id)) return json(req, { error: "bad_request" }, 400);
+    try {
+      const r = a === "payment_reconcile" ? await adminReconcilePayment(payDeps(), { paymentId: id, admin: caller.email, reason: body.reason }) : await adminRevokePayment(payDeps(), { paymentId: id, admin: caller.email, reason: body.reason });
+      return json(req, r.body, r.status);
+    } catch (e) { if (String((e as Error)?.message).startsWith("gateway_read_failed")) return json(req, { error: "gateway_error" }, 502); throw e; }
+  }
+
+  if (a === "entitlement_recalc") {
+    const id = String(body.user_id ?? ""); if (!UUID.test(id)) return json(req, { error: "bad_request" }, 400);
+    const r = await adminRecalc(payDeps(), { userId: id, admin: caller.email, reason: body.reason });
+    return json(req, r.body, r.status);
+  }
+
+  if (a === "dispute_refresh") {
+    const id = String(body.dispute_id ?? ""); if (!DISP.test(id)) return json(req, { error: "bad_request" }, 400);
+    try { const r = await adminRefreshDispute(payDeps(), { disputeId: id, admin: caller.email, reason: body.reason }); return json(req, r.body, r.status); }
+    catch (e) { if (String((e as Error)?.message).startsWith("gateway_read_failed")) return json(req, { error: "gateway_error" }, 502); throw e; }
+  }
+
+  if (a === "mandate_cleanup") { const out = await cleanupMandates(payDeps()); await audit(caller.email, "admin_mandate_cleanup", null, { count: out.length }); return json(req, { results: out }); }
 
 
   return json(req, { error: "unknown_action" }, 400);

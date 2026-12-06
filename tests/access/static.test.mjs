@@ -74,10 +74,13 @@ test("every user-facing Edge Function authenticates through serve(), and only th
   }
   assert.match(read(join(FN, "admin-access/index.ts")), /\{\s*admin:\s*true\s*\}\);\s*$/m);
 });
-test("webhooks verify the sender before acting, and read the payment again from the provider", () => {
+test("webhooks verify the sender before acting, and read the payment, refund and dispute again from the provider", () => {
   const w = read(join(FN, "payment-webhook/index.ts"));
   assert.ok(w.indexOf("verifyWebhookSignature") < w.indexOf("JSON.parse(raw)"), "signature checked on the raw body before parsing");
-  assert.match(w, /payment_events/); assert.match(w, /razorpay\("\/payments\//); assert.match(w, /checkPayment\(/);
+  assert.match(w, /processWebhook\(/); assert.ok(!/db!?\./.test(w), "the webhook function itself writes nothing: every change is a SQL function in payflow.mjs");
+  assert.match(read(join(FN, "_shared/payio.ts")), /payment_events/);
+  const f = read(join(FN, "_shared/payflow.mjs"));
+  assert.match(f, /provider\.get\("\/payments\//); assert.match(f, /provider\.get\("\/refunds\//); assert.match(f, /provider\.get\("\/disputes\//); assert.match(f, /checkPayment\(/);
   const g = read(join(FN, "google-play-notifications/index.ts"));
   assert.match(g, /tokeninfo/); assert.match(g, /GOOGLE_PUBSUB_AUDIENCE/); assert.match(g, /googleSubscription\(token\)/);
   const a = read(join(FN, "apple-notifications/index.ts"));
@@ -86,10 +89,36 @@ test("webhooks verify the sender before acting, and read the payment again from 
 test("payment amount comes from the server, and access is granted only after server-side verification", () => {
   const c = read(join(FN, "create-payment-order/index.ts"));
   assert.ok(!/body\.(amount|price)/.test(c), "a price sent by the browser is ignored");
-  assert.match(c, /accept_terms/); assert.match(c, /auto_renew_consent/);
+  assert.match(c, /accept_terms/); assert.match(c, /beginCheckout/);
   const v = read(join(FN, "verify-payment/index.ts"));
-  assert.match(v, /verifyCheckoutSignature/); assert.match(v, /checkPayment/); assert.match(v, /attempt\.user_id !== caller\.id/);
-  assert.match(read(join(FN, "_shared/payio.ts")), /claimCapture/, "duplicate protection");
+  assert.match(v, /verifyCheckoutSignature/); assert.match(v, /settleRazorpayPayment/); assert.match(v, /userId: caller\.id/);
+  const f = read(join(FN, "_shared/payflow.mjs"));
+  assert.ok(!/body\.(amount|price)/.test(f), "payflow never reads an amount from the request");
+  assert.match(f, /ccu_expected_amount/); assert.match(f, /o\.userId !== exp\.user_id/);
+});
+test("website entitlement is written only by the SQL functions; the TypeScript never writes a web subscription row", () => {
+  for (const f of walk(FN, (p) => /\.(ts)$/.test(p))) {
+    const s = read(f);
+    for (const m of s.matchAll(/from\("user_subscriptions"\)\s*\.(insert|update|upsert|delete)/g)) assert.ok(relative(ROOT, f).endsWith("_shared/payio.ts"), relative(ROOT, f) + " writes user_subscriptions");
+  }
+  const io = read(join(FN, "_shared/payio.ts"));
+  assert.match(io, /web_payments_are_applied_in_sql/); assert.ok(!/settleCapture/.test(io), "the old non-atomic claim-then-apply path is gone");
+});
+test("the payment-integrity migration: every new table has row level security, nothing is writable by a browser, and every ccu_ function is service-role only", () => {
+  const sql = read(join(ROOT, "supabase/sql/ccu-payment-integrity-migration.sql"));
+  for (const t of ["payment_periods", "payment_reversals", "payment_disputes", "payment_dispute_events", "auto_renew_consents", "payment_mandates", "payment_mandate_events", "ccu_plan_versions"]) assert.match(sql, new RegExp(t + "[\\s\\S]*enable row level security|'" + t + "'"), t + " RLS");
+  assert.ok(!/to anon/i.test(sql.replace(/revoke[^;]*;/gi, "")), "nothing is granted to anon");
+  assert.ok(!/create policy[^;]*for (insert|update|delete|all)/i.test(sql), "no write policy for browsers");
+  assert.match(sql, /revoke all on function %s from public, anon, authenticated/); assert.match(sql, /grant execute on function %s to service_role/);
+  for (const fn of sql.matchAll(/create or replace function public\.(ccu_[a-z_]+)\(/g)) if (!["ccu_add_month", "ccu_config_price_lock", "ccu_consent_immutable"].includes(fn[1])) assert.match(sql, new RegExp("'" + fn[1] + "'"), fn[1] + " is in the service-role-only list");
+});
+test("the admin cannot change the price on its own, and every payment admin action requires a reason and uses the audited functions", () => {
+  const a = read(join(FN, "admin-access/index.ts"));
+  assert.match(a, /"plan_price_paise" in p\) return json\(req, \{ error: "price_is_plan_versioned" \}, 409\)/);
+  for (const act of ["payment_inspect", "payment_reconcile", "payment_revoke", "entitlement_recalc", "dispute_refresh", "reconcile_list", "mandate_cleanup"]) assert.match(a, new RegExp('"' + act + '"'), act);
+  assert.ok(!/action === "(grant|extend|set_expiry)"|a === "(grant|extend|set_expiry|refund)"/.test(a), "no arbitrary grant or refund action");
+  const f = read(join(FN, "_shared/payflow.mjs"));
+  for (const fn of ["adminReconcilePayment", "adminRevokePayment", "adminRecalc", "adminRefreshDispute"]) assert.match(f, new RegExp("export async function " + fn + "[\\s\\S]{0,200}reasonOk"), fn + " demands a reason");
 });
 test("administrators cannot change their own beta access", () => {
   assert.match(read(join(FN, "admin-access/index.ts")), /id === caller\.id\)[^;]*cannot_change_own_access/);

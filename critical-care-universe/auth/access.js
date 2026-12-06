@@ -21,6 +21,8 @@
     S.sid = rand(); try { sessionStorage.setItem("ccu.sid", S.sid); } catch (e) {} return S.sid;
   }
   function mmss(n) { n = Math.max(0, Math.ceil(n)); var m = Math.floor(n / 60), s = n % 60; return (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s; }
+  /* The wording the person ticks, and its version. These MUST match supabase/functions/_shared/policy.mjs: the server stores a fingerprint of this exact text and refuses any other version. */
+  var CONSENT_TEXT = "I authorise automatic monthly charges of ₹580 until I turn auto-renewal off.", CONSENT_VERSION = "autorenew-2026-12-06", TERMS_VERSION = "2026-12-06";
   function rupees(paise) { var r = (paise || 0) / 100; return "₹" + (r % 1 ? r.toFixed(2) : String(r)); }
   function day(iso) { try { return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }); } catch (e) { return ""; } }
   function native() { try { return !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()); } catch (e) { return false; } }
@@ -243,7 +245,7 @@
       '<label class="ca-opt on" id="caO1"><input type="radio" name="caMode" value="one_time" checked><div><b>Pay for one month</b><small>One payment for one month. Auto-renewal stays off and you will not be charged again unless you buy another month.</small></div></label>' +
       '<label class="ca-opt" id="caO2"><input type="radio" name="caMode" value="auto_renew"><div><b>Renew automatically every month</b><small>Your payment method is charged ' + esc(rupees(price)) + ' each month until you turn it off. Turning it off stops future charges and your access continues until the end of the month you paid for. Not every bank or UPI app supports automatic renewal: if yours does not, pay for one month instead.</small></div></label>' +
       '<label class="ca-ck"><input type="checkbox" id="caTerms"><span>I agree to the <a href="' + esc(root()) + 'legal/subscription.html" target="_blank" rel="noopener">subscription terms</a> and the <a href="' + esc(root()) + 'legal/privacy.html" target="_blank" rel="noopener">privacy policy</a>.</span></label>' +
-      '<label class="ca-ck" id="caConsentRow" hidden><input type="checkbox" id="caConsent"><span>I authorise automatic monthly charges of ' + esc(rupees(price)) + ' until I turn auto-renewal off.</span></label>' +
+      '<label class="ca-ck" id="caConsentRow" hidden><input type="checkbox" id="caConsent"><span>' + esc(CONSENT_TEXT) + '</span></label>' +
       '<button class="ca-btn" type="button" id="caPay">Subscribe</button>') +
       '<p class="ca-sub" id="caPolicy" style="font-size:12.5px;margin-top:12px">' + esc(POLICY) + '</p>' +
       '<div class="ca-msg" id="caMsg" hidden></div>' +
@@ -270,7 +272,7 @@
     };
   };
 
-  var PAY_ERR = { recent_payment: "A payment was just received. Your access will update in a moment; please wait a minute before buying again.", terms_required: "Please accept the subscription terms.", auto_renew_consent_required: "Please authorise automatic renewal, or pay for one month.", auto_renew_already_active: "Automatic renewal is already active on your account.", gateway_not_configured: "Online payment is not available yet. Please try again later.", auto_renew_not_configured: "Automatic renewal is not available yet. You can pay for one month instead.", gateway_error: "The payment service did not respond. Please try again.", plan_not_available: "This plan is not available right now." };
+  var PAY_ERR = { recent_payment: "A payment was just received. Your access will update in a moment; please wait a minute before buying again.", terms_required: "Please accept the subscription terms.", auto_renew_consent_required: "Please authorise automatic renewal, or pay for one month.", auto_renew_already_active: "Automatic renewal is already active on your account.", gateway_not_configured: "Online payment is not available yet. Please try again later.", auto_renew_not_configured: "Automatic renewal is not available yet. You can pay for one month instead.", gateway_error: "The payment service did not respond. Please try again.", plan_not_available: "This plan is not available right now.", checkout_in_progress: "Your payment window is already being prepared. Please wait a few seconds and try again.", terms_outdated: "The subscription terms were updated. Please reload the app and review them before subscribing." };
   function loadCheckout() {
     return new Promise(function (res, rej) {
       if (window.Razorpay) return res();
@@ -279,7 +281,7 @@
     });
   }
   async function pay(mode, msg) {
-    var o = await fn("create-payment-order", { mode: mode, accept_terms: true, auto_renew_consent: mode === "auto_renew" });
+    var o = await fn("create-payment-order", { mode: mode, accept_terms: true, auto_renew_consent: mode === "auto_renew", terms_version: TERMS_VERSION, consent_version: mode === "auto_renew" ? CONSENT_VERSION : undefined });
     if (!o.ok || !o.data) return msg("err", (o.data && PAY_ERR[o.data.error]) || (o.network ? "We cannot reach the server. Check your connection." : "We could not start the payment. Please try again."));
     var d = o.data;
     try { await loadCheckout(); } catch (e) { return msg("err", "The secure payment window could not load. Check your connection and try again."); }
@@ -375,7 +377,7 @@
   function receipt(r) {
     var w = wall();
     w.innerHTML = '<div class="ca-card" id="caReceipt"><h1>Receipt ' + esc(r.number) + '</h1>' +
-      [["Date", day(r.date)], ["Billed to", r.email], ["Description", r.description], ["Amount", rupees(r.amount_paise) + " " + r.currency], ["Payment method", r.method || "Online payment"], ["Payment reference", r.payment_reference || ""], ["Status", String(r.status).replace("_", " ")], r.refunded_paise ? ["Refunded", rupees(r.refunded_paise)] : null, ["Issued by", r.seller.name + (r.seller.address ? ", " + r.seller.address : "") + (r.seller.gstin ? " (GSTIN " + r.seller.gstin + ")" : "")]]
+      [["Date", day(r.date)], ["Billed to", r.email], ["Description", r.description], r.period_start && r.period_end ? ["Month covered", day(r.period_start) + " to " + day(r.period_end)] : null, ["Amount", rupees(r.amount_paise) + " " + r.currency], ["Payment method", r.method || "Online payment"], ["Payment reference", r.payment_reference || ""], ["Status", String(r.status).replace("_", " ")], r.refunded_paise ? ["Refunded", rupees(r.refunded_paise)] : null, ["Issued by", r.seller.name + (r.seller.address ? ", " + r.seller.address : "") + (r.seller.gstin ? " (GSTIN " + r.seller.gstin + ")" : "")]]
         .filter(Boolean).map(function (x) { return '<div class="ca-row"><span>' + esc(x[0]) + "</span><span>" + esc(x[1]) + "</span></div>"; }).join("") +
       '<button class="ca-btn" type="button" id="caPrint">Print or save as PDF</button><button class="ca-btn ghost" type="button" id="caBack">Back</button></div>';
     w.querySelector("#caPrint").onclick = function () { window.print(); };

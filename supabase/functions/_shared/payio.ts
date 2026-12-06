@@ -1,6 +1,6 @@
 // Database side of payments: turns a VERIFIED payment or store event into a subscription row. Server only.
 // Nothing here is reachable from a browser, and nothing here trusts a browser's word that a payment succeeded.
-import { db, audit, env, rupees, sendMail } from "./server.ts";
+import { db, audit, env, rupees, sendMail, ADMINS } from "./server.ts";
 import { applyEvent } from "./payments.mjs";
 import { readConfig } from "./entitlement.mjs";
 
@@ -19,53 +19,77 @@ export async function razorpay(path: string, method = "GET", body?: unknown) {
   return { ok: r.ok, status: r.status, data };
 }
 
-/** Records the start of a payment attempt. The amount is what WE asked for; it is later compared with what the gateway reports. */
-export async function recordAttempt(userId: string, gateway: string, orderId: string, amountPaise: number, planId: string, extra: Record<string, unknown> = {}) {
-  const { error } = await db!.from("payment_transactions").insert({ user_id: userId, account_ref: userId, gateway, order_id: orderId, amount_paise: amountPaise, payment_status: "created", plan_id: planId, purchase_reference: orderId, ...extra });
-  if (error) throw new Error("db_write_failed");
+/** Calls one of the transactional SQL functions (ccu_*). Each one is a single database transaction, so nothing here can leave a payment half applied. */
+export async function rpc(name: string, args: Record<string, unknown> = {}) {
+  const { data, error } = await db!.rpc(name, args);
+  if (error) throw new Error("db_rpc_failed:" + name + ":" + String(error.code ?? "").slice(0, 10));
+  return data;
 }
 
-export async function findAttempt(gateway: string, ref: string) {
-  const { data } = await db!.from("payment_transactions").select("*").eq("gateway", gateway).eq("order_id", ref).order("created_at", { ascending: true }).limit(1).maybeSingle();
+export const provider = { get: (path: string) => razorpay(path), post: (path: string, body: unknown) => razorpay(path, "POST", body) };
+
+/** The administrators' own addresses (ADMIN_EMAILS), for alerts that need a human (disputes, reconciliation). */
+export async function alertAdmins(subject: string, text: string) {
+  for (const to of ADMINS) await sendMail(to, "[CCU] " + subject, `<p>${text.replace(/[<>&]/g, "")}</p>`);
+}
+
+/** payment_events: every webhook delivery is logged once. A delivery that FAILED part-way is processed again when Razorpay retries it. */
+export const events = {
+  async begin(key: string, type: string) {
+    const { error } = await db!.from("payment_events").insert({ event_key: key, gateway: "razorpay", event_type: type });
+    if (!error) return { duplicate: false };
+    const { data: prev } = await db!.from("payment_events").select("processed_at").eq("event_key", key).maybeSingle();
+    return { duplicate: !!prev?.processed_at };
+  },
+  async finish(key: string, outcome: string) { await db!.from("payment_events").update({ processed_at: new Date().toISOString(), outcome }).eq("event_key", key); },
+  async fail(key: string, why: string) { await db!.from("payment_events").update({ processed_at: null, outcome: "failed:" + why }).eq("event_key", key); },
+};
+
+/** Everything payflow.mjs needs, wired to the real database and the real gateway. */
+export function payDeps() {
+  return { rpc, provider, notify, alertAdmins, events, audit, planRef: env("RAZORPAY_PLAN_ID") };
+}
+
+async function loadSub(userId: string, platform: string) {
+  const { data } = await db!.from("user_subscriptions").select("*").eq("user_id", userId).eq("platform", platform).limit(1).maybeSingle();
   return data;
 }
 
 /**
- * Atomically claims a captured payment. Exactly one caller wins for a given payment id, however many times the browser
- * callback and the webhook (or a retry) arrive. Returns the transaction row if THIS call is the first to apply it, else null.
+ * Google Play / App Store events only. (Website payments never come through here: they are applied by ccu_settle_payment, in the database.)
+ * Compare-and-swap on the row's version, so two events for the same account cannot overwrite each other; the unique (user_id, platform) index
+ * means two first-time events cannot create two rows.
  */
+export async function applyToSub(userId: string, platform: "google_play" | "apple", ref: string, event: Record<string, unknown>) {
+  if ((platform as string) === "web") throw new Error("web_payments_are_applied_in_sql");
+  const cfg = await loadCfg();
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const existing = await loadSub(userId, platform);
+    const { sub, duplicate } = applyEvent({ sub: existing, seen: new Set(), event: { ...event, userId, platform, purchaseReference: ref }, now: Date.now(), cfg });
+    if (duplicate) return { sub: existing, changed: false };
+    const row: Record<string, unknown> = { user_id: userId, account_ref: userId, platform, product_id: cfg.planId, purchase_reference: ref || sub.purchase_reference, transaction_reference: sub.transaction_reference, subscription_status: sub.subscription_status, mandate_status: sub.mandate_status, auto_renew_status: !!sub.auto_renew_status, purchase_date: sub.purchase_date, expiry_date: sub.expiry_date, grace_until: sub.grace_until, verification_status: sub.verification_status, last_event_at: sub.last_event_at };
+    if (existing) {
+      const { data, error } = await db!.from("user_subscriptions").update({ ...row, version: (existing.version ?? 0) + 1 }).eq("id", existing.id).eq("version", existing.version ?? 0).select("*");
+      if (error) throw new Error("db_write_failed");
+      if (data && data.length) return { sub: data[0], changed: true };
+      continue;                                                                                                // someone else changed the row first: read it again and redo the calculation
+    }
+    const { data, error } = await db!.from("user_subscriptions").insert({ ...row, version: 1 }).select("*");
+    if (!error && data && data.length) return { sub: data[0], changed: true };
+    if (error && error.code !== "23505") throw new Error("db_write_failed");                                  // 23505: another first-time event created the row; loop and update it
+  }
+  throw new Error("db_conflict");
+}
+
+/** Store purchase records (Google Play / App Store). The entitlement itself comes from the store's own state and does not depend on this row. */
 export async function claimCapture(o: { userId: string; gateway: string; paymentId: string; orderId: string | null; amountPaise: number; method: string | null; planId: string }) {
   const d = db!;
-  const { data: same } = await d.from("payment_transactions").select("id,payment_status").eq("gateway", o.gateway).eq("transaction_id", o.paymentId).maybeSingle();
-  if (same) return null;                                       // this exact payment was already recorded
-  if (o.orderId) {
-    const { data: won } = await d.from("payment_transactions").update({ transaction_id: o.paymentId, payment_status: "captured", payment_method: o.method, amount_paise: o.amountPaise, settlement_status: "captured", failure_reason: null })
-      .eq("gateway", o.gateway).eq("order_id", o.orderId).is("transaction_id", null).in("payment_status", ["created", "pending", "authorized", "failed"]).select("*").limit(1);
-    if (won && won.length) return won[0];
-  }
-  // renewal charges have no pre-created order row: insert (the unique index on gateway+transaction_id makes a second insert fail)
-  const { data: ins, error } = await d.from("payment_transactions").insert({ user_id: o.userId, account_ref: o.userId, gateway: o.gateway, transaction_id: o.paymentId, order_id: o.orderId, amount_paise: o.amountPaise, payment_method: o.method, payment_status: "captured", plan_id: o.planId, purchase_reference: o.orderId, settlement_status: "captured" }).select("*").maybeSingle();
+  const { data: same } = await d.from("payment_transactions").select("id").eq("gateway", o.gateway).eq("transaction_id", o.paymentId).maybeSingle();
+  if (same) return null;
+  const now = new Date().toISOString();
+  const { data: ins, error } = await d.from("payment_transactions").insert({ user_id: o.userId, account_ref: o.userId, gateway: o.gateway, transaction_id: o.paymentId, order_id: o.orderId, amount_paise: o.amountPaise, payment_method: o.method, payment_status: "captured", plan_id: o.planId, purchase_reference: o.orderId, settlement_status: "captured", kind: "store", captured_at: now, applied_at: now }).select("*").maybeSingle();
   if (error) return null;
   return ins;
-}
-
-async function loadSub(userId: string, platform: string) {
-  const { data } = await db!.from("user_subscriptions").select("*").eq("user_id", userId).eq("platform", platform).order("expiry_date", { ascending: false, nullsFirst: false }).limit(1).maybeSingle();
-  return data;
-}
-
-/** Runs the pure state machine and saves the result. One subscription row per user per platform, extended or changed in place. */
-export async function applyToSub(userId: string, platform: "web" | "google_play" | "apple", ref: string, event: Record<string, unknown>) {
-  const cfg = await loadCfg();
-  const existing = await loadSub(userId, platform);
-  const { sub, duplicate } = applyEvent({ sub: existing, seen: new Set(), event: { ...event, userId, platform, purchaseReference: ref }, now: Date.now(), cfg });
-  if (duplicate) return { sub: existing, changed: false };
-  const keepRef = existing && existing.mandate_status === "active" && String(existing.purchase_reference).startsWith("sub_") && platform === "web" && String(ref).startsWith("order_");
-  const row: Record<string, unknown> = { user_id: userId, account_ref: userId, platform, product_id: cfg.planId, purchase_reference: keepRef ? existing.purchase_reference : (ref || sub.purchase_reference), transaction_reference: sub.transaction_reference, subscription_status: sub.subscription_status, mandate_status: sub.mandate_status, auto_renew_status: !!sub.auto_renew_status, purchase_date: sub.purchase_date, expiry_date: sub.expiry_date, grace_until: sub.grace_until, verification_status: sub.verification_status, last_event_at: sub.last_event_at };
-  const q = existing ? db!.from("user_subscriptions").update(row).eq("id", existing.id) : db!.from("user_subscriptions").insert(row);
-  const { data, error } = await q.select("*").maybeSingle();
-  if (error) throw new Error("db_write_failed");
-  return { sub: data, changed: true };
 }
 
 export async function emailOf(userId: string): Promise<string> {
@@ -79,21 +103,10 @@ export async function notify(userId: string, kind: "success" | "failed" | "rever
   const T: Record<string, [string, string]> = {
     success: ["Payment received: Critical Care Universe", `Thank you. We received ${rupees(o.amountPaise ?? 0)}. Your access runs until ${exp}. Your receipt is in the app under Subscription.`],
     failed: ["Payment not completed: Critical Care Universe", "Your payment could not be completed and no charge was kept. You can try again from the app."],
-    reversal: ["Payment reversed: Critical Care Universe", `A reversal of ${rupees(o.amountPaise ?? 0)} was recorded on your payment by your payment provider or the app store, under its rules. Access linked to that payment has ended. Write to support if you have questions.`],
-    cancelled: ["Auto-renewal cancelled: Critical Care Universe", `Auto-renewal is off, so you will not be charged again. Your access continues until ${exp}.`],
+    reversal: ["Payment reversed: Critical Care Universe", `A reversal of ${rupees(o.amountPaise ?? 0)} was recorded on your payment by your payment provider or the app store, under its rules. Only the month paid by that payment is affected; any other month you have paid for stays valid. Write to support if you have questions.`],
+    cancelled: ["Auto-renewal cancelled: Critical Care Universe", `Auto-renewal is off, so you will not be charged again. Your access continues until ${exp || "the end of the month you have paid for"}.`],
     expiry: ["Your Critical Care Universe access has ended", "Your paid period has ended. You can subscribe again at any time from the app. Your account and data are kept."],
-    renewal_failed: ["Renewal payment failed: Critical Care Universe", `We could not collect your renewal payment, so your access has not been extended. It continues until ${exp} and then ends unless a payment succeeds. Please check your payment method, or buy another month from the app.`],
+    renewal_failed: ["Renewal payment failed: Critical Care Universe", `We could not collect your renewal payment, so your access has not been extended. It ends on the date you were already paid to, unless a payment succeeds. Please check your payment method, or buy another month from the app.`],
   };
   const [s, b] = T[kind]; await sendMail(to, s, `<p>${b}</p><p>Critical Care Universe</p>`);
-}
-
-/** Apply one verified capture end to end: claim it once, extend access, email, audit. */
-export async function settleCapture(o: { userId: string; gateway: string; paymentId: string; orderId: string | null; amountPaise: number; method: string | null; autoRenew?: boolean; actor: string }) {
-  const cfg = await loadCfg();
-  const claimed = await claimCapture({ userId: o.userId, gateway: o.gateway, paymentId: o.paymentId, orderId: o.orderId, amountPaise: o.amountPaise, method: o.method, planId: cfg.planId });
-  if (!claimed) return { applied: false, duplicate: true };
-  const { sub } = await applyToSub(o.userId, "web", o.orderId ?? o.paymentId, { type: "payment_captured", paymentId: o.paymentId, autoRenew: o.autoRenew === true ? true : o.autoRenew === false ? false : undefined });
-  await audit(o.actor, "payment_captured", o.paymentId, { amount_paise: o.amountPaise, gateway: o.gateway });
-  await notify(o.userId, "success", { amountPaise: o.amountPaise, expiry: sub?.expiry_date });
-  return { applied: true, duplicate: false, sub };
 }

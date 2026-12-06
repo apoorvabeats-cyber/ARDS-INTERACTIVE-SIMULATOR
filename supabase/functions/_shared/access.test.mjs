@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveEntitlement, readConfig, betaState, paidState } from './entitlement.mjs';
 import { startTrial, heartbeat, pauseTrial, newRow, MAX_CREDIT } from './trial.mjs';
-import { applyEvent, checkPayment, verifyCheckoutSignature, verifyWebhookSignature, hmacHex, extendExpiry, normaliseRazorpay, maskMethod } from './payments.mjs';
+import { applyEvent, checkPayment, verifyCheckoutSignature, verifyWebhookSignature, hmacHex, extendExpiry, addMonthUtc, normaliseRazorpay, maskMethod } from './payments.mjs';
 import { mapGoogle, mapApple } from './stores.mjs';
 
 const T0 = Date.parse('2026-12-10T10:00:00Z'), S = 1000, DAY = 86400000, LIMIT = 900;
@@ -122,7 +122,7 @@ const exp = (o = {}) => ({ amountPaise: 58000, currency: 'INR', orderId: 'order_
 test('22 a verified 580 rupee payment grants access', () => {
   assert.deepEqual(checkPayment({ payment: pay(), expected: exp() }), { ok: true, code: 'captured' });
   const { sub: s } = applyEvent({ sub: null, event: { type: 'payment_captured', paymentId: 'pay_1', userId: 'u1', purchaseReference: 'order_1', autoRenew: false }, now: T0, cfg: CFG });
-  assert.equal(ent({ subscriptions: [s] }).access, 'paid'); assert.equal(s.expiry_date, iso(T0 + 30 * DAY));
+  assert.equal(ent({ subscriptions: [s] }).access, 'paid'); assert.equal(s.expiry_date, iso(addMonthUtc(T0)), 'one calendar month');
 });
 test('23 invalid payments grant nothing: wrong amount, currency, order, user, status', () => {
   for (const [p, code] of [[pay({ amount: 100 }), 'amount_mismatch'], [pay({ currency: 'USD' }), 'currency_mismatch'], [pay({ order_id: 'order_x' }), 'order_mismatch'], [pay({ notes: { user_id: 'someone-else' } }), 'user_mismatch'], [pay({ notes: {} }), 'user_mismatch'], [pay({ status: 'failed' }), 'failed'], [null, 'no_payment']])
@@ -131,9 +131,9 @@ test('23 invalid payments grant nothing: wrong amount, currency, order, user, st
 test('24 an authorised-but-not-captured payment is pending and grants nothing', () => assert.deepEqual(checkPayment({ payment: pay({ status: 'authorized' }), expected: exp() }), { ok: false, code: 'pending' }));
 test('27 renewal extends from the current expiry, not from today', () => {
   let s = applyEvent({ sub: null, event: { type: 'payment_captured', paymentId: 'p1', userId: 'u1', purchaseReference: 'sub_1', autoRenew: true }, now: T0, cfg: CFG }).sub;
-  s = applyEvent({ sub: s, seen: new Set(['p1']), event: { type: 'payment_captured', paymentId: 'p2', userId: 'u1', purchaseReference: 'sub_1', autoRenew: true }, now: T0 + 29 * DAY, cfg: CFG }).sub;
-  assert.equal(s.expiry_date, iso(T0 + 60 * DAY));
-  assert.equal(extendExpiry(T0 - DAY, T0, 30), T0 + 30 * DAY, 'an expired plan restarts from today');
+  s = applyEvent({ sub: s, seen: new Set(['p1']), event: { type: 'payment_captured', paymentId: 'p2', userId: 'u1', purchaseReference: 'sub_1', autoRenew: true }, now: T0 + 20 * DAY, cfg: CFG }).sub;
+  assert.equal(s.expiry_date, iso(addMonthUtc(addMonthUtc(T0))));
+  assert.equal(extendExpiry(T0 - DAY, T0), addMonthUtc(T0), 'an expired plan restarts from today');
 });
 test('34 a repeated webhook does not extend the subscription twice', () => {
   const seen = new Set(); const ev = { type: 'payment_captured', paymentId: 'p1', userId: 'u1', purchaseReference: 'o', autoRenew: false };
@@ -187,12 +187,19 @@ test('checkout and webhook signatures are verified with the secret and reject fo
   const body = '{"event":"payment.captured"}', ws = await hmacHex(secret, body);
   assert.equal(await verifyWebhookSignature(body, ws, secret), true); assert.equal(await verifyWebhookSignature(body + ' ', ws, secret), false); assert.equal(await verifyWebhookSignature(body, ws, ''), false);
 });
-test('Razorpay webhook events become subscription events, and card data is masked', () => {
+test('Razorpay webhook events become normalised events, and card data is masked', () => {
   const ev = normaliseRazorpay({ event: 'payment.captured', payload: { payment: { entity: { id: 'pay_1', order_id: 'order_1', amount: 58000, currency: 'INR', method: 'card', card: { last4: '4242', network: 'Visa' }, notes: { user_id: 'u1' } } } } });
   assert.equal(ev[0].type, 'payment_captured'); assert.equal(ev[0].userId, 'u1'); assert.equal(ev[0].method, 'card ****4242 Visa');
   assert.equal(normaliseRazorpay({ event: 'something.else', payload: {} }).length, 0);
-  assert.equal(normaliseRazorpay({ event: 'subscription.cancelled', payload: { subscription: { entity: { id: 'sub_1', notes: { user_id: 'u1' } } } } })[0].type, 'cancelled');
-  assert.equal(normaliseRazorpay({ event: 'refund.processed', payload: { refund: { entity: { id: 'rf_1', payment_id: 'pay_1', amount: 58000 } } } })[0].type, 'refunded');
+  assert.deepEqual(normaliseRazorpay({ event: 'subscription.cancelled', payload: { subscription: { entity: { id: 'sub_1', status: 'cancelled', notes: { user_id: 'u1' } } } } }).map((e) => [e.type, e.event, e.ref]), [['mandate', 'cancelled', 'sub_1']]);
+  const rf = normaliseRazorpay({ event: 'refund.processed', created_at: 1800000000, payload: { refund: { entity: { id: 'rfnd_1', payment_id: 'pay_1', amount: 58000, status: 'processed' } }, payment: { entity: { id: 'pay_1' } } } })[0];
+  assert.deepEqual([rf.type, rf.refundId, rf.paymentId, rf.amount, rf.status], ['refund_update', 'rfnd_1', 'pay_1', 58000, 'processed']);
+  const d = normaliseRazorpay({ event: 'payment.dispute.lost', payload: { dispute: { entity: { id: 'disp_1', payment_id: 'pay_1', status: 'lost' } }, payment: { entity: { id: 'pay_1' } } } })[0];
+  assert.deepEqual([d.type, d.disputeId, d.paymentId, d.eventName], ['dispute', 'disp_1', 'pay_1', 'payment.dispute.lost']);
+  const ch = normaliseRazorpay({ event: 'subscription.charged', payload: { subscription: { entity: { id: 'sub_1', current_start: 1800000000, current_end: 1802678400 } }, payment: { entity: { id: 'pay_2', order_id: 'order_2', amount: 58000, currency: 'INR', method: 'upi' } } } })[0];
+  assert.deepEqual([ch.type, ch.subscriptionRef, ch.paymentId, ch.periodHint.start, ch.periodHint.end], ['payment_captured', 'sub_1', 'pay_2', 1800000000, 1802678400]);
+  assert.deepEqual(normaliseRazorpay({ event: 'subscription.pending', payload: { subscription: { entity: { id: 'sub_1', status: 'pending' } } } }).map((e) => e.type), ['mandate', 'renewal_failed']);
+  for (const e of ['subscription.updated', 'subscription.paused', 'subscription.resumed']) assert.equal(normaliseRazorpay({ event: e, payload: { subscription: { entity: { id: 'sub_1' } } } }).length, 0);
   assert.equal(maskMethod({ method: 'card', card: { last4: '4242 9999' } }), 'card ****9999');
 });
 

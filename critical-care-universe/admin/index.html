@@ -97,6 +97,7 @@ textarea{min-height:96px;resize:vertical}
       <button type="button" data-s="program">Beta programme</button>
       <button type="button" data-s="trials">Free trials</button>
       <button type="button" data-s="money">Payments</button>
+      <button type="button" data-s="pay">Fix a payment</button>
     </div>
 
     <section class="card" id="s-overview"><div class="tiles" id="tiles"></div><h2>Upcoming renewals</h2><div class="tblw" id="renewals"></div></section>
@@ -129,9 +130,8 @@ textarea{min-height:96px;resize:vertical}
       <div class="f"><label for="pn">Closure announcement ([date] becomes the closure date)</label><textarea id="pn" maxlength="1000"></textarea></div>
       <div class="bar"><button class="pri" id="psave" type="button" style="width:auto;padding:0 22px">Save beta settings</button><button type="button" id="preact">Reactivate beta (open, no end date)</button></div>
       <h2>Subscription price</h2>
-      <div class="grid"><div class="f"><label for="pp">CCU Monthly, rupees per month</label><input id="pp" type="number" min="1" step="1" inputmode="numeric"></div></div>
-      <button type="button" id="ppsave">Save price</button>
-      <p class="note">The price is read from here at checkout. The Razorpay plan used for automatic renewal must be created with the same amount.</p>
+      <div class="grid"><div class="f"><label>CCU Monthly, per month (read only)</label><div id="ppView" style="font-weight:600;padding:10px 0">...</div></div></div>
+      <p class="note">The price is fixed to the plan version that Razorpay bills (and that existing subscribers renew under). It cannot be edited here, so it can never drift away from the Razorpay plan. A change needs a new plan version and a matching Razorpay plan, set up by the operator in SQL.</p>
     </section>
 
     <section class="card" id="s-trials" hidden><div class="tblw" id="trialsTbl"></div><p class="note">Seconds are counted by the server. This list shows the most recently active accounts.</p></section>
@@ -148,6 +148,28 @@ textarea{min-height:96px;resize:vertical}
       <button class="pri" id="tsearch" type="button" style="width:auto;padding:0 22px">Search</button>
       <div class="tblw" id="txTbl" style="margin-top:12px"></div>
       <p class="note">Card details are never stored: only the last four digits and network. Subscription payments are non-refundable. This page cannot issue refunds. Reversals and chargebacks that the payment provider or an app store requires arrive by webhook and are shown here for reconciliation.</p>
+    </section>
+
+    <section class="card" id="s-pay" hidden>
+      <h2 style="margin-top:0">Payments that need attention</h2>
+      <div class="tblw" id="payList"></div>
+      <h2>Inspect or fix one payment</h2>
+      <div class="grid">
+        <div class="f"><label for="pid">Razorpay payment id (pay_...)</label><input id="pid" type="search" autocapitalize="off" autocomplete="off"></div>
+        <div class="f"><label for="prs">Reason (required, at least 10 characters; saved in the audit log with your email)</label><input id="prs" type="text" maxlength="300" autocomplete="off"></div>
+      </div>
+      <div class="bar">
+        <button type="button" id="pinsp">Inspect</button>
+        <button type="button" id="prec">Apply a captured payment that has no access</button>
+        <button type="button" id="prev">Revoke this payment's month (needs the provider to show the money returned)</button>
+      </div>
+      <div class="grid">
+        <div class="f"><label for="uid">Account id (user id) to recalculate</label><input id="uid" type="search" autocapitalize="off" autocomplete="off"></div>
+        <div class="f"><label for="did">Razorpay dispute id (disp_...) to re-read</label><input id="did" type="search" autocapitalize="off" autocomplete="off"></div>
+      </div>
+      <div class="bar"><button type="button" id="urec">Recalculate access from the payment ledger</button><button type="button" id="drf">Re-read this dispute from Razorpay</button><button type="button" id="mcl">End extra auto-renewal mandates at Razorpay</button></div>
+      <pre id="payOut" style="white-space:pre-wrap;word-break:break-word;font-size:12px"></pre>
+      <p class="note">Each button needs a reason and records your email, the time, the payment and the account. None of them can grant access that no verified payment supports, and none refunds money. Reversals and chargebacks arrive from Razorpay automatically.</p>
     </section>
   </div>
 
@@ -229,7 +251,7 @@ textarea{min-height:96px;resize:vertical}
     if (!cfg) return;
     $("pa").checked = !!cfg.beta_program_active; $("paT").textContent = cfg.beta_program_active ? "Beta is ON" : "Beta is OFF"; $("pm").value = cfg.beta_access_mode;
     $("ps").value = toLocal(cfg.beta_start_date); $("pe").value = toLocal(cfg.beta_end_date); $("pc").value = toLocal(cfg.beta_shutdown_effective_at);
-    $("pn").value = cfg.beta_shutdown_message || DEFAULT_NOTE; $("pp").value = Math.round((cfg.plan_price_paise || 58000) / 100);
+    $("pn").value = cfg.beta_shutdown_message || DEFAULT_NOTE; $("ppView").textContent = inr(cfg.plan_price_paise || 58000) + " per month";
   }
   async function saveConfig(c, ok) {
     try { var j = await call({ action: "set_config", config: c }); cfg = j.config; paintProgram(); dmsg(""); dok(ok); } catch (e) { dok(""); dmsg(failMsg(e, "save the settings")); }
@@ -251,10 +273,10 @@ textarea{min-height:96px;resize:vertical}
   }
   async function show(name) {
     section = name; dmsg(""); dok("");
-    ["overview", "beta", "program", "trials", "money"].forEach(function (n) { $("s-" + n).hidden = n !== name; });
+    ["overview", "beta", "program", "trials", "money", "pay"].forEach(function (n) { $("s-" + n).hidden = n !== name; });
     Array.prototype.forEach.call($("sections").children, function (b) { b.classList.toggle("on", b.getAttribute("data-s") === name); });
     try {
-      if (name === "overview") await loadOverview(); else if (name === "beta") { await loadUsers(); paintBeta(); } else if (name === "program") { if (!cfg) await loadOverview(); paintProgram(); } else if (name === "trials") { await loadOverview(); await loadTrials(); } else if (name === "money") await searchMoney();
+      if (name === "overview") await loadOverview(); else if (name === "beta") { await loadUsers(); paintBeta(); } else if (name === "program") { if (!cfg) await loadOverview(); paintProgram(); } else if (name === "pay") await loadPay(); else if (name === "trials") { await loadOverview(); await loadTrials(); } else if (name === "money") await searchMoney();
     } catch (e) { if (e.status === 401) showLogin("Please sign in as an administrator."); else dmsg(failMsg(e, "load this section")); }
   }
   async function start() {
@@ -294,8 +316,28 @@ textarea{min-height:96px;resize:vertical}
     saveConfig({ beta_program_active: $("pa").checked, beta_access_mode: $("pm").value, beta_start_date: fromLocal($("ps").value), beta_end_date: fromLocal($("pe").value), beta_shutdown_effective_at: fromLocal($("pc").value), beta_shutdown_message: $("pn").value.trim() || null }, "Beta settings saved.");
   });
   $("preact").addEventListener("click", function () { saveConfig({ beta_program_active: true, beta_access_mode: "open", beta_end_date: null, beta_shutdown_effective_at: null }, "Beta reactivated for all approved doctors."); });
-  $("ppsave").addEventListener("click", function () { var v = Math.round(+$("pp").value * 100); if (!(v >= 100)) return dmsg("Enter a price in rupees."); saveConfig({ plan_price_paise: v }, "Price saved. Make sure the Razorpay plan for automatic renewal has the same amount."); });
   $("tsearch").addEventListener("click", searchMoney);
+  var payShow = function (x) { $("payOut").textContent = typeof x === "string" ? x : JSON.stringify(x, null, 2); };
+  async function loadPay() {
+    var j = await call({ action: "reconcile_list" }), u = j.unapplied || {}, rows = [];
+    (u.payments || []).forEach(function (p) { rows.push("<tr><td>Paid, no access</td><td>" + esc(p.payment_id) + "</td><td>" + esc(inr(p.amount_paise)) + "</td><td>" + esc(emailOf(p.user_id)) + "</td></tr>"); });
+    (u.reversals || []).forEach(function (r) { rows.push("<tr><td>Reversal waiting</td><td>" + esc(r.payment_id) + "</td><td>" + esc(r.kind + " " + r.status) + "</td><td></td></tr>"); });
+    (u.disputes_open || []).forEach(function (d) { rows.push("<tr><td>Dispute " + esc(d.status) + (d.conflict ? " (CONFLICT)" : "") + (d.linked ? "" : " (payment not found)") + "</td><td>" + esc(d.payment_id) + "</td><td>" + esc(d.dispute_id) + "</td><td></td></tr>"); });
+    $("payList").innerHTML = rows.length ? table(["What", "Payment", "Detail", "Account"], rows) : "<p class='note'>Nothing needs attention.</p>";
+  }
+  async function payAct(action, extra) {
+    var reason = $("prs").value.trim();
+    if (action !== "payment_inspect" && reason.length < 10) return dmsg("Write a reason of at least 10 characters first.");
+    if (action === "payment_revoke" && !window.confirm("Revoke only this payment's month? This is recorded under your email.")) return;
+    dmsg(""); try { var j = await call(Object.assign({ action: action, reason: reason }, extra)); payShow(j); dok("Done. Recorded in the audit log."); await loadPay(); } catch (e) { dmsg(failMsg(e, "do that")); }
+  }
+  $("pinsp").addEventListener("click", function () { payAct("payment_inspect", { payment_id: $("pid").value.trim() }); });
+  $("prec").addEventListener("click", function () { payAct("payment_reconcile", { payment_id: $("pid").value.trim() }); });
+  $("prev").addEventListener("click", function () { payAct("payment_revoke", { payment_id: $("pid").value.trim() }); });
+  $("urec").addEventListener("click", function () { payAct("entitlement_recalc", { user_id: $("uid").value.trim() }); });
+  $("drf").addEventListener("click", function () { payAct("dispute_refresh", { dispute_id: $("did").value.trim() }); });
+  $("mcl").addEventListener("click", function () { payAct("mandate_cleanup", {}); });
+
   sb.auth.getSession().then(function (g) { if (g.data && g.data.session) start(); else showLogin(""); });
 })();
 </script>
