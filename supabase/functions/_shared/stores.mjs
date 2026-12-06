@@ -13,8 +13,11 @@ export function mapGoogle(resp, { expectedAccountId, productId = STORE_PRODUCT }
   const expiryMs = line.expiryTime ? Date.parse(line.expiryTime) : null;
   const auto = !!(line.autoRenewingPlan && line.autoRenewingPlan.autoRenewEnabled);
   const acct = resp.externalAccountIdentifiers && resp.externalAccountIdentifiers.obfuscatedExternalAccountId;
-  const price = googlePrice(line.autoRenewingPlan && line.autoRenewingPlan.recurringPrice);
-  const out = { priceMicros: price.micros, currency: price.currency, startMs: resp.startTime ? Date.parse(resp.startTime) : null, productId: line.productId, expiryMs, autoRenew: auto, orderId: line.latestSuccessfulOrderId || resp.latestOrderId || null, accountMatches: !expectedAccountId || acct === expectedAccountId, acknowledged: resp.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
+  // NO price here. subscriptionsv2's recurringPrice is "the current recurring price of the auto renewing plan": it excludes discounts and taxes and is not the amount charged for any order.
+  // The amount actually paid comes from orders.get (mapGoogleOrder below); until that is verified the order's price is "not verified" (null), never an estimate.
+  const out = { priceMicros: null, currency: null, startMs: resp.startTime ? Date.parse(resp.startTime) : null, productId: line.productId, basePlanId: (line.offerDetails && line.offerDetails.basePlanId) || null, expiryMs, autoRenew: auto,
+    orderId: line.latestSuccessfulOrderId || null, testPurchase: !!resp.testPurchase, linkedPurchaseToken: resp.linkedPurchaseToken || null,
+    accountMatches: !expectedAccountId || acct === expectedAccountId, acknowledged: resp.acknowledgementState === "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
   switch (resp.subscriptionState) {
     case "SUBSCRIPTION_STATE_ACTIVE": return { ...out, type: "payment_captured" };
     case "SUBSCRIPTION_STATE_CANCELED": return { ...out, type: "payment_captured", autoRenew: false, cancelled: true };   // paid until expiryTime
@@ -36,6 +39,24 @@ export function googlePrice(m) {
 }
 
 /**
+ * Google Play Developer API orders.get -> what we may record for ONE order. Official fields (developers.google.com/android-publisher/api-ref/rest/v3/orders):
+ * orderId, purchaseToken, state (PENDING | PROCESSED | CANCELED | PENDING_REFUND | PARTIALLY_REFUNDED | REFUNDED), createTime, total = "the final amount paid by the customer, taking into account discounts and taxes".
+ * The order must carry the purchase token it is being used for (so it cannot be attached to another purchase). A value that is missing or malformed is NOT guessed: { priceOk: false, reason }.
+ * Returns { ok: false, reason } when the order cannot be tied to this purchase at all.
+ */
+const ORDER_STATES = { PROCESSED: "processed", PARTIALLY_REFUNDED: "partially_refunded", REFUNDED: "refunded", PENDING_REFUND: "pending_refund", CANCELED: "canceled", PENDING: "pending" };
+export function mapGoogleOrder(o, { token, orderId }) {
+  if (!o || typeof o !== "object") return { ok: false, reason: "order_unreadable" };
+  if (o.orderId !== undefined && String(o.orderId) !== String(orderId)) return { ok: false, reason: "order_id_mismatch" };
+  if (!o.purchaseToken || String(o.purchaseToken) !== String(token)) return { ok: false, reason: "order_token_mismatch" };
+  const state = ORDER_STATES[o.state] ?? "unknown";
+  const createdMs = o.createTime ? Date.parse(o.createTime) : null;
+  const p = o.total ? googlePrice(o.total) : { micros: null, currency: null };
+  const priceOk = Number.isSafeInteger(p.micros) && p.micros >= 0 && /^[A-Z]{3}$/.test(String(p.currency));                                    // 0 is a real price (a free-trial order); a negative or missing one is not
+  return { ok: true, state, createdMs: Number.isFinite(createdMs) ? createdMs : null, priceOk, priceMicros: priceOk ? p.micros : null, currency: priceOk ? p.currency : null, reason: priceOk ? null : "order_total_missing_or_invalid" };
+}
+
+/**
  * A Google voided-purchase notification (voidedPurchaseNotification: purchaseToken, orderId, productType 1 = subscription / 2 = one-time, refundType 1 = full / 2 = quantity-based partial).
  * It names ONE order. Returns { type: "voided", orderId, token } or an ignore.
  */
@@ -50,7 +71,7 @@ export function validStorePrice(m) {
   const has = (m.priceMicros !== null && m.priceMicros !== undefined), hasC = (m.currency !== null && m.currency !== undefined && m.currency !== "");
   if (!has && !hasC) return { ok: true };                                                   // the store did not say: recorded as "not reported", never replaced by the website's price
   if (has !== hasC) return { ok: false, reason: "price_or_currency_missing" };
-  if (!Number.isSafeInteger(m.priceMicros) || m.priceMicros <= 0) return { ok: false, reason: "price_not_positive" };
+  if (!Number.isSafeInteger(m.priceMicros) || m.priceMicros < 0) return { ok: false, reason: "price_negative_or_invalid" };                // 0 is allowed: a free-trial or fully discounted order really cost nothing
   if (!/^[A-Z]{3}$/.test(String(m.currency))) return { ok: false, reason: "currency_not_iso" };
   return { ok: true };
 }
@@ -59,7 +80,7 @@ export function validStorePrice(m) {
 export function mapApple(tx, renewal, { expectedAccountToken, productId = STORE_PRODUCT, now = Date.now() } = {}) {
   if (!tx || !same(tx.productId, productId)) return { type: "ignore", reason: "wrong_product" };
   const priceMicros = tx.price === undefined || tx.price === null ? null : (Number.isFinite(Number(tx.price)) ? Number(tx.price) * 1000 : NaN);          // Apple reports price in milli-units
-  const out = { priceMicros, currency: tx.currency ?? null, purchasedAtMs: tx.purchaseDate || null, revokedAtMs: tx.revocationDate || null, expiryMs: tx.expiresDate || null, autoRenew: renewal ? renewal.autoRenewStatus === 1 : undefined, orderId: tx.transactionId, originalId: tx.originalTransactionId, environment: tx.environment, accountMatches: !expectedAccountToken || String(tx.appAccountToken || "").toLowerCase() === String(expectedAccountToken).toLowerCase() };
+  const out = { productId: tx.productId, priceMicros, currency: tx.currency ?? null, purchasedAtMs: tx.purchaseDate || null, revokedAtMs: tx.revocationDate || null, expiryMs: tx.expiresDate || null, autoRenew: renewal ? renewal.autoRenewStatus === 1 : undefined, orderId: tx.transactionId, originalId: tx.originalTransactionId, environment: tx.environment, accountMatches: !expectedAccountToken || String(tx.appAccountToken || "").toLowerCase() === String(expectedAccountToken).toLowerCase() };
   if (tx.revocationDate) return { ...out, type: tx.revocationReason === 0 ? "refunded" : "revoked" };       // 0 = other reason (refund); 1 = app issue
   if (out.expiryMs && out.expiryMs > now) return { ...out, type: "payment_captured" };
   if (renewal && renewal.gracePeriodExpiresDate && renewal.gracePeriodExpiresDate > now) return { ...out, type: "renewal_failed" };

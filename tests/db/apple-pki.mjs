@@ -1,0 +1,68 @@
+// A throw-away certificate chain shaped like Apple's (root -> intermediate -> leaf, with Apple's marker extensions) and a signer for App Store JWS, so the REAL verification code
+// (Apple's official library, supabase/functions/_shared/applejws.mjs) runs against genuinely signed data. Test keys only: nothing here is, or can be mistaken for, an Apple key.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createPrivateKey, sign as cSign, createHash } from 'node:crypto';
+
+const ossl = (dir, ...a) => execFileSync('openssl', a, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+const stamp = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z').replace('T', '');   // 20260101000000Z
+const b64u = (b) => Buffer.from(b).toString('base64url');
+const DAY = 864e5;
+
+/**
+ * opts: { leafFrom, leafTo, interFrom, interTo, leafMarker (default true), interMarker (default true), ocsp (URI put in the certificates) }
+ * Dates are ms. Defaults: valid from 30 days ago to 300 days ahead.
+ */
+export function makePki(opts = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'applepki-'));
+  const now = Date.now();
+  const leafFrom = opts.leafFrom ?? now - 30 * DAY, leafTo = opts.leafTo ?? now + 300 * DAY;
+  const interFrom = opts.interFrom ?? now - 60 * DAY, interTo = opts.interTo ?? now + 600 * DAY;
+  const aia = opts.ocsp ? `authorityInfoAccess=OCSP;URI:${opts.ocsp}\n` : '';
+  writeFileSync(join(dir, 'ca.cnf'), `[ca]\ndefault_ca=d\n[d]\ndatabase=index.txt\nnew_certs_dir=.\nserial=serial\ndefault_md=sha256\npolicy=p\nunique_subject=no\n[p]\ncommonName=supplied\n` +
+    `[ext_inter]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n${aia}${opts.interMarker === false ? '' : '1.2.840.113635.100.6.2.1=DER:0500\n'}` +
+    `[ext_leaf]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n${aia}${opts.leafMarker === false ? '' : '1.2.840.113635.100.6.11.1=DER:0500\n'}`);
+  writeFileSync(join(dir, 'index.txt'), ''); writeFileSync(join(dir, 'serial'), '1000\n');
+  ossl(dir, 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1', '-nodes', '-keyout', 'root.key', '-out', 'root.pem', '-subj', '/CN=Test Root CA (not Apple)/O=Test', '-days', '3650',
+    '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign');
+  const issue = (name, curve, subj, ext, from, to, signer) => {
+    ossl(dir, 'ecparam', '-name', curve, '-genkey', '-noout', '-out', name + '.key');
+    ossl(dir, 'req', '-new', '-key', name + '.key', '-subj', subj, '-out', name + '.csr');
+    ossl(dir, 'ca', '-batch', '-config', 'ca.cnf', '-cert', signer + '.pem', '-keyfile', signer + '.key', '-in', name + '.csr', '-out', name + '.pem', '-extensions', ext, '-startdate', stamp(from), '-enddate', stamp(to), '-notext');
+  };
+  issue('inter', 'secp384r1', '/CN=Test Intermediate (not Apple)/O=Test', 'ext_inter', interFrom, interTo, 'root');
+  issue('leaf', 'prime256v1', '/CN=Test Signing Leaf (not Apple)/O=Test', 'ext_leaf', leafFrom, leafTo, 'inter');
+  const der = (n) => { ossl(dir, 'x509', '-in', n + '.pem', '-outform', 'DER', '-out', n + '.der'); return readFileSync(join(dir, n + '.der')); };
+  const root = der('root'), inter = der('inter'), leaf = der('leaf');
+  const leafKey = createPrivateKey(readFileSync(join(dir, 'leaf.key')));
+  const colon = (b) => createHash('sha256').update(b).digest('hex').toUpperCase().match(/../g).join(':');
+  const pki = {
+    rootDer: new Uint8Array(root), rootSha256: colon(root),
+    x5c: [leaf.toString('base64'), inter.toString('base64'), root.toString('base64')],
+    /** Signs payload as an App Store JWS. o.x5c overrides the chain in the header; o.key signs with another key; o.alg overrides the header's alg. */
+    sign(payload, o = {}) {
+      const head = b64u(JSON.stringify({ alg: o.alg ?? 'ES256', x5c: o.x5c ?? pki.x5c, typ: 'JWT' })), body = b64u(JSON.stringify(payload));
+      const sig = cSign('sha256', Buffer.from(head + '.' + body), { key: o.key ?? leafKey, dsaEncoding: 'ieee-p1363' });
+      return head + '.' + body + '.' + b64u(sig);
+    },
+  };
+  return pki;
+}
+
+export const BUNDLE = 'com.ccu.app', APP_ID = 1234567890;
+
+/** Payload builders shaped like Apple's documented JWSTransactionDecodedPayload and notification payload. */
+export const txPayload = (o = {}) => {
+  const now = o.signedDate ?? Date.now();
+  return { transactionId: o.id ?? '2000000000000001', originalTransactionId: o.original ?? o.id ?? '2000000000000001', bundleId: o.bundleId ?? BUNDLE, productId: o.productId ?? 'ccu_monthly',
+    purchaseDate: o.purchased ?? now, originalPurchaseDate: o.originalPurchased ?? o.purchased ?? now, expiresDate: o.expiry ?? now + 30 * DAY, quantity: 1, type: 'Auto-Renewable Subscription',
+    appAccountToken: o.account, inAppOwnershipType: 'PURCHASED', signedDate: now, environment: o.environment ?? 'Sandbox', transactionReason: 'PURCHASE', storefront: 'IND', storefrontId: '143467',
+    price: o.price ?? 79000, currency: o.currency ?? 'INR', ...(o.revoked ? { revocationDate: o.revoked, revocationReason: o.reason ?? 0 } : {}) };
+};
+export const renewalPayload = (o = {}) => ({ originalTransactionId: o.original ?? '2000000000000001', autoRenewProductId: 'ccu_monthly', productId: 'ccu_monthly', autoRenewStatus: o.autoRenew ? 1 : 0, environment: o.environment ?? 'Sandbox', signedDate: o.signedDate ?? Date.now(), recentSubscriptionStartDate: Date.now() });
+export const notificationPayload = (pki, o = {}) => ({
+  notificationType: o.type ?? 'DID_RENEW', ...(o.subtype ? { subtype: o.subtype } : {}), notificationUUID: o.uuid ?? 'aaaaaaaa-0000-4000-8000-000000000001', version: '2.0', signedDate: o.signedDate ?? Date.now(),
+  data: { environment: o.environment ?? 'Sandbox', bundleId: o.bundleId ?? BUNDLE, ...(o.noAppId ? {} : { appAppleId: o.appAppleId ?? APP_ID }), bundleVersion: '1', ...(o.tx ? { signedTransactionInfo: pki.sign(o.tx, o.signOpts) } : {}), ...(o.renewal ? { signedRenewalInfo: pki.sign(o.renewal, o.signOpts) } : {}) },
+});

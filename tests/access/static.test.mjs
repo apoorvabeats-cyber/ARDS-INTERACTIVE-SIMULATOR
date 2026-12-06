@@ -84,7 +84,21 @@ test("webhooks verify the sender before acting, and read the payment, refund and
   const g = read(join(FN, "google-play-notifications/index.ts"));
   assert.match(g, /tokeninfo/); assert.match(g, /GOOGLE_PUBSUB_AUDIENCE/); assert.match(g, /handleGoogleMessage\(/); assert.match(read(join(FN, "_shared/storeio.ts")), /googleSubscription\(token/); assert.match(read(join(FN, "_shared/storeflow.mjs")), /deps\.google\.subscription\(/);
   const a = read(join(FN, "apple-notifications/index.ts"));
-  assert.match(a, /handleAppleNotification\(/); assert.match(read(join(FN, "_shared/storeflow.mjs")), /deps\.apple\.current\(/); assert.ok(!/settleStore/.test(a), "Apple's notification body is never the source of the state");
+  assert.match(a, /handleAppleSignedNotification\(/); assert.match(read(join(FN, "_shared/storeflow.mjs")), /deps\.apple\.current\(/); assert.ok(!/settleStore/.test(a), "Apple's notification body is never the source of the state");
+});
+test("Apple signed data is only ever read through the verifier, and the verifier is pinned to Apple's root", () => {
+  const sio = read(join(FN, "_shared/storeio.ts")), v = read(join(FN, "_shared/applejws.mjs")), env_ = read(join(FN, "_shared/server.ts"));
+  assert.ok(!/decodeJws|JSON\.parse\(\s*atob|signedTransactionInfo\.split/.test(sio), "storeio.ts has no unverified JWS decoding");
+  assert.match(v, /63:34:3A:BF:B8:9A:6A:03:EB:B5:7E:9B:3F:5F:A7:BE:7C:4F:5C:75:6F:30:17:B3:A8:C4:88:C3:65:3E:91:79/i, "Apple Root CA G3 fingerprint is pinned");
+  assert.match(v, /untrusted_root_certificate/); assert.match(v, /environment_not_allowed/); assert.match(v, /verification_unavailable/);
+  assert.ok(!/APPLE_ROOT_CERTS_B64/.test(sio + env_ + v), "no hand-configured root certificates");
+  const api = read(join(FN, "_shared/appleapi.mjs")); assert.match(api, /verifier\.transaction\(/); assert.match(api, /verifier\.renewal\(/);
+});
+test("a Google void is confirmed against the order, and the price comes from the order, never from the subscription's list price", () => {
+  const f = read(join(FN, "_shared/storeflow.mjs")), st = read(join(FN, "_shared/stores.mjs"));
+  assert.match(f, /deps\.google\.order\(/); assert.match(f, /processPendingNotices\(/); assert.match(f, /alertOverduePending\(/);
+  const code = (x) => x.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  assert.ok(!/recurringPrice/.test(code(f) + code(st)), "recurringPrice is not used as the amount paid");
 });
 test("payment amount comes from the server, and access is granted only after server-side verification", () => {
   const c = read(join(FN, "create-payment-order/index.ts"));
@@ -115,10 +129,10 @@ test("the payment-integrity migration: every new table has row level security, n
 test("the admin cannot change the price on its own, and every payment admin action requires a reason and uses the audited functions", () => {
   const a = read(join(FN, "admin-access/index.ts"));
   assert.match(a, /"plan_price_paise" in p\) return json\(req, \{ error: "price_is_plan_versioned" \}, 409\)/);
-  for (const act of ["payment_inspect", "payment_reconcile", "payment_revoke", "entitlement_recalc", "dispute_refresh", "reconcile_list", "mandate_cleanup", "mandate_reconcile", "floor_void", "migration_report"]) assert.match(a, new RegExp('"' + act + '"'), act);
+  for (const act of ["payment_inspect", "payment_reconcile", "payment_revoke", "entitlement_recalc", "dispute_refresh", "reconcile_list", "mandate_cleanup", "mandate_reconcile", "floor_void", "migration_report", "mandate_report", "mandate_verify", "mandate_cancel", "mandate_resolve", "audit_recent", "store_report", "store_recheck"]) assert.match(a, new RegExp('"' + act + '"'), act);
   assert.ok(!/action === "(grant|extend|set_expiry)"|a === "(grant|extend|set_expiry|refund)"/.test(a), "no arbitrary grant or refund action");
   const f = read(join(FN, "_shared/payflow.mjs"));
-  for (const fn of ["adminReconcilePayment", "adminRevokePayment", "adminRecalc", "adminRefreshDispute", "adminVoidFloor", "adminReconcileMandates"]) assert.match(f, new RegExp("export async function " + fn + "[\\s\\S]{0,200}reasonOk"), fn + " demands a reason");
+  for (const fn of ["adminReconcilePayment", "adminRevokePayment", "adminRecalc", "adminRefreshDispute", "adminVoidFloor", "adminReconcileMandates", "adminMandateAction"]) assert.match(f, new RegExp("export async function " + fn + "[\\s\\S]{0,200}reasonOk"), fn + " demands a reason");
 });
 test("administrators cannot change their own beta access", () => {
   assert.match(read(join(FN, "admin-access/index.ts")), /id === caller\.id\)[^;]*cannot_change_own_access/);
@@ -189,4 +203,10 @@ test("store product ids are lowercase (Google allows nothing else) and configura
 });
 test("the admin page keeps working with admin-beta until admin-access is deployed", () => {
   const a = read(join(CCU, "admin/index.html")); assert.match(a, /LEGACY/); assert.match(a, /admin-beta/);
+});
+test("the admin page's auto-renewal screen asks for a reason, confirms the destructive steps, and locks while a request runs", () => {
+  const a = read(join(CCU, "admin/index.html"));
+  for (const act of ["mandate_report", "mandate_verify", "mandate_cancel", "mandate_resolve", "audit_recent", "store_report", "store_recheck"]) assert.match(a, new RegExp('"' + act + '"'), act);
+  assert.match(a, /reason.length < 10/); assert.match(a, /window\.confirm\("Ask Razorpay to cancel/); assert.match(a, /window\.confirm\("Close /); assert.match(a, /function mLock\(on\)/);
+  assert.ok(!/innerHTML[^;]*x\.(email|ref|reason|actor)(?![^;]*esc\()/.test(a.slice(a.indexOf("async function loadMand"), a.indexOf("function mLock"))), "every account-controlled value is escaped");
 });

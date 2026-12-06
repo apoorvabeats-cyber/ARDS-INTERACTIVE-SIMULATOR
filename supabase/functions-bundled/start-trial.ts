@@ -249,7 +249,8 @@ function normaliseRazorpay(body) {
 //   TRIAL_PEPPER                             long random text: keys the email ledger so emails are never stored
 //   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, RAZORPAY_PLAN_ID   (website payments)
 //   GOOGLE_SERVICE_ACCOUNT_JSON, GOOGLE_PACKAGE_NAME, GOOGLE_PUBSUB_AUDIENCE, GOOGLE_PUBSUB_SERVICE_ACCOUNT   (Google Play)
-//   APPLE_ISSUER_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_APP_ID, APPLE_ROOT_CERTS_B64   (App Store)
+//   APPLE_ISSUER_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_APP_ID (required for Production), APPLE_ENVIRONMENTS (default Production,Sandbox), APPLE_ONLINE_CHECKS (default on: certificate revocation)   (App Store)
+//     Apple's signed data is verified against Apple Root CA G3, which is pinned in the code by its SHA-256 fingerprint; no certificate is configured by hand.
 //   BREVO_API_KEY, MAIL_FROM                 (optional: payment emails)
 // Injected by Supabase (never set by hand): SUPABASE_URL and the server key.
 

@@ -93,19 +93,23 @@ test('5. incorrect store amount or currency: the store\'s own figure is recorded
   const t = (await db.q(`select amount_paise, store_price_micros, store_currency from payment_transactions where gateway='google_play' and user_id=$1`, [u]))[0];
   assert.equal(t.store_price_micros, '3990000'); assert.equal(t.store_currency, 'GBP'); assert.equal(t.amount_paise, 0, 'no rupee amount is invented for a GBP purchase');
   assert.match(w.sent.find((x) => x.userId === u && x.kind === 'success').amountText, /^GBP 3\.99$/);
-  // not reported: recorded as not reported
+  // Google gives no verifiable order total (orders.get has none, or it is unreadable): the price stays NULL, the order is flagged for reconciliation, and access still follows the store's subscription state
   const b = TOK(52); fs.g.sub(b, { account: u2, state: 'ACTIVE', expiry: Date.now() + 28 * DAY, order: 'GPA.5200-0000-0000-00001', autoRenew: true, price: null });
   assert.equal((await w.flow.verifyGooglePurchase(w.deps, { userId: u2, token: b })).status, 200);
   const n = (await db.q(`select store_price_micros, store_currency, amount_paise from payment_transactions where gateway='google_play' and user_id=$1`, [u2]))[0];
   assert.equal(n.store_price_micros, null); assert.equal(n.store_currency, null); assert.equal(n.amount_paise, 0);
-  // impossible figures: a malformed currency, a negative price, a price without a currency
+  assert.deepEqual((await db.q(`select price_source, reconcile_required, reconcile_reason from store_periods where user_id=$1`, [u2]))[0], { price_source: 'unverified', reconcile_required: true, reconcile_reason: 'google_order_not_found' });
+  // an impossible order total (malformed currency, negative amount, no currency): never recorded, never guessed; the order is flagged and access is unchanged
   for (const [i, bad] of [{ code: 'rupees', units: 79 }, { code: 'INR', units: -5 }, { code: '', units: 79 }].entries()) {
     const x = await db.user(), tok = TOK(60 + i);
     fs.g.sub(tok, { account: x, state: 'ACTIVE', expiry: Date.now() + 28 * DAY, order: 'GPA.6000-0000-0000-0000' + i, autoRenew: true, price: bad });
     const r = await w.flow.verifyGooglePurchase(w.deps, { userId: x, token: tok });
-    assert.equal(r.status, 409, 'rejected: ' + JSON.stringify(bad)); assert.equal(r.body.error, 'invalid_store_price');
-    assert.equal(await row(db, x, GP), undefined, 'no access was granted'); assert.equal((await orders(db, x, GP)).length, 0);
+    assert.equal(r.status, 200, 'access follows the subscription state: ' + JSON.stringify(bad)); assert.equal(r.body.reconcile, 'order_total_missing_or_invalid');
+    const o = (await orders(db, x, GP))[0]; assert.equal(o.price_micros, null); assert.equal(o.currency, null);
+    assert.deepEqual((await db.q(`select reconcile_required, reconcile_reason from store_periods where user_id=$1`, [x]))[0], { reconcile_required: true, reconcile_reason: 'order_total_missing_or_invalid' });
   }
+  const ver = await w.flow.verifyApplePurchase(w.deps, { userId: u, transactionId: fs.a.tx('2000000500000099', { account: u, expiry: Date.now() + 20 * DAY, price: 4990, currency: 'usd' }).transactionId });
+  assert.equal(ver.status, 409); assert.equal(ver.body.error, 'invalid_store_price');
   assert.ok(w.alerts.some((a) => /invalid price/.test(a.subject)), 'an administrator is told');
   // Apple: price comes in milli-units
   const tx = fs.a.tx('2000000500000001', { account: u, expiry: Date.now() + 20 * DAY, purchased: Date.now(), price: 4990, currency: 'USD' }); fs.a.renewal(tx.originalTransactionId, { autoRenew: true });
@@ -129,6 +133,7 @@ test('6. duplicate notifications: the same message, or the same facts under a ne
   assert.equal((await orders(db, u, GP)).length, 2, 'two orders, once each');
   assert.equal(w.sent.filter((x) => x.kind === 'success').length, 2, 'one email per order, none for the duplicates');
   // a voided order delivered twice (two message ids): reversed once, one email
+  fs.g.order('GPA.6600-0000-0000-00001', { state: 'REFUNDED' });
   await w.google('v1', gvoid(t, 'GPA.6600-0000-0000-00001', Date.now() + 2000));
   await w.google('v2', gvoid(t, 'GPA.6600-0000-0000-00001', Date.now() + 2000));
   assert.equal(w.sent.filter((x) => x.kind === 'reversal').length, 1, 'one reversal email');
@@ -177,8 +182,9 @@ test('8. Google: a voided OLDER purchase reverses only that order; the newer val
   const t = TOK(8), e1 = Date.now() + 1 * DAY, e2 = Date.now() + 30 * DAY;
   fs.g.sub(t, { account: u, state: 'ACTIVE', expiry: e1, order: 'GPA.8800-0000-0000-00001', autoRenew: true, price: { code: 'INR', units: 79 } });
   await w.flow.verifyGooglePurchase(w.deps, { userId: u, token: t });
-  fs.g.sub(t, { expiry: e2, order: 'GPA.8800-0000-0000-00002' });
+  fs.g.sub(t, { expiry: e2, order: 'GPA.8800-0000-0000-00002', price: { code: 'INR', units: 79 }, created: Date.now() + 500 });
   await w.google('renew', gmsg(t, 2, Date.now() + 1000));
+  fs.g.order('GPA.8800-0000-0000-00001', { state: 'REFUNDED' });
   await w.google('void', gvoid(t, 'GPA.8800-0000-0000-00001', Date.now() + 2000));
   const os = await orders(db, u, GP);
   assert.deepEqual(os.map((o) => [o.order_id.slice(-1), o.status, o.reversal_kind]), [['1', 'reversed', 'void'], ['2', 'valid', null]]);
@@ -186,12 +192,14 @@ test('8. Google: a voided OLDER purchase reverses only that order; the newer val
   const tx = await db.q(`select transaction_id, payment_status from payment_transactions where gateway='google_play' order by transaction_id`);
   assert.deepEqual(tx.map((x) => x.payment_status), ['refunded', 'captured']);
   // a void for an order we have never seen (the notice arrived before the renewal was processed) is stored reversed: the renewal can then never grant access
+  fs.g.order('GPA.8800-0000-0000-00003', { token: t, state: 'REFUNDED', total: { code: 'INR', units: 79 } });
   await w.google('void-early', gvoid(t, 'GPA.8800-0000-0000-00003', Date.now() + 3000));
   assert.equal((await orders(db, u, GP)).find((o) => o.order_id.endsWith('3')).status, 'reversed');
   fs.g.sub(t, { expiry: e2 + 30 * DAY, order: 'GPA.8800-0000-0000-00003' });
   await w.flow.verifyGooglePurchase(w.deps, { userId: u, token: t });
   near(ms((await row(db, u, GP)).expiry_date), e2, 2000);                                       // the voided order granted nothing
   // revoking the NEWER (only valid) order ends the access, and says refunded/revoked
+  fs.g.order('GPA.8800-0000-0000-00002', { state: 'REFUNDED' });
   await w.google('void-2', gvoid(t, 'GPA.8800-0000-0000-00002', Date.now() + 4000));
   const end = await row(db, u, GP); assert.ok(ms(end.expiry_date) <= Date.now() + 2000); assert.ok(['refunded', 'revoked'].includes(end.subscription_status)); assert.equal(end.auto_renew_status, false);
   await db.close();
@@ -295,6 +303,7 @@ test('13. restoring an existing purchase changes nothing: no second order, no se
   assert.equal(ms(v2.expiry_date), ms(v1.expiry_date)); assert.equal((await orders(db, u, GP)).length, 1); assert.equal(w.sent.length, mails, 'no email on a restore');
   assert.equal((await db.q(`select count(*)::int n from payment_transactions where gateway='google_play'`))[0].n, 1);
   // a purchase refunded by the store is NOT granted again by Restore Purchases
+  fs.g.order('GPA.1300-0000-0000-00001', { state: 'REFUNDED' });
   await w.google('void', gvoid(t, 'GPA.1300-0000-0000-00001', Date.now() + 1000));
   await w.flow.verifyGooglePurchase(w.deps, { userId: u, token: t });
   const after_ = await row(db, u, GP); assert.ok(ms(after_.expiry_date) <= Date.now() + 2000, 'the voided order does not come back through a restore');

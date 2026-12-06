@@ -249,7 +249,8 @@ function normaliseRazorpay(body) {
 //   TRIAL_PEPPER                             long random text: keys the email ledger so emails are never stored
 //   RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, RAZORPAY_PLAN_ID   (website payments)
 //   GOOGLE_SERVICE_ACCOUNT_JSON, GOOGLE_PACKAGE_NAME, GOOGLE_PUBSUB_AUDIENCE, GOOGLE_PUBSUB_SERVICE_ACCOUNT   (Google Play)
-//   APPLE_ISSUER_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_APP_ID, APPLE_ROOT_CERTS_B64   (App Store)
+//   APPLE_ISSUER_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY, APPLE_BUNDLE_ID, APPLE_APP_ID (required for Production), APPLE_ENVIRONMENTS (default Production,Sandbox), APPLE_ONLINE_CHECKS (default on: certificate revocation)   (App Store)
+//     Apple's signed data is verified against Apple Root CA G3, which is pinned in the code by its SHA-256 fingerprint; no certificate is configured by hand.
 //   BREVO_API_KEY, MAIL_FROM                 (optional: payment emails)
 // Injected by Supabase (never set by hand): SUPABASE_URL and the server key.
 
@@ -477,17 +478,20 @@ async function cancelAtProvider(deps, ref, atCycleEnd) {
   return { ok, providerStatus };
 }
 
-/** Stops ONE subscription at the provider for a person's own cancel. A reference the provider has never heard of (404) is already gone. Returns { ok, status, error }. */
+/**
+ * Stops ONE subscription at the provider. Returns { ok, st, err, notFound, http, data }. "The provider has no such subscription" (404) is NOT treated as "cancelled": it can also mean the wrong API key
+ * or the wrong test/live mode, with a live subscription still billing. It is reported as notFound and left for an administrator.
+ */
 async function cancelOne(deps, ref) {
   let r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 1 });
   if (!r.ok && r.status === 400) r = await deps.provider.post("/subscriptions/" + encodeURIComponent(ref) + "/cancel", { cancel_at_cycle_end: 0 });       // no billing cycle yet (nothing charged)
-  let ok = r.ok, st = r.data?.status ?? null, err = ok ? null : (r.data?.error?.description || "provider_error");
+  let ok = r.ok, st = r.data?.status ?? null, err = ok ? null : (r.data?.error?.description || "provider_error"), notFound = false, http = r.status, data = r.data;
   if (!ok) {
     const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
-    if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; st = g.data.status; err = null; }
-    else if (!g.ok && g.status === 404) { ok = true; st = "cancelled"; err = null; }                              // the provider has no such subscription: nothing can bill it
+    if (g.ok && ["cancelled", "completed", "expired"].includes(g.data?.status)) { ok = true; st = g.data.status; err = null; data = g.data; http = g.status; }          // the provider itself says it is already stopped
+    else if (!g.ok && g.status === 404) { notFound = true; err = "not_found_at_provider"; http = 404; }
   }
-  return { ok, st, err };
+  return { ok, st, err, notFound, http, data };
 }
 
 /**
@@ -497,13 +501,15 @@ async function cancelOne(deps, ref) {
 async function cancelAutoRenew(deps, { userId, actor }) {
   const list = (await deps.rpc("ccu_mandates_for_cancel", { p_user: userId })) ?? [];
   if (!list.length) return { status: 409, body: { error: "no_auto_renew" } };
-  let failed = 0, last = null;
+  let failed = 0, last = null, notFound = 0;
   for (const m of list) {
     const c = await cancelOne(deps, m.ref);
+    if (c.notFound) { notFound++; failed++; await deps.rpc("ccu_mandate_reconciled", { p_ref: m.ref, p_provider_status: null, p_found: false, p_actor: actor }); continue; }       // recorded as "provider says not found": an administrator decides
     const res = await deps.rpc("ccu_mandate_cancel_result", { p_user: userId, p_ref: m.ref, p_ok: c.ok, p_provider_status: c.st, p_error: c.err, p_actor: actor });
     if (!c.ok) failed++; else last = res;
   }
-  if (failed) return { status: 502, body: { error: "gateway_error", remaining: failed } };
+  if (notFound) await deps.alertAdmins?.("A mandate could not be found at the payment provider", `${notFound} auto-renewal reference(s) of one account were not found at the provider when the person turned auto-renewal off. They are NOT marked cancelled. Please verify them in the admin page (auto-renewals to reconcile).`);
+  if (failed) return notFound === failed ? { status: 409, body: { error: "cancel_needs_review", remaining: failed } } : { status: 502, body: { error: "gateway_error", remaining: failed } };
   await deps.notify(userId, "cancelled", { expiry: last?.sync?.expiry });
   return { status: 200, body: { ok: true, accessUntil: last?.sync?.expiry ?? null, mandate: last?.status ?? "cancelled" } };
 }
@@ -519,7 +525,7 @@ async function reconcileMandates(deps, { userId, limit = 25, actor = "system:rec
     const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(m.ref));
     if (!g.ok && g.status !== 404) { out.push({ ref: m.ref, result: "provider_unreachable" }); continue; }          // try again later; nothing is guessed
     const r = await deps.rpc("ccu_mandate_reconciled", { p_ref: m.ref, p_provider_status: g.ok ? String(g.data?.status ?? "") : null, p_found: g.ok, p_actor: actor });
-    out.push({ ref: m.ref, result: r.conflict ? "conflict" : r.unrecognised ? "unrecognised" : r.status });
+    out.push({ ref: m.ref, result: r.conflict ? "conflict" : r.unrecognised ? "unrecognised" : r.not_found ? "not_found_at_provider" : r.status });
   }
   return out;
 }
@@ -667,6 +673,50 @@ async function adminReconcileMandates(deps, { userId, admin, reason }) {
   await deps.audit?.(admin, "admin_mandates_reconciled", userId ?? "all", { reason, count: out.length });
   return { status: 200, body: { ok: true, results: out } };
 }
+
+/** ---------------------------------------------------------------- administrator workflow for unverified (migrated) mandates */
+const MANDATE_FIELDS = ["id", "status", "plan_id", "paid_count", "remaining_count", "total_count", "current_start", "current_end", "charge_at", "start_at", "end_at", "ended_at", "expire_by", "has_scheduled_changes"];
+const providerSummary = (d) => { const o = {}; if (d && typeof d === "object") { for (const k of MANDATE_FIELDS) if (d[k] !== undefined && d[k] !== null) o[k] = d[k]; if (d.error && d.error.description) o.error = String(d.error.description).slice(0, 200); } return o; };   // customer details are never copied
+const REF = /^sub_[A-Za-z0-9]{6,40}$/;
+
+/** The list: every mandate not yet confirmed by the provider, with the account, the reference, our status, what the provider last said, and the last administrator action. */
+async function adminMandateReport(deps) {
+  const rows = (await deps.rpc("ccu_mandate_report", {})) ?? [];
+  return { status: 200, body: { mandates: rows } };
+}
+
+/**
+ * One administrator action on one mandate. A reason (10+ characters) is required; the administrator, the time and the provider's response are stored with the mandate and in the audit log.
+ *   verify: reads the provider (nothing changes there). Active/cancelled/etc. are recorded as the provider says; "not found" is recorded as not found; unreachable changes nothing.
+ *   cancel: asks the provider to cancel at the end of the current cycle; the mandate is closed only when the provider confirms.
+ *   resolve_not_found: only after a verify returned "not found": closes the mandate on the administrator's written word.
+ */
+async function adminMandateAction(deps, { ref, action, admin, reason }) {
+  if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  if (!REF.test(String(ref ?? "")) || !["verify", "cancel", "resolve_not_found"].includes(action)) return { status: 400, body: { error: "bad_request" } };
+  const rec = (outcome, providerStatus, http, response) => deps.rpc("ccu_mandate_admin_record", { p_ref: ref, p_admin: admin, p_reason: reason.trim(), p_action: action, p_outcome: outcome, p_provider_status: providerStatus ?? null, p_http: http ?? null, p_response: response ?? {} });
+  if (action === "verify") {
+    const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));
+    const outcome = g.ok ? "verified" : g.status === 404 ? "not_found" : "unavailable";
+    const r = await rec(outcome, g.ok ? String(g.data?.status ?? "") : null, g.status, providerSummary(g.data));
+    if (r.unknown) return { status: 404, body: { error: "unknown_mandate" } };
+    return { status: outcome === "unavailable" ? 502 : 200, body: { ok: outcome !== "unavailable", outcome, provider_status: g.ok ? g.data?.status ?? null : null, result: r } };
+  }
+  if (action === "cancel") {
+    const c = await cancelOne(deps, ref);
+    const r = await rec(c.ok ? "cancelled" : c.notFound ? "not_found" : "provider_error", c.st, c.http, providerSummary(c.data));
+    if (r.unknown) return { status: 404, body: { error: "unknown_mandate" } };
+    if (r.error) return { status: 409, body: { error: r.error } };
+    if (c.notFound) { await deps.rpc("ccu_mandate_reconciled", { p_ref: ref, p_provider_status: null, p_found: false, p_actor: admin }); return { status: 409, body: { error: "not_found_at_provider" } }; }
+    return c.ok ? { status: 200, body: { ok: true, outcome: "cancelled", result: r } } : { status: 502, body: { error: "gateway_error" } };
+  }
+  const r = await rec("closed", null, null, {});
+  if (r.unknown) return { status: 404, body: { error: "unknown_mandate" } };
+  if (r.error) return { status: 409, body: { error: r.error } };
+  return { status: 200, body: { ok: true, outcome: "closed", result: r } };
+}
+
+async function adminAuditRecent(deps) { return { status: 200, body: { audit: (await deps.rpc("ccu_audit_recent", { p_limit: 50 })) ?? [] } }; }
 
 // ===== _shared/payio.ts =====
 // Database side of payments: turns a VERIFIED payment or store event into a subscription row. Server only.

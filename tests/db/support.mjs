@@ -138,12 +138,17 @@ const clone = (x) => structuredClone(x);
  * exactly as the store would. A fake can only be as right as its reading of the documentation: these are not evidence that Google or Apple behave this way.
  */
 export function fakeStores() {
-  const g = { tokens: {}, acks: [], reads: 0, readFailures: 0 }, a = { txs: {}, renewals: {}, reads: 0, readFailures: 0 };
+  const g = { tokens: {}, orders: {}, acks: [], reads: 0, readFailures: 0, orderReads: 0, orderFailures: 0 }, a = { txs: {}, renewals: {}, reads: 0, readFailures: 0 };
   const google = {
     async subscription(token) {
       g.reads++;
       if (g.readFailures > 0) { g.readFailures--; return { ok: false, status: 502, data: null }; }
       return g.tokens[token] ? { ok: true, status: 200, data: clone(g.tokens[token]) } : { ok: false, status: 404, data: null };
+    },
+    async order(orderId) {
+      g.orderReads++;
+      if (g.orderFailures > 0) { g.orderFailures--; return { ok: false, status: 503, data: null }; }
+      return g.orders[orderId] ? { ok: true, status: 200, data: clone(g.orders[orderId]) } : { ok: false, status: 404, data: null };
     },
     async acknowledge(product, token) { g.acks.push([product, token]); if (g.tokens[token]) g.tokens[token].acknowledgementState = 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED'; return true; },
   };
@@ -167,7 +172,20 @@ export function fakeStores() {
     if (o.order) { li.latestSuccessfulOrderId = o.order; t.latestOrderId = o.order; }
     if (o.autoRenew !== undefined) li.autoRenewingPlan.autoRenewEnabled = o.autoRenew;
     if ('price' in o) { if (o.price === null) delete li.autoRenewingPlan.recurringPrice; else li.autoRenewingPlan.recurringPrice = { currencyCode: o.price.code, units: String(o.price.units), nanos: o.price.nanos ?? 0 }; }
-    g.tokens[token] = t; return t;
+    if (o.listPrice) li.autoRenewingPlan.recurringPrice = { currencyCode: o.listPrice.code, units: String(o.listPrice.units), nanos: o.listPrice.nanos ?? 0 };      // the plan's CURRENT list price: not what any order paid
+    if (o.basePlan) li.offerDetails = { basePlanId: o.basePlan, offerTags: [] };
+    if (o.testPurchase) t.testPurchase = {};
+    if (o.cancelContext) t.canceledStateContext = { userInitiatedCancellation: { cancelTime: new Date().toISOString() } };
+    g.tokens[token] = t;
+    if (('price' in o) && o.price && li.latestSuccessfulOrderId && !('noOrder' in o)) g.order(li.latestSuccessfulOrderId, { token, total: o.price, created: o.created ?? o.start });          // the order that carries the price actually paid
+    return t;
+  };
+  /** A Google order as orders.get returns it. total: {code, units, nanos}. state: PROCESSED | PARTIALLY_REFUNDED | REFUNDED | PENDING_REFUND | CANCELED | PENDING. */
+  g.order = (orderId, o = {}) => {
+    const prev = g.orders[orderId] || {};
+    const t = { orderId, purchaseToken: o.token ?? prev.purchaseToken, state: o.state ?? prev.state ?? 'PROCESSED', createTime: new Date(o.created ?? (prev.createTime ? Date.parse(prev.createTime) : Date.now())).toISOString(), lastEventTime: new Date().toISOString() };
+    if ('total' in o) { if (o.total) { t.total = { currencyCode: o.total.code, units: String(o.total.units), nanos: o.total.nanos ?? 0 }; t.tax = { currencyCode: o.total.code, units: '0', nanos: 0 }; } } else if (prev.total) { t.total = prev.total; t.tax = prev.tax; }
+    g.orders[orderId] = t; return t;
   };
   /** An Apple transaction. All transactions with the same originalTransactionId are one subscription. */
   a.tx = (id, o = {}) => {

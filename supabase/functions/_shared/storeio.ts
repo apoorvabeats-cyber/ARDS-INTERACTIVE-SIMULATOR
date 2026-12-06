@@ -2,10 +2,12 @@
 // never from the app and never from a notification's contents. Credentials come from Edge Function secrets and are never logged.
 import { env, audit } from "./server.ts";
 import { loadCfg, notify, rpc, alertAdmins, events } from "./payio.ts";
+import * as appleLib from "npm:@apple/app-store-server-library@3.1.0";
+import { makeAppleVerifier } from "./applejws.mjs";
+import { makeAppleApi } from "./appleapi.mjs";
 
 const b64u = (b: ArrayBuffer | Uint8Array | string) => { const u = typeof b === "string" ? new TextEncoder().encode(b) : new Uint8Array(b); let s = ""; for (const c of u) s += String.fromCharCode(c); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
 const pem = (p: string) => Uint8Array.from(atob(p.replace(/-----[A-Z ]+-----/g, "").replace(/\s+/g, "")), (c) => c.charCodeAt(0));
-export function decodeJws(jws: string): any { try { const part = jws.split(".")[1]; return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(part.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)))); } catch { return null; } }
 
 // ---------------- Google Play ----------------
 let gTok: { t: string; exp: number } | null = null;
@@ -22,6 +24,12 @@ export async function googleToken(): Promise<string | null> {
 export async function googleSubscription(token: string) {
   const at = await googleToken(), pkg = env("GOOGLE_PACKAGE_NAME"); if (!at || !pkg) return { ok: false, status: 503, data: null };
   const r = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/subscriptionsv2/tokens/${encodeURIComponent(token)}`, { headers: { Authorization: "Bearer " + at } });
+  return { ok: r.ok, status: r.status, data: r.ok ? await r.json() : null };
+}
+/** orders.get: the order as Google has it (state, createTime, and total = the amount actually paid, with discounts and tax). */
+export async function googleOrder(orderId: string) {
+  const at = await googleToken(), pkg = env("GOOGLE_PACKAGE_NAME"); if (!at || !pkg) return { ok: false, status: 503, data: null };
+  const r = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/orders/${encodeURIComponent(orderId)}`, { headers: { Authorization: "Bearer " + at } });
   return { ok: r.ok, status: r.status, data: r.ok ? await r.json() : null };
 }
 export async function googleAcknowledge(productId: string, token: string) {
@@ -49,22 +57,20 @@ export async function appleGet(path: string) {
   }
   return { ok: false, status: 404, data: null, env: "" };
 }
-/** From any transaction id the user holds, read the CURRENT subscription state from Apple. */
-export async function appleSubscriptionByTransaction(transactionId: string) {
-  const t = await appleGet("/inApps/v1/transactions/" + encodeURIComponent(transactionId));
-  if (!t.ok) return null;
-  const first = decodeJws(t.data.signedTransactionInfo); if (!first?.originalTransactionId) return null;
-  const s = await appleGet("/inApps/v1/subscriptions/" + encodeURIComponent(first.originalTransactionId));
-  if (!s.ok) return null;
-  for (const g of s.data.data ?? []) for (const l of g.lastTransactions ?? []) if (l.originalTransactionId === first.originalTransactionId) return { tx: decodeJws(l.signedTransactionInfo), renewal: l.signedRenewalInfo ? decodeJws(l.signedRenewalInfo) : null, originalId: first.originalTransactionId, environment: s.env };
-  return null;
+/** The verifier: Apple's official library, our bundle id and app id, Apple Root CA - G3 pinned. Built once; a missing setting makes every Apple call answer "not configured". */
+let verifierP: Promise<any> | null = null;
+export function appleVerifier() {
+  if (!verifierP) verifierP = makeAppleVerifier({
+    lib: appleLib, bundleId: env("APPLE_BUNDLE_ID"), appAppleId: env("APPLE_APP_ID") || undefined,
+    environments: (env("APPLE_ENVIRONMENTS") || "Production,Sandbox").split(",").map((x: string) => x.trim()).filter(Boolean),
+    onlineChecks: env("APPLE_ONLINE_CHECKS") !== "false",           // revocation (OCSP) on by default; only an explicit "false" turns it off
+  }).catch((e) => { verifierP = null; throw e; });
+  return verifierP;
 }
-
-/** The one decoded transaction with this exact id (a refunded OLDER transaction is only visible this way). */
-export async function appleTransaction(transactionId: string) {
-  const t = await appleGet("/inApps/v1/transactions/" + encodeURIComponent(transactionId));
-  return t.ok ? decodeJws(t.data.signedTransactionInfo) : null;
-}
+const appleApi = async () => makeAppleApi({ get: appleGet, verifier: await appleVerifier() });
+export const appleSubscriptionByTransaction = async (id: string) => (await appleApi()).current(id);
+export const appleTransaction = async (id: string) => (await appleApi()).transaction(id);
+export const appleVerifyNotification = async (signedPayload: string) => (await appleApi()).verifyNotification(signedPayload);
 
 /** Everything storeflow.mjs needs, wired to the real database and the real stores. */
 export function storeDeps() {
@@ -73,7 +79,7 @@ export function storeDeps() {
     cfg: async () => { const c = await loadCfg(); return { planId: c.planId, graceDays: c.graceDays }; },
     now: () => Date.now(),
     googleProduct: env("GOOGLE_PRODUCT_ID") || undefined, appleProduct: env("APPLE_PRODUCT_ID") || undefined,
-    google: { subscription: googleSubscription, acknowledge: googleAcknowledge },
-    apple: { current: appleSubscriptionByTransaction, transaction: appleTransaction },
+    google: { subscription: googleSubscription, order: googleOrder, acknowledge: googleAcknowledge },
+    apple: { current: appleSubscriptionByTransaction, transaction: appleTransaction, verifyNotification: appleVerifyNotification },
   };
 }

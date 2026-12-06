@@ -98,6 +98,7 @@ textarea{min-height:96px;resize:vertical}
       <button type="button" data-s="trials">Free trials</button>
       <button type="button" data-s="money">Payments</button>
       <button type="button" data-s="pay">Fix a payment</button>
+      <button type="button" data-s="mand">Auto-renewals</button>
     </div>
 
     <section class="card" id="s-overview"><div class="tiles" id="tiles"></div><h2>Upcoming renewals</h2><div class="tblw" id="renewals"></div></section>
@@ -171,6 +172,19 @@ textarea{min-height:96px;resize:vertical}
       <div class="bar"><button type="button" id="mrec">Reconcile migrated auto-renewals (reads Razorpay, changes nothing there)</button><button type="button" id="fvoid">Stop preserving this account's pre-migration paid-through date</button><button type="button" id="mrep">Show the migration report</button></div>
       <pre id="payOut" style="white-space:pre-wrap;word-break:break-word;font-size:12px"></pre>
       <p class="note">Each button needs a reason and records your email, the time, the payment and the account. None of them can grant access that no verified payment supports, and none refunds money. Reversals and chargebacks arrive from Razorpay automatically.</p>
+    </section>
+
+    <section class="card" id="s-mand" hidden>
+      <h2 style="margin-top:0">Auto-renewals that are not yet verified</h2>
+      <p class="note" style="margin-top:0">Each row is an auto-renewal carried over from older records. Nothing here is treated as active or cancelled until Razorpay says so. "Not found" is never taken to mean cancelled: it can also mean the wrong Razorpay key or the wrong test/live mode.</p>
+      <div class="f"><label for="mrs">Reason (required, at least 10 characters; saved with your email, the time and Razorpay's answer)</label><input id="mrs" type="text" maxlength="300" autocomplete="off"></div>
+      <div class="tblw" id="mTbl"></div>
+      <h2>Recent administrator actions</h2>
+      <div class="tblw" id="auTbl"></div>
+      <h2>Store purchases (Google Play, App Store)</h2>
+      <div class="tblw" id="stTbl"></div>
+      <div class="bar"><button type="button" id="strc">Ask Google again for orders without a verified price (read only)</button></div>
+      <p class="note">Verify only reads from Razorpay. Cancel asks Razorpay to stop the renewal at the end of the paid month and is recorded as done only when Razorpay confirms. No button here refunds money.</p>
     </section>
   </div>
 
@@ -274,10 +288,10 @@ textarea{min-height:96px;resize:vertical}
   }
   async function show(name) {
     section = name; dmsg(""); dok("");
-    ["overview", "beta", "program", "trials", "money", "pay"].forEach(function (n) { $("s-" + n).hidden = n !== name; });
+    ["overview", "beta", "program", "trials", "money", "pay", "mand"].forEach(function (n) { $("s-" + n).hidden = n !== name; });
     Array.prototype.forEach.call($("sections").children, function (b) { b.classList.toggle("on", b.getAttribute("data-s") === name); });
     try {
-      if (name === "overview") await loadOverview(); else if (name === "beta") { await loadUsers(); paintBeta(); } else if (name === "program") { if (!cfg) await loadOverview(); paintProgram(); } else if (name === "pay") await loadPay(); else if (name === "trials") { await loadOverview(); await loadTrials(); } else if (name === "money") await searchMoney();
+      if (name === "overview") await loadOverview(); else if (name === "beta") { await loadUsers(); paintBeta(); } else if (name === "program") { if (!cfg) await loadOverview(); paintProgram(); } else if (name === "pay") await loadPay(); else if (name === "mand") await loadMand(); else if (name === "trials") { await loadOverview(); await loadTrials(); } else if (name === "money") await searchMoney();
     } catch (e) { if (e.status === 401) showLogin("Please sign in as an administrator."); else dmsg(failMsg(e, "load this section")); }
   }
   async function start() {
@@ -331,7 +345,7 @@ textarea{min-height:96px;resize:vertical}
     if (action !== "payment_inspect" && action !== "migration_report" && reason.length < 10) return dmsg("Write a reason of at least 10 characters first.");
     if (action === "payment_revoke" && !window.confirm("Record the refunds Razorpay lists for this payment? Only refunds the provider has actually made are recorded, once each. This is recorded under your email.")) return;
     if (action === "floor_void" && !window.confirm("Stop preserving this account's paid-through date from before the migration? Access will then follow its payment ledger, which may end it. This is recorded under your email with your reason.")) return;
-    dmsg(""); try { var j = await call(Object.assign({ action: action, reason: reason }, extra)); payShow(j); dok("Done. Recorded in the audit log."); await loadPay(); } catch (e) { dmsg(failMsg(e, "do that")); }
+    dmsg(""); dok(""); try { var j = await call(Object.assign({ action: action, reason: reason }, extra)); payShow(j); await loadPay(); dok("Done. Recorded in the audit log."); } catch (e) { dmsg(failMsg(e, "do that")); }
   }
   $("pinsp").addEventListener("click", function () { payAct("payment_inspect", { payment_id: $("pid").value.trim() }); });
   $("prec").addEventListener("click", function () { payAct("payment_reconcile", { payment_id: $("pid").value.trim() }); });
@@ -342,6 +356,50 @@ textarea{min-height:96px;resize:vertical}
   $("mrec").addEventListener("click", function () { payAct("mandate_reconcile", { user_id: $("uid").value.trim() }); });
   $("fvoid").addEventListener("click", function () { payAct("floor_void", { user_id: $("uid").value.trim() }); });
   $("mrep").addEventListener("click", function () { payAct("migration_report", {}); });
+
+  /* Auto-renewals, audit trail and store report. One action at a time: while a request is in flight every button is disabled, so a double tap cannot send it twice. */
+  var mBusy = false, VERIF = { not_verified: "Not verified yet", not_found_at_provider: "Razorpay does not know this reference", provider_unavailable: "Razorpay could not be reached", needs_review: "Needs review" };
+  async function loadMand() {
+    var m = await call({ action: "mandate_report" }), a = await call({ action: "audit_recent" }), r = await call({ action: "store_report" });
+    var rows = (m.mandates || []).map(function (x) {
+      var last = x.last_admin_action ? esc(x.last_admin_action.admin) + ": " + esc(x.last_admin_action.outcome || "") + " (" + esc(fmt(x.last_admin_action.at)) + ")" : "";
+      var b = function (act, label) { return '<button type="button" data-ma="' + act + '" data-ref="' + esc(x.ref) + '">' + label + "</button>"; };
+      return "<tr><td>" + esc(x.email || emailOf(x.user_id)) + "</td><td>" + esc(x.ref) + '</td><td><span class="st">' + esc(x.local_status) + "</span></td><td>" + esc(x.provider_status || "not read yet") + "</td><td>" + esc(VERIF[x.verification] || x.verification) + (x.last_error ? "<br><small>" + esc(x.last_error) + "</small>" : "") + "</td><td>" + last + '</td><td class="act">' + b("verify", "Verify") + b("cancel", "Cancel") + (x.verification === "not_found_at_provider" ? b("resolve", "Mark not found") : "") + "</td></tr>";
+    });
+    $("mTbl").innerHTML = rows.length ? table(["Account", "Reference", "Our status", "Razorpay status", "Check", "Last action", "Actions"], rows) : "<p class='note'>Every auto-renewal is verified. Nothing to do.</p>";
+    $("auTbl").innerHTML = table(["When", "Administrator", "Action", "Target", "Reason", "Outcome"], (a.audit || []).map(function (x) { return "<tr><td>" + esc(fmt(x.at)) + "</td><td>" + esc(x.actor) + "</td><td>" + esc(x.action) + "</td><td>" + esc(x.target || "") + "</td><td>" + esc(x.reason || "") + "</td><td>" + esc(typeof x.outcome === "object" ? JSON.stringify(x.outcome) : x.outcome || "") + "</td></tr>"; }));
+    var sr = r.report || {}, srows = [];
+    (sr.orders_to_reconcile || []).forEach(function (o) { srows.push("<tr><td>" + esc(o.platform) + "</td><td>Price not verified</td><td>" + esc(o.order_id || o.ref) + "</td><td>" + esc(o.reason || "") + "</td></tr>"); });
+    (sr.pending_notices || []).forEach(function (o) { srows.push("<tr><td>" + esc(o.platform) + "</td><td>Waiting for its purchase" + (o.alerted ? " (overdue, administrators alerted)" : "") + "</td><td>" + esc(o.order_id || "") + "</td><td>" + esc(o.kind) + "</td></tr>"); });
+    (sr.rejected_notices || []).forEach(function (o) { srows.push("<tr><td>" + esc(o.platform) + "</td><td>Notice not applied</td><td>" + esc(o.order_id || "") + "</td><td>" + esc(o.kind + " " + (o.outcome || "")) + "</td></tr>"); });
+    $("stTbl").innerHTML = srows.length ? table(["Store", "Status", "Order", "Detail"], srows) : "<p class='note'>No store purchase needs attention.</p>";
+  }
+  function mLock(on) { mBusy = on; Array.prototype.forEach.call($("s-mand").querySelectorAll("button"), function (x) { x.disabled = on; }); }
+  var MSG = { verified: "Razorpay's status was read and recorded.", not_found: "Razorpay does not know this reference. It is recorded as not found, not as cancelled.", cancelled: "Razorpay confirmed the cancellation.", closed: "Closed in writing after Razorpay reported it as not found." };
+  async function mandAct(act, ref) {
+    if (mBusy) return;
+    var reason = $("mrs").value.trim();
+    if (reason.length < 10) return dmsg("Write a reason of at least 10 characters first.");
+    if (act === "cancel" && !window.confirm("Ask Razorpay to cancel auto-renewal " + ref + " at the end of the paid month? This changes the subscriber's billing at Razorpay and is recorded under your email.")) return;
+    if (act === "resolve" && !window.confirm("Close " + ref + " as not existing? Do this only after you have checked in the Razorpay dashboard (live mode) that it does not exist. This is recorded under your email.")) return;
+    mLock(true); dmsg(""); dok("");
+    var okText = "", errText = "";
+    try { var j = await call({ action: act === "verify" ? "mandate_verify" : act === "cancel" ? "mandate_cancel" : "mandate_resolve", provider_ref: ref, reason: reason }); okText = (MSG[j.outcome] || "Done.") + " Recorded in the audit log."; }
+    catch (e) { var er = e.data && e.data.error; errText = er === "not_found_at_provider" ? "Razorpay does not know this reference, so nothing was cancelled. It is now listed as not found." : er === "provider_has_not_said_not_found" ? "Verify it first: it can be closed only after Razorpay has said it does not know it." : er === "cancel_needs_review" || er === "gateway_error" ? "Razorpay did not confirm. Nothing was changed; try again." : er === "reason_required" ? "Write a reason of at least 10 characters first." : failMsg(e, "do that"); }
+    try { await loadMand(); } catch (e2) { errText = errText || failMsg(e2, "reload the list"); }
+    mLock(false);                                                                       // the list is up to date and the buttons work again BEFORE the result is announced
+    if (errText) dmsg(errText); else dok(okText);
+  }
+  $("mTbl").addEventListener("click", function (e) { var b = e.target.closest("button[data-ma]"); if (b) mandAct(b.getAttribute("data-ma"), b.getAttribute("data-ref")); });
+  $("strc").addEventListener("click", async function () {
+    if (mBusy) return; var reason = $("mrs").value.trim(); if (reason.length < 10) return dmsg("Write a reason of at least 10 characters first.");
+    mLock(true); dmsg(""); dok("");
+    var okText = "", errText = "";
+    try { await call({ action: "store_recheck", reason: reason }); okText = "Google was asked again. Recorded in the audit log."; } catch (e) { errText = failMsg(e, "ask Google again"); }
+    try { await loadMand(); } catch (e2) { errText = errText || failMsg(e2, "reload the list"); }
+    mLock(false);
+    if (errText) dmsg(errText); else dok(okText);
+  });
 
   sb.auth.getSession().then(function (g) { if (g.data && g.data.session) start(); else showLogin(""); });
 })();

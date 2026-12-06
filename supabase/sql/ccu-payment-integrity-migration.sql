@@ -782,7 +782,8 @@ begin
   to_status := case when p_provider_status in ('cancelled','completed','expired') then 'cancelled' else 'cancel_requested' end;
   if m.status in ('cancelled','completed') then to_status := m.status; end if;
   update public.payment_mandates set status = to_status, provider_status = p_provider_status, cancel_requested_at = coalesce(cancel_requested_at, now()), provider_confirmed_at = coalesce(provider_confirmed_at, now()),
-         cancelled_at = case when to_status = 'cancelled' then coalesce(cancelled_at, now()) else cancelled_at end, last_error = null, last_event_at = now() where id = m.id;
+         cancelled_at = case when to_status = 'cancelled' then coalesce(cancelled_at, now()) else cancelled_at end, last_error = null, last_event_at = now(),
+         reconcile_required = false, reconciled_at = coalesce(reconciled_at, now()) where id = m.id;                                -- the provider answered about this very subscription: it is no longer unverified
   insert into public.payment_mandate_events (mandate_id, event, detail) values (m.id, 'cancel_confirmed_by_provider', jsonb_build_object('provider_status', p_provider_status, 'status', to_status));
   sync := public.ccu_sync_web(p_user);
   perform public.ccu_audit(p_actor, 'mandate_cancel_confirmed', p_ref, jsonb_build_object('user_id', p_user, 'status', to_status));
@@ -909,6 +910,12 @@ begin
   select * into m from public.payment_mandates where gateway = 'razorpay' and provider_ref = p_ref for update;
   if not found then return jsonb_build_object('unknown', true); end if;
   if m.user_id is not null then perform public.ccu_lock_user(m.user_id); end if;
+  if not p_found then                                                                                      -- the provider says it has no such subscription: that is NOT proof that nothing can bill it
+    update public.payment_mandates set provider_status = 'not_found', last_error = 'not_found_at_provider', reconcile_required = true where id = m.id;                                -- (a wrong API key or the wrong test/live mode looks the same)
+    insert into public.payment_mandate_events (mandate_id, event, detail) values (m.id, 'provider_not_found', jsonb_build_object('was', m.status));
+    perform public.ccu_audit(p_actor, 'mandate_not_found_at_provider', p_ref, jsonb_build_object('user_id', m.user_id, 'status', m.status));
+    return jsonb_build_object('not_found', true, 'status', m.status);                                         -- stays as it was: an administrator decides (ccu_mandate_admin_record)
+  end if;
   to_status := case when not p_found then 'cancelled'
                     else case p_provider_status when 'active' then 'active' when 'authenticated' then 'authenticated' when 'pending' then 'pending' when 'halted' then 'halted'
                                                 when 'cancelled' then 'cancelled' when 'completed' then 'completed' when 'expired' then 'completed' when 'created' then 'abandoned' else null end end;
@@ -933,6 +940,63 @@ begin
   return jsonb_build_object('status', to_status, 'was', m.status, 'user_id', m.user_id, 'sync', sync);
 end $$;
 
+/**
+ * An administrator's action on ONE migrated (or otherwise unverified) mandate. The provider was asked by the caller; this records who asked, why, when, and what the provider answered.
+ *   verify            p_outcome: verified (p_provider_status = what the provider reported) | not_found | unavailable   -> verified applies the provider's own status; not_found is recorded as such (never "cancelled"); unavailable changes nothing
+ *   cancel            p_outcome: cancelled (the provider confirmed) | anything else = the provider did not confirm: the mandate stays open
+ *   resolve_not_found only after the provider itself answered "not found": the administrator then closes the mandate in writing
+ * Nothing here can mark a mandate active without the provider having said so.
+ */
+create or replace function public.ccu_mandate_admin_record(p_ref text, p_admin text, p_reason text, p_action text, p_outcome text, p_provider_status text, p_http int, p_response jsonb)
+returns jsonb language plpgsql set search_path = public as $$
+declare m record; res jsonb; sync jsonb;
+begin
+  if p_admin is null or length(trim(p_admin)) < 3 then raise exception 'ccu: administrator identity required'; end if;
+  if p_reason is null or length(trim(p_reason)) < 10 then raise exception 'ccu: a reason of at least 10 characters is required'; end if;
+  if p_action not in ('verify','cancel','resolve_not_found') then raise exception 'ccu: unknown mandate action'; end if;
+  select * into m from public.payment_mandates where gateway = 'razorpay' and provider_ref = p_ref for update;
+  if not found then return jsonb_build_object('unknown', true); end if;
+  if m.user_id is not null then perform public.ccu_lock_user(m.user_id); end if;
+  insert into public.payment_mandate_events (mandate_id, event, detail)
+  values (m.id, 'admin_' || p_action, jsonb_build_object('admin', p_admin, 'reason', left(p_reason, 300), 'outcome', p_outcome, 'provider_status', p_provider_status, 'http_status', p_http, 'provider_response', coalesce(p_response, '{}'::jsonb), 'was', m.status));
+  if p_action = 'verify' then
+    if p_outcome = 'verified' then res := public.ccu_mandate_reconciled(p_ref, p_provider_status, true, p_admin);
+    elsif p_outcome = 'not_found' then res := public.ccu_mandate_reconciled(p_ref, null, false, p_admin);
+    else
+      update public.payment_mandates set last_error = 'provider_unavailable', reconcile_required = true where id = m.id;
+      res := jsonb_build_object('unavailable', true, 'status', m.status);
+    end if;
+  elsif p_action = 'cancel' then
+    if m.user_id is null then return jsonb_build_object('error', 'mandate_has_no_account'); end if;
+    res := public.ccu_mandate_cancel_result(m.user_id, p_ref, p_outcome = 'cancelled', p_provider_status, case when p_outcome = 'cancelled' then null else coalesce(p_outcome, 'cancel_not_confirmed') end, p_admin);
+  else
+    if m.provider_status is distinct from 'not_found' then return jsonb_build_object('error', 'provider_has_not_said_not_found'); end if;                    -- never closed on an assumption
+    update public.payment_mandates set status = 'cancelled', cancelled_at = coalesce(cancelled_at, now()), reconcile_required = false, reconciled_at = now(), last_error = null where id = m.id;
+    insert into public.payment_mandate_events (mandate_id, event, detail) values (m.id, 'closed_by_admin_after_not_found', jsonb_build_object('admin', p_admin));
+    if m.user_id is not null then sync := public.ccu_sync_web(m.user_id); end if;
+    res := jsonb_build_object('status', 'cancelled', 'sync', sync);
+  end if;
+  perform public.ccu_audit(p_admin, 'admin_mandate_' || p_action, p_ref, jsonb_build_object('user_id', m.user_id, 'reason', p_reason, 'outcome', p_outcome, 'provider_status', p_provider_status, 'http_status', p_http, 'was', m.status, 'result', res));
+  return res || jsonb_build_object('ref', p_ref);
+end $$;
+
+/** The administrators' list of mandates whose state is not yet confirmed by the provider (migrated from old records, not found, or unreadable). Nothing is hidden: every one is here until it is verified or closed. */
+create or replace function public.ccu_mandate_report() returns jsonb language sql set search_path = public as $$
+  select coalesce(jsonb_agg(to_jsonb(r) order by r.created_at), '[]'::jsonb) from (
+    select m.provider_ref as ref, m.user_id, (select u.email from auth.users u where u.id = m.user_id) as email, m.status as local_status, m.evidence, m.source, m.provider_status, m.reconciled_at, m.last_error, m.created_at,
+           case when m.provider_status = 'not_found' then 'not_found_at_provider' when m.last_error = 'provider_unavailable' then 'provider_unavailable' when m.last_error is not null then 'needs_review'
+                when m.provider_status is null then 'not_verified' else 'needs_review' end as verification,
+           (select jsonb_build_object('admin', e.detail ->> 'admin', 'action', e.event, 'outcome', e.detail ->> 'outcome', 'at', e.at) from public.payment_mandate_events e where e.mandate_id = m.id and e.event like 'admin\_%' order by e.at desc, e.id desc limit 1) as last_admin_action
+      from public.payment_mandates m where m.reconcile_required and m.provider_ref not like 'pending:%'
+  ) r
+$$;
+
+/** Recent administrator actions, for the audit trail on the admin page. */
+create or replace function public.ccu_audit_recent(p_limit int default 50) returns jsonb language sql set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('at', a.at, 'actor', a.actor, 'action', a.action, 'target', a.target, 'reason', a.detail ->> 'reason', 'outcome', coalesce(a.detail ->> 'outcome', a.detail ->> 'result')) order by a.at desc, a.id desc), '[]'::jsonb)
+    from (select * from public.access_audit_log where action like 'admin\_%' or action = 'config_set' or (detail ? 'reason' and actor like '%@%') order by at desc, id desc limit least(greatest(p_limit, 1), 200)) a
+$$;
+
 /** An administrator's written decision to stop preserving an account's pre-migration paid-through date (for example: every payment behind it was refunded). The account is then recalculated from the ledger. */
 create or replace function public.ccu_admin_void_floor(p_user uuid, p_admin text, p_reason text) returns jsonb language plpgsql set search_path = public as $$
 declare fl record; before_exp timestamptz; sync jsonb;
@@ -954,7 +1018,7 @@ do $$ declare f record; begin
   for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.proname in ('ccu_audit','ccu_lock_user','ccu_replay_web','ccu_sync_web','ccu_recompute_payment','ccu_mandate_charged','ccu_settle_payment','ccu_record_reversal','ccu_record_dispute',
               'ccu_begin_checkout','ccu_attach_checkout','ccu_fail_checkout','ccu_mandate_event','ccu_mandate_for_cancel','ccu_mandate_cancel_result','ccu_mandates_to_cleanup','ccu_mandate_cleanup_result',
-              'ccu_admin_recalc','ccu_admin_inspect_payment','ccu_unapplied','ccu_legacy_chain_end','ccu_mandates_for_cancel','ccu_mandates_to_reconcile','ccu_mandate_reconciled','ccu_admin_void_floor','ccu_reversal_invariant','ccu_active_plan','ccu_expected_amount','ccu_resolve_owner','ccu_payment_failed') loop
+              'ccu_admin_recalc','ccu_mandate_admin_record','ccu_mandate_report','ccu_audit_recent','ccu_admin_inspect_payment','ccu_unapplied','ccu_legacy_chain_end','ccu_mandates_for_cancel','ccu_mandates_to_reconcile','ccu_mandate_reconciled','ccu_admin_void_floor','ccu_reversal_invariant','ccu_active_plan','ccu_expected_amount','ccu_resolve_owner','ccu_payment_failed') loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
     if exists (select 1 from pg_roles where rolname = 'service_role') then execute format('grant execute on function %s to service_role', f.sig); end if;
   end loop;
@@ -1082,6 +1146,14 @@ create table if not exists public.store_periods (
 );
 create index if not exists store_periods_user_idx on public.store_periods (user_id, platform, status);
 alter table public.store_periods add column if not exists restored_at timestamptz;
+-- Where the price came from, and whether it still has to be confirmed. price_source: 'google_order' (orders.get total: the amount actually paid, with discounts and tax), 'apple_transaction' (the signed transaction's price),
+-- 'unverified' (the store API did not give a verified amount: price_micros stays null and the order is flagged for reconciliation; a price is NEVER taken from a plan's list price or from the website).
+alter table public.store_periods add column if not exists price_source text check (price_source in ('google_order','apple_transaction','unverified'));
+alter table public.store_periods add column if not exists reconcile_required boolean not null default false;
+alter table public.store_periods add column if not exists reconcile_reason text;
+alter table public.store_periods add column if not exists reconciled_at timestamptz;
+alter table public.store_periods add column if not exists product_id text;
+alter table public.store_periods add column if not exists base_plan_id text;
 alter table public.store_periods enable row level security;
 drop policy if exists store_periods_read_own on public.store_periods;
 create policy store_periods_read_own on public.store_periods for select to authenticated using (auth.uid() = user_id);
@@ -1115,9 +1187,10 @@ begin
     ord := p_period ->> 'order_id';
     ev := (p_period ->> 'event_at')::timestamptz;
     if exists (select 1 from public.store_periods where platform = p_platform and order_id = ord and user_id is distinct from p_user) then return jsonb_build_object('error', 'order_belongs_to_another_account'); end if;
-    insert into public.store_periods (user_id, account_ref, platform, purchase_ref, order_id, purchased_at, period_end, price_micros, currency, status, reversed_at, reversal_kind)
+    insert into public.store_periods (user_id, account_ref, platform, purchase_ref, order_id, purchased_at, period_end, price_micros, currency, status, reversed_at, reversal_kind, price_source, reconcile_required, reconcile_reason, product_id, base_plan_id)
     values (p_user, p_user, p_platform, p_ref, ord, (p_period ->> 'purchased_at')::timestamptz, (p_period ->> 'period_end')::timestamptz, (p_period ->> 'price_micros')::bigint, nullif(p_period ->> 'currency', ''),
-            case when p_period ->> 'reversed_kind' is not null then 'reversed' else 'valid' end, case when p_period ->> 'reversed_kind' is not null then coalesce(ev, now()) end, nullif(p_period ->> 'reversed_kind', ''))
+            case when p_period ->> 'reversed_kind' is not null then 'reversed' else 'valid' end, case when p_period ->> 'reversed_kind' is not null then coalesce(ev, now()) end, nullif(p_period ->> 'reversed_kind', ''),
+            nullif(p_period ->> 'price_source', ''), coalesce((p_period ->> 'reconcile_reason') is not null, false), nullif(p_period ->> 'reconcile_reason', ''), nullif(p_period ->> 'product_id', ''), nullif(p_period ->> 'base_plan_id', ''))
     on conflict (platform, order_id) do nothing returning * into per;
     new_order := found;
     if new_order then
@@ -1134,6 +1207,14 @@ begin
         restored := true;
       elsif per.status = 'valid' and (p_period ->> 'period_end')::timestamptz > per.period_end then
         update public.store_periods set period_end = (p_period ->> 'period_end')::timestamptz where id = per.id;                -- the store moved this order's expiry later (for example an extension)
+      end if;
+      -- an order that was recorded without a verified price is completed when the store later gives one (never the other way round: a verified price is not replaced by "unverified")
+      if per.reconcile_required and (p_period ->> 'reconcile_reason') is null and (p_period ->> 'price_source') in ('google_order','apple_transaction') and (p_period ->> 'price_micros') is not null then
+        update public.store_periods set price_micros = (p_period ->> 'price_micros')::bigint, currency = nullif(p_period ->> 'currency', ''), price_source = p_period ->> 'price_source', reconcile_required = false, reconcile_reason = null, reconciled_at = now(),
+               purchased_at = coalesce((p_period ->> 'purchased_at')::timestamptz, purchased_at) where id = per.id;
+        update public.payment_transactions set store_price_micros = (p_period ->> 'price_micros')::bigint, store_currency = nullif(p_period ->> 'currency', ''),
+               amount_paise = case when coalesce(p_period ->> 'currency', '') = 'INR' then round(((p_period ->> 'price_micros')::numeric) / 10000)::int else 0 end where gateway = p_platform and transaction_id = ord;
+        perform public.ccu_audit(p_actor, 'store_order_price_confirmed', ord, jsonb_build_object('platform', p_platform, 'user_id', p_user, 'source', p_period ->> 'price_source'));
       end if;
     end if;
     select (status = 'reversed') into order_reversed from public.store_periods where platform = p_platform and order_id = ord;
@@ -1208,9 +1289,74 @@ begin
   return jsonb_build_object('changed', true, 'reversed_now', true, 'orders', n, 'ended', ended, 'expiry', new_exp, 'user_id', p_user);
 end $$;
 
+-- ---------------------------------------------------------------- deferred store notices
+-- A Google "voided purchase" (or revoked) notice can arrive before the app has verified the purchase, so no account owns that purchase token yet. It is KEPT here as pending, never applied to anyone,
+-- and is processed once the token is verified and bound to an account: it then reverses only the order it names (after the order is checked against Google). A pending notice that stays unresolved is reported to the admins.
+create table if not exists public.store_pending_events (
+  id             uuid primary key default gen_random_uuid(),
+  platform       text not null check (platform in ('google_play','apple')),
+  purchase_token text not null,
+  order_id       text not null default '',                  -- '' for a token-level revocation (Google "subscription revoked" names no order)
+  kind           text not null check (kind in ('void','revoke')),
+  event_key      text not null,                             -- the notification that first carried it (payment_events.event_key)
+  event_at       timestamptz not null,
+  received_at    timestamptz not null default now(),
+  status         text not null default 'pending' check (status in ('pending','resolved','rejected')),
+  resolved_at    timestamptz,
+  resolved_user  uuid,
+  outcome        text,
+  attempts       int not null default 0,
+  last_attempt_at timestamptz,
+  alerted_at     timestamptz,
+  unique (platform, purchase_token, order_id, kind)
+);
+create index if not exists store_pending_open_idx on public.store_pending_events (platform, purchase_token) where status = 'pending';
+alter table public.store_pending_events enable row level security;
+revoke all on public.store_pending_events from anon, authenticated;
+
+create or replace function public.ccu_store_pend(p_platform text, p_token text, p_order_id text, p_kind text, p_event_at timestamptz, p_key text) returns jsonb language plpgsql set search_path = public as $$
+declare r record; n int;
+begin
+  if p_platform not in ('google_play','apple') or p_kind not in ('void','revoke') then raise exception 'ccu: bad pending notice'; end if;
+  insert into public.store_pending_events (platform, purchase_token, order_id, kind, event_key, event_at)
+  values (p_platform, p_token, coalesce(p_order_id, ''), p_kind, p_key, coalesce(p_event_at, now())) on conflict (platform, purchase_token, order_id, kind) do nothing returning * into r;
+  get diagnostics n = row_count;
+  if n = 1 then perform public.ccu_audit('gateway:' || p_platform, 'store_notice_pending', coalesce(nullif(p_order_id, ''), p_token), jsonb_build_object('platform', p_platform, 'kind', p_kind)); end if;
+  return jsonb_build_object('created', n = 1);
+end $$;
+
+create or replace function public.ccu_store_pending_take(p_platform text, p_token text) returns jsonb language sql set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'order_id', nullif(order_id, ''), 'kind', kind, 'event_at', event_at) order by event_at), '[]'::jsonb)
+  from public.store_pending_events where platform = p_platform and purchase_token = p_token and status = 'pending'
+$$;
+
+create or replace function public.ccu_store_pending_resolve(p_id uuid, p_user uuid, p_status text, p_outcome text) returns void language plpgsql set search_path = public as $$
+begin
+  if p_status not in ('resolved','rejected') then raise exception 'ccu: bad pending status'; end if;
+  update public.store_pending_events set status = p_status, resolved_at = now(), resolved_user = p_user, outcome = left(p_outcome, 200), attempts = attempts + 1, last_attempt_at = now() where id = p_id and status = 'pending';
+  if found then perform public.ccu_audit('system', 'store_notice_' || p_status, p_id::text, jsonb_build_object('user_id', p_user, 'outcome', left(p_outcome, 200))); end if;
+end $$;
+
+/** Pending notices older than p_older that no admin has been told about yet: returned once, and marked as alerted so the alert is not repeated. */
+create or replace function public.ccu_store_pending_due(p_older interval) returns jsonb language plpgsql set search_path = public as $$
+declare out jsonb;
+begin
+  with due as (update public.store_pending_events set alerted_at = now() where status = 'pending' and alerted_at is null and received_at < now() - p_older returning *)
+  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'platform', platform, 'order_id', nullif(order_id, ''), 'kind', kind, 'received_at', received_at) order by received_at), '[]'::jsonb) into out from due;
+  return out;
+end $$;
+
+/** For the administrators: store orders recorded without a verified price, and notices still waiting for their purchase to be verified. */
+create or replace function public.ccu_store_report() returns jsonb language sql set search_path = public as $$
+  select jsonb_build_object(
+    'orders_to_reconcile', coalesce((select jsonb_agg(jsonb_build_object('platform', platform, 'order_id', order_id, 'ref', purchase_ref, 'user_id', user_id, 'reason', reconcile_reason, 'purchased_at', purchased_at, 'period_end', period_end) order by created_at) from public.store_periods where reconcile_required), '[]'::jsonb),
+    'pending_notices', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'platform', platform, 'order_id', nullif(order_id, ''), 'kind', kind, 'received_at', received_at, 'alerted', alerted_at is not null) order by received_at) from public.store_pending_events where status = 'pending'), '[]'::jsonb),
+    'rejected_notices', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'platform', platform, 'order_id', nullif(order_id, ''), 'kind', kind, 'outcome', outcome, 'resolved_at', resolved_at) order by resolved_at) from public.store_pending_events where status = 'rejected'), '[]'::jsonb))
+$$;
+
 do $$ declare f record; begin
   for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-            where n.nspname = 'public' and p.proname in ('ccu_store_owner','ccu_store_load','ccu_store_commit','ccu_store_reverse') loop
+            where n.nspname = 'public' and p.proname in ('ccu_store_owner','ccu_store_load','ccu_store_commit','ccu_store_reverse','ccu_store_pend','ccu_store_pending_take','ccu_store_pending_resolve','ccu_store_pending_due','ccu_store_report') loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
     if exists (select 1 from pg_roles where rolname = 'service_role') then execute format('grant execute on function %s to service_role', f.sig); end if;
   end loop;

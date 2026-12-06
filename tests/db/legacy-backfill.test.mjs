@@ -115,7 +115,7 @@ test('5-7. legacy mandates: active is kept (and flagged to verify), cancelled st
   await db.close();
 });
 
-test('the person can cancel after the migration: every open legacy mandate is stopped at the provider, a reference the provider does not know is treated as already gone, a failure leaves it retryable', async () => {
+test('the person can cancel after the migration: every open legacy mandate is stopped at the provider, a reference the provider does not know is NOT assumed cancelled (an administrator decides), a failure leaves it retryable', async () => {
   const db = await legacyDb(); const fp = fakeRazorpay();
   const A = await legacyAccount(db, { payments: 2, mandate: 'active', auto: true });
   const C = await legacyAccount(db, { payments: 2, mandate: 'none', auto: true });
@@ -134,8 +134,10 @@ test('the person can cancel after the migration: every open legacy mandate is st
   assert.equal(bad.status, 502); assert.equal((await db.q(`select status from payment_mandates where provider_ref=$1`, [C.ref]))[0].status, 'unverified', 'not marked cancelled without the provider\'s confirmation');
   assert.equal((await w.flow.cancelAutoRenew(w.deps, { userId: C.u, actor: 'user' })).status, 200, 'retry works');
   const rH = await w.flow.cancelAutoRenew(w.deps, { userId: H.u, actor: 'user' });
-  assert.equal(rH.status, 200); assert.equal((await db.q(`select status from payment_mandates where provider_ref=$1`, [H.ref]))[0].status, 'cancelled', 'unknown to the provider: nothing can bill it');
-  assert.equal((await w.flow.cancelAutoRenew(w.deps, { userId: H.u, actor: 'user' })).body.error, 'no_auto_renew');
+  assert.equal(rH.status, 409); assert.equal(rH.body.error, 'cancel_needs_review');
+  const hm = (await db.q(`select status, provider_status, reconcile_required from payment_mandates where provider_ref=$1`, [H.ref]))[0];
+  assert.deepEqual(hm, { status: 'unverified', provider_status: 'not_found', reconcile_required: true }, 'unknown to the provider is NOT assumed cancelled (a wrong key or test/live mode looks the same): it is left for an administrator');
+  assert.ok(w.alerts.some((a) => /could not be found at the payment provider/.test(a.subject)), 'the administrators are told');
   await db.close();
 });
 
@@ -155,7 +157,7 @@ test('reconciliation reads the provider (read only) and records what it says; an
   const m = Object.fromEntries((await db.q(`select provider_ref, status, reconcile_required, provider_status from payment_mandates`)).map((x) => [x.provider_ref, x]));
   assert.equal(m[A.ref].status, 'active'); assert.equal(m[A.ref].reconcile_required, false);
   assert.equal(m[B.ref].status, 'cancelled'); assert.equal(m[B.ref].reconcile_required, false);
-  assert.equal(m[C.ref].status, 'cancelled', 'a reference the provider does not have is not billing anyone'); assert.equal(m[C.ref].provider_status, 'not_found');
+  assert.equal(m[C.ref].status, 'active', 'a reference the provider does not have is NOT assumed cancelled: the mandate keeps the status it had (here: active) and is flagged'); assert.equal(m[C.ref].provider_status, 'not_found'); assert.equal(m[C.ref].reconcile_required, true, 'it stays on the administrators\' list');
   assert.equal((await subRow(db, A.u)).auto_renew_status, true, 'the provider says active: auto-renew shows on'); assert.equal((await subRow(db, B.u)).auto_renew_status, false);
   assert.ok(out.length >= 1 && down.length === 3, "all three were attempted in the first pass; the second finished what was left");
   // a rerun of the migration does not undo a reconciled status

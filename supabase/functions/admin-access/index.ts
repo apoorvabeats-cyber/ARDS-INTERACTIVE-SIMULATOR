@@ -1,21 +1,23 @@
 // Edge Function: admin-access. Administrators only (verified email listed in ADMIN_EMAILS). Everything the dashboard needs.
 // Actions: dashboard | get_config | set_config | list_users | set_beta | set_selected | transactions
 //          payment_inspect | reconcile_list | payment_reconcile | entitlement_recalc | payment_revoke | dispute_refresh | mandate_cleanup
-//          mandate_reconcile | floor_void | migration_report
+//          mandate_reconcile | floor_void | migration_report | mandate_report | mandate_verify | mandate_cancel | mandate_resolve | audit_recent | store_report | store_recheck
 // The payment actions are narrow on purpose: none can grant access that no verified payment supports, none revokes more than the provider has actually returned,
 // and every one needs a written reason and records the administrator, the time, the payment and the account (access_audit_log).
 // There is no refund button: refunds are not offered, and a reversal the provider makes is recorded from the provider's own data.
 // Beta shutdown only changes ccu_config. It never deletes or rewrites a doctor's approval record.
 // Deploy: supabase functions deploy admin-access --no-verify-jwt
 import { serve, json, db, audit, UUID } from "../_shared/server.ts";
-import { adminReconcilePayment, adminRevokePayment, adminRecalc, adminRefreshDispute, cleanupMandates, adminVoidFloor, adminReconcileMandates } from "../_shared/payflow.mjs";
+import { adminReconcilePayment, adminRevokePayment, adminRecalc, adminRefreshDispute, cleanupMandates, adminVoidFloor, adminReconcileMandates, adminMandateReport, adminMandateAction, adminAuditRecent } from "../_shared/payflow.mjs";
+import { recheckStoreOrders, alertOverduePending } from "../_shared/storeflow.mjs";
+import { storeDeps } from "../_shared/storeio.ts";
 import { payDeps, rpc } from "../_shared/payio.ts";
 
 const PAY = /^pay_[A-Za-z0-9]{6,40}$/, DISP = /^disp_[A-Za-z0-9]{6,40}$/;
 
 const MODES = ["open", "selected", "closed"];
 const STATUSES = ["pending", "approved", "rejected"];
-const iso = (v: unknown) => { if (v === null || v === "") return null; const t = Date.parse(String(v)); return Number.isFinite(t) ? new Date(t).toISOString() : undefined; };
+const isoIn = (v: unknown) => { if (v === null || v === "") return null; const t = Date.parse(String(v)); return Number.isFinite(t) ? new Date(t).toISOString() : undefined; };
 const count = async (q: any) => { const { count: n, error } = await q; if (error) throw new Error("db_read_failed"); return n ?? 0; };
 
 serve(async ({ req, caller, body }) => {
@@ -27,7 +29,7 @@ serve(async ({ req, caller, body }) => {
     const p = body.config ?? {}, up: Record<string, unknown> = { updated_by: caller.email }, bad = (f: string) => json(req, { error: "bad_value", field: f }, 400);
     if ("beta_program_active" in p) { if (typeof p.beta_program_active !== "boolean") return bad("beta_program_active"); up.beta_program_active = p.beta_program_active; }
     if ("beta_access_mode" in p) { if (!MODES.includes(p.beta_access_mode)) return bad("beta_access_mode"); up.beta_access_mode = p.beta_access_mode; }
-    for (const f of ["beta_start_date", "beta_end_date", "beta_shutdown_effective_at"]) if (f in p) { const v = iso(p[f]); if (v === undefined) return bad(f); up[f] = v; }
+    for (const f of ["beta_start_date", "beta_end_date", "beta_shutdown_effective_at"]) if (f in p) { const v = isoIn(p[f]); if (v === undefined) return bad(f); up[f] = v; }
     if ("beta_shutdown_message" in p) { const m = p.beta_shutdown_message; if (m !== null && (typeof m !== "string" || m.length > 1000)) return bad("beta_shutdown_message"); up.beta_shutdown_message = m; }
     // The price is tied to the provider's plan through a plan VERSION (ccu_plan_versions). It cannot be edited here, so it can never drift from what subscribers are billed.
     if ("plan_price_paise" in p) return json(req, { error: "price_is_plan_versioned" }, 409);
@@ -101,7 +103,7 @@ serve(async ({ req, caller, body }) => {
     if (typeof q.transaction_id === "string" && q.transaction_id) s = s.or("transaction_id.eq." + q.transaction_id.replace(/[^A-Za-z0-9_.-]/g, "") + ",order_id.eq." + q.transaction_id.replace(/[^A-Za-z0-9_.-]/g, ""));
     if (typeof q.user_id === "string" && UUID.test(q.user_id)) s = s.eq("account_ref", q.user_id);
     if (Number.isInteger(q.amount_paise)) s = s.eq("amount_paise", q.amount_paise);
-    const from = iso(q.from), to = iso(q.to); if (from) s = s.gte("created_at", from); if (to) s = s.lte("created_at", to);
+    const from = isoIn(q.from), to = isoIn(q.to); if (from) s = s.gte("created_at", from); if (to) s = s.lte("created_at", to);
     const { data, error } = await s;
     if (error) return json(req, { error: "db_error" }, 500);
     // an email search is resolved to ids here, so the table itself never carries an email
@@ -155,6 +157,23 @@ serve(async ({ req, caller, body }) => {
     const { data, error } = await db!.from("ccu_migration_report").select("*").limit(1000);
     if (error) throw new Error("db_read_failed");
     return json(req, { report: data });
+  }
+
+  if (a === "mandate_report") { const r = await adminMandateReport(payDeps()); return json(req, r.body, r.status); }                      // unverified mandates: account, reference, our status, the provider's status (read only)
+  if (a === "mandate_verify" || a === "mandate_cancel" || a === "mandate_resolve") {                                  // one mandate, one action, a written reason; the administrator and the provider's answer are recorded
+    const action = a === "mandate_verify" ? "verify" : a === "mandate_cancel" ? "cancel" : "resolve_not_found";
+    try { const r = await adminMandateAction(payDeps(), { ref: String(body.provider_ref ?? ""), action, admin: caller.email, reason: body.reason }); return json(req, r.body, r.status); }
+    catch (e) { if (String((e as Error)?.message).startsWith("gateway_read_failed")) return json(req, { error: "gateway_error" }, 502); throw e; }
+  }
+  if (a === "audit_recent") { const r = await adminAuditRecent(payDeps()); return json(req, r.body, r.status); }
+  if (a === "store_report") {                                                                                         // store orders without a verified price, and Google notices still waiting for their purchase
+    const sd = storeDeps(); const report = await sd.rpc("ccu_store_report", {}); await alertOverduePending(sd);
+    return json(req, { report });
+  }
+  if (a === "store_recheck") {                                                                                        // ask Google again for orders recorded without a verified price (read only at Google)
+    if (typeof body.reason !== "string" || body.reason.trim().length < 10) return json(req, { error: "reason_required" }, 400);
+    const r = await recheckStoreOrders(storeDeps(), { actor: caller.email }); await audit(caller.email, "admin_store_recheck", null, { reason: body.reason.trim().slice(0, 300), ...r });
+    return json(req, { ok: true, ...r });
   }
 
   if (a === "mandate_cleanup") { const out = await cleanupMandates(payDeps()); await audit(caller.email, "admin_mandate_cleanup", null, { count: out.length }); return json(req, { results: out }); }

@@ -1,0 +1,105 @@
+// Apple App Store signed data (JWS): cryptographic verification. Pure JavaScript with the official library injected, so the Edge Functions and the tests run the SAME code.
+//
+// What Apple documents, and what this module does about each point (the verification itself is Apple's official library, @apple/app-store-server-library, SignedDataVerifier):
+//   * the JWS header carries an x5c chain (leaf, intermediate, root). The chain must be exactly that length, must lead to a root WE trust (Apple Root CA - G3, pinned below), the leaf and
+//     intermediate must carry Apple's marker extensions, every certificate must be valid at the checked time, and the JWS signature must verify with the leaf's key;
+//   * bundleId must be ours; appAppleId must be ours in Production; the environment must be the one the verifier was built for (the library skips signature checks for the Xcode and
+//     LocalTesting environments, so those are refused here and no verifier is ever built for them);
+//   * with online checks on (the production default) certificate revocation is checked with OCSP and expiry is judged NOW; with them off, expiry is judged at the payload's signedDate.
+//     An OCSP failure is a RETRYABLE error: it is never treated as "valid".
+// A decoded payload is never used before this check passes. Our own checks on top: transaction id and original transaction id must be the ones asked for.
+//
+// Apple Root CA - G3 (DER, base64). Its SHA-256 fingerprint is pinned below and checked at startup, so a swapped certificate is refused. The fingerprint is the value Apple publishes at
+// https://www.apple.com/certificateauthority/ and was cross-checked against the copy in the open-source "app-store-server-api" package; the DER bytes themselves were not downloaded from apple.com.
+export const APPLE_ROOT_CA_G3_SHA256 = "63:34:3A:BF:B8:9A:6A:03:EB:B5:7E:9B:3F:5F:A7:BE:7C:4F:5C:75:6F:30:17:B3:A8:C4:88:C3:65:3E:91:79";
+export const APPLE_ROOT_CA_G3_DER_B64 =
+  "MIICQzCCAcmgAwIBAgIILcX8iNLFS5UwCgYIKoZIzj0EAwMwZzEbMBkGA1UEAwwSQXBwbGUgUm9v" +
+  "dCBDQSAtIEczMSYwJAYDVQQLDB1BcHBsZSBDZXJ0aWZpY2F0aW9uIEF1dGhvcml0eTETMBEGA1UE" +
+  "CgwKQXBwbGUgSW5jLjELMAkGA1UEBhMCVVMwHhcNMTQwNDMwMTgxOTA2WhcNMzkwNDMwMTgxOTA2" +
+  "WjBnMRswGQYDVQQDDBJBcHBsZSBSb290IENBIC0gRzMxJjAkBgNVBAsMHUFwcGxlIENlcnRpZmlj" +
+  "YXRpb24gQXV0aG9yaXR5MRMwEQYDVQQKDApBcHBsZSBJbmMuMQswCQYDVQQGEwJVUzB2MBAGByqG" +
+  "SM49AgEGBSuBBAAiA2IABJjpLz1AcqTtkyJygRMc3RCV8cWjTnHcFBbZDuWmBSp3ZHtfTjjTuxxE" +
+  "tX/1H7YyYl3J6YRbTzBPEVoA/VhYDKX1DyxNB0cTddqXl5dvMVztK517IDvYuVTZXpmkOlEKMaNC" +
+  "MEAwHQYDVR0OBBYEFLuw3qFYM4iapIqZ3r6966/ayySrMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0P" +
+  "AQH/BAQDAgEGMAoGCCqGSM49BAMDA2gAMGUCMQCD6cHEFl4aXTQY2e3v9GwOAEZLuN+yRhHFD/3m" +
+  "eoyhpmvOwgPUnPWTxnS4at+qIxUCMG1mihDK1A3UT82NQz60imOlM27jbdoXt2QfyFMm+YhidDkL" +
+  "F1vLUagM6BgD56KyKA==";
+
+export class AppleVerifyError extends Error {
+  constructor(code, { retryable = false, cause } = {}) { super(code); this.name = "AppleVerifyError"; this.code = code; this.retryable = retryable; if (cause) this.cause = cause; }
+}
+const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+export async function sha256Colon(bytes) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return [...d].map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(":");
+}
+const LABEL = { VERIFICATION_FAILURE: "signature_or_chain_invalid", INVALID_APP_IDENTIFIER: "wrong_app", INVALID_ENVIRONMENT: "wrong_environment", INVALID_CHAIN_LENGTH: "bad_chain_length", INVALID_CERTIFICATE: "bad_certificate", FAILURE: "malformed" };
+
+/**
+ * lib: { SignedDataVerifier, VerificationException, VerificationStatus, Environment } from @apple/app-store-server-library.
+ * environments: any of "Production", "Sandbox". Production needs appAppleId.
+ * rootsDer / trustedSha256: the trusted root(s). The defaults are Apple Root CA - G3 and its pinned fingerprint; tests pass their own test root.
+ */
+export async function makeAppleVerifier({ lib, bundleId, appAppleId = /** @type {string | number | undefined} */ (undefined), environments = ["Production", "Sandbox"], rootsDer = undefined, trustedSha256 = [APPLE_ROOT_CA_G3_SHA256], onlineChecks = true }) {
+  if (!bundleId) throw new AppleVerifyError("not_configured:bundle_id");
+  const roots = rootsDer ?? [fromB64(APPLE_ROOT_CA_G3_DER_B64)];
+  for (const r of roots) if (!trustedSha256.includes(await sha256Colon(r))) throw new AppleVerifyError("untrusted_root_certificate");          // a swapped or corrupted root stops the function
+  const verifiers = [];
+  for (const name of environments) {
+    if (name !== "Production" && name !== "Sandbox") throw new AppleVerifyError("environment_not_allowed:" + name);                          // Xcode / LocalTesting skip signature checks: never allowed
+    if (name === "Production" && (appAppleId === undefined || appAppleId === null || appAppleId === "")) throw new AppleVerifyError("not_configured:app_apple_id");
+    verifiers.push({ name, sdv: new lib.SignedDataVerifier(roots, !!onlineChecks, name === "Production" ? lib.Environment.PRODUCTION : lib.Environment.SANDBOX, bundleId, name === "Production" ? Number(appAppleId) : undefined) });
+  }
+  if (!verifiers.length) throw new AppleVerifyError("not_configured:environments");
+
+  const asError = (e) => {
+    if (e instanceof AppleVerifyError) return e;
+    const status = e && typeof e.status === "number" ? lib.VerificationStatus[e.status] : null;
+    if (status === "RETRYABLE_VERIFICATION_FAILURE") return new AppleVerifyError("verification_unavailable", { retryable: true, cause: e });      // OCSP unreachable: try again later, never trust
+    return new AppleVerifyError(LABEL[status] ?? "verification_failed", { cause: e });
+  };
+  const weight = (c) => (c === "wrong_environment" || c === "wrong_app" ? 1 : 2);                                                                // report the most telling failure when every environment says no
+  async function each(fn) {
+    let worst = null;
+    for (const v of verifiers) {
+      try { return { value: await fn(v.sdv), env: v.name, sdv: v.sdv }; }
+      catch (e) { const err = asError(e); if (err.retryable) throw err; if (!worst || weight(err.code) > weight(worst.code)) worst = err; }
+    }
+    throw worst;
+  }
+  const idOk = (s) => typeof s === "string" || typeof s === "number" ? String(s).length > 0 : false;
+  const checkTx = (tx) => { if (!tx || !idOk(tx.transactionId) || !idOk(tx.originalTransactionId)) throw new AppleVerifyError("transaction_ids_missing"); return tx; };
+
+  return {
+    environments: verifiers.map((v) => v.name),
+    /** A signed transaction (from Apple's API, or inside a notification). Returns { tx, env }. */
+    async transaction(jws, { transactionId, originalTransactionId } = {}) {
+      if (typeof jws !== "string" || jws.split(".").length !== 3) throw new AppleVerifyError("malformed");
+      const r = await each((s) => s.verifyAndDecodeTransaction(jws));
+      checkTx(r.value);
+      if (transactionId !== undefined && String(r.value.transactionId) !== String(transactionId)) throw new AppleVerifyError("transaction_id_mismatch");
+      if (originalTransactionId !== undefined && String(r.value.originalTransactionId) !== String(originalTransactionId)) throw new AppleVerifyError("original_transaction_id_mismatch");
+      return { tx: r.value, env: r.env };
+    },
+    async renewal(jws, { originalTransactionId } = {}) {
+      if (typeof jws !== "string" || jws.split(".").length !== 3) throw new AppleVerifyError("malformed");
+      const r = await each((s) => s.verifyAndDecodeRenewalInfo(jws));
+      if (originalTransactionId !== undefined && r.value.originalTransactionId !== undefined && String(r.value.originalTransactionId) !== String(originalTransactionId)) throw new AppleVerifyError("original_transaction_id_mismatch");
+      return { renewal: r.value, env: r.env };
+    },
+    /** App Store Server Notification V2: the outer signedPayload AND the signed transaction / renewal inside it are each verified, by the verifier of the environment that accepted the outer one. */
+    async notification(signedPayload) {
+      if (typeof signedPayload !== "string" || signedPayload.split(".").length !== 3) throw new AppleVerifyError("malformed");
+      const o = await each((s) => s.verifyAndDecodeNotification(signedPayload));
+      const n = o.value;
+      if (!n.notificationUUID || !n.notificationType) throw new AppleVerifyError("malformed");
+      let tx = null, renewal = null;
+      try {
+        if (n.data && n.data.signedTransactionInfo) tx = checkTx(await o.sdv.verifyAndDecodeTransaction(n.data.signedTransactionInfo));
+        if (n.data && n.data.signedRenewalInfo) renewal = await o.sdv.verifyAndDecodeRenewalInfo(n.data.signedRenewalInfo);
+      } catch (e) { throw asError(e); }
+      if (tx && renewal && renewal.originalTransactionId !== undefined && String(renewal.originalTransactionId) !== String(tx.originalTransactionId)) throw new AppleVerifyError("original_transaction_id_mismatch");
+      return { notificationUUID: String(n.notificationUUID), notificationType: n.notificationType, subtype: n.subtype ?? null, signedDateMs: Number(n.signedDate), environment: o.env, tx, renewal };
+    },
+  };
+}
