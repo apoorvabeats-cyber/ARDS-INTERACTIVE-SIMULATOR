@@ -3,12 +3,12 @@
                      and an arrow that sends them to the room.
      createHud():    the LCD that wakes up when something changes: vitals that go wrong on the left, abnormal results on the right,
                      normal results along the top, each with its own alarm. */
-import { parseOrders, toKind } from "./voice-orders.js?v=20261203g";
-import { understand, teamCards, questionIntent, whoShouldSpeak } from "./voice-brain.js?v=20261203g";
-import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261203g";
-import { isTreatment, confirmPrompt, pickTranscript } from "./voice-safety.js?v=20261203g";
-import { isHigh, hinglish } from "./voice-intent.js?v=20261203g";
-import { BY_ID } from "./order-catalogue.js?v=20261203g";
+import { parseOrders, toKind } from "./voice-orders.js?v=20261203h";
+import { understand, teamCards, questionIntent, whoShouldSpeak } from "./voice-brain.js?v=20261203h";
+import { askModel, cardsFromModel, endpoint } from "./mdt-ask.js?v=20261203h";
+import { isTreatment, confirmPrompt, pickTranscript } from "./voice-safety.js?v=20261203h";
+import { isHigh, hinglish } from "./voice-intent.js?v=20261203h";
+import { BY_ID } from "./order-catalogue.js?v=20261203h";
 
 const css = `
 #vc{position:fixed;z-index:7;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));width:min(760px,calc(100vw - 20px));display:grid;gap:7px;padding:10px 12px;border-radius:18px;background:linear-gradient(180deg,rgba(7,26,42,.93),rgba(3,14,24,.95));border:1px solid rgba(95,227,255,.38);box-shadow:0 0 28px rgba(95,227,255,.16),0 14px 40px rgba(0,0,0,.5);backdrop-filter:blur(10px);color:#dff6ff;font:13px/1.35 ui-sans-serif,system-ui,sans-serif}
@@ -195,7 +195,7 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
       n.querySelector(".x").onclick = () => dismiss(n);
       n.addEventListener("click", (e) => {
         const b = e.target.closest("button"); if (!b) return;
-        if (b.dataset.act != null) { const x = a.actions[+b.dataset.act]; if (x && (x.confirm || (x.order && isTreatment(x.order))) && !b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Tap again to confirm"; b.classList.add("sure"); setTimeout(() => { if (b.isConnected && !b.disabled) { delete b.dataset.sure; b.textContent = x.label; b.classList.remove("sure"); } }, 5000); return; } if (x && x.order) { post("hall-orders", { orders: [toKind({ id: x.order, specialty: x.specialty, qty: x.ml ? { ml: x.ml } : null, heard: x.heard })] }); sfx && sfx.beep && sfx.beep({ f: 988, vol: 0.14 }); b.disabled = true; b.textContent = "Sent ✓"; } }
+        if (b.dataset.act != null) { const x = a.actions[+b.dataset.act]; if (x && x.ask) { text.value = x.ask; send(); return; } if (x && (x.confirm || (x.order && isTreatment(x.order))) && !b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Tap again to confirm"; b.classList.add("sure"); setTimeout(() => { if (b.isConnected && !b.disabled) { delete b.dataset.sure; b.textContent = x.label; b.classList.remove("sure"); } }, 5000); return; } if (x && x.order) { post("hall-orders", { orders: [toKind({ id: x.order, specialty: x.specialty, qty: x.ml ? { ml: x.ml } : null, heard: x.heard })] }); sfx && sfx.beep && sfx.beep({ f: 988, vol: 0.14 }); b.disabled = true; b.textContent = "Sent ✓"; } }
         else if (b.dataset.open) { open && open(a.section); }
         else if (b.dataset.sg != null) { const x = sug[+b.dataset.sg]; if (x) { if (x.kind === "order" && x.id && BY_ID[x.id]) { if (isTreatment(x.id) && !b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Tap again to confirm"; b.classList.add("sure"); setTimeout(() => { if (b.isConnected && !b.disabled) { delete b.dataset.sure; b.textContent = x.label; b.classList.remove("sure"); } }, 5000); return; } post("hall-orders", { orders: [toKind({ id: x.id })] }); b.disabled = true; b.textContent = "Sent ✓"; } else { dismiss(n); text.value = x.label; send(); } } }
       });
@@ -252,7 +252,7 @@ export function createOrders({ post, sfx, esc, onSent, say, ctx, open }) {
     const names = orders.map((o) => (o.choose && choice[o.id] ? BY_ID[choice[o.id]].label : o.label) + (o.qtyText ? " " + o.qtyText : volume[o.id] ? " " + vtext(volume[o.id]) : ""));
     let shown = b.answers.filter((a) => a.id !== "noted");
     /* any question that is not a plain lookup goes to the team: the model if it is connected, the built-in specialists if not */
-    const qText = text.value.trim(), qi = questionIntent(hinglish(qText)), askIt = !orders.length && !!qi && (qi !== "general" || !shown.length);
+    const qText = text.value.trim(), qi = questionIntent(hinglish(qText)), askIt = !orders.length && !b.library && !!qi && (qi !== "general" || !shown.length);
     if (!orders.length && !shown.length && !b.answers.length && !askIt) {
       const sg = b.suggest.length ? b.suggest : [{ kind: "ask", label: "What is the blood pressure?" }, { kind: "ask", label: "How is the patient now?" }, { kind: "ask", label: "What should we do next?" }];
       shown = [{ id: "help", title: "I can answer or do that. Which did you mean?", lines: ["Ask about a vital sign, a result or a condition, or give an order."], tone: "info", spoken: "Which of these did you mean?" }];

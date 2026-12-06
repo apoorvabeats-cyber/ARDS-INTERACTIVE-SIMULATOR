@@ -39,6 +39,12 @@ const GLOBAL_HARM = {
   "drug:kcl": [0.15, "Potassium given without a low level. The heart will not like it.", null, () => true],
   "drug:alteplase": [0.3, "Thrombolysis with no indication. The risk is bleeding.", null, () => true],
   "drug:insulindex": [0.06, "Insulin with dextrose in a patient with no high potassium. Hypoglycaemia is likely.", null, () => true],
+  "drug:raas": [0.1, "An ACE inhibitor or ARB while the pressure is low. The pressure falls further and the kidneys suffer.", null, (st) => st.sbp < 100],
+  "drug:arni": [0.1, "Sacubitril-valsartan while the pressure is low. The pressure falls further.", null, (st) => st.sbp < 100],
+  "drug:oralbp": [0.1, "An oral antihypertensive while the pressure is low. The pressure falls further.", null, (st) => st.sbp < 105],
+  "drug:thiazide": [0.08, "A thiazide diuretic in a patient with a low pressure. Volume is lost and the pressure falls.", null, (st) => st.sbp < 100],
+  "drug:sglt2": [0.06, "An SGLT2 inhibitor in a hypotensive, acutely ill patient. Volume loss and ketoacidosis are the risks.", null, (st) => st.sbp < 100],
+  "drug:mra": [0.08, "An aldosterone antagonist in an unstable patient with kidney injury. Potassium climbs.", null, (st) => st.sbp < 100],
   "lay-flat": [0.0, "", null, () => false],
 };
 const DUP_MS = { lab: 60000, img: 60000, proc: 60000, drug: 60000, abx: 120000, exam: 30000 };
@@ -117,7 +123,7 @@ const lerp3 = (t, s, h) => t[0] + (t[1] - t[0]) * s + (t[2] - t[0]) * h;
 /* ---------------------------------------------------------------- the patient, replayed */
 /* milrinone and levosimendan are inotropes in their own right. Where a case asks for "a vasopressor or inotrope" (dobutamine on its list), they meet that need.
    They are never turned into a dobutamine order: the order, its label and its log line stay their own. */
-const INOTROPE_LIKE = { "drug:milrinone": "drug:dobut", "drug:levosimendan": "drug:dobut", "drug:bumetanide": "drug:furosemide", "drug:lidocaine": "drug:amiodarone" };   // bumetanide is a loop diuretic and lidocaine an antiarrhythmic: they meet the same need and carry the same harm as furosemide and amiodarone, but are never called by those names
+const INOTROPE_LIKE = { "drug:milrinone": "drug:dobut", "drug:levosimendan": "drug:dobut", "drug:bumetanide": "drug:furosemide", "drug:lidocaine": "drug:amiodarone", "drug:torsemide": "drug:furosemide", "drug:prednisolone": "drug:steroid" };   // bumetanide is a loop diuretic and lidocaine an antiarrhythmic: they meet the same need and carry the same harm as furosemide and amiodarone, but are never called by those names
 const meets = (nd, id) => (nd.any || []).includes(id) || (!!INOTROPE_LIKE[id] && (nd.any || []).includes(INOTROPE_LIKE[id]));
 
 export function Np(sc, actions, ms) {

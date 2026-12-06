@@ -6,11 +6,12 @@
      suggest  : the nearest sensible meanings, when the line fits neither, so there is never a dead end.
    It is a local reader: no network, no model. It knows the patient's numbers (ctx.P), the results that have come back, what has
    been given, and the trend (ctx.hist). It mends the usual speech-recognition slips ("initiate the patient" for "intubate the patient"). */
-import { parseOrders } from "./voice-orders.js?v=20261203g";
-import { BY_ID, CATALOGUE, LABS, PANELS } from "./order-catalogue.js?v=20261203g";
-import * as CB from "./clinical-brain.js?v=20261203g";
-import { applyCorrections } from "./voice-safety.js?v=20261203g";
-import { intent, hinglish, tier, teamAnswer, questionIntent, isDeepQuestion, whoShouldSpeak } from "./voice-intent.js?v=20261203g";
+import { parseOrders } from "./voice-orders.js?v=20261203h";
+import { BY_ID, CATALOGUE, LABS, PANELS } from "./order-catalogue.js?v=20261203h";
+import * as CB from "./clinical-brain.js?v=20261203h";
+import { applyCorrections } from "./voice-safety.js?v=20261203h";
+import { intent, hinglish, tier, teamAnswer, questionIntent, isDeepQuestion, whoShouldSpeak } from "./voice-intent.js?v=20261203h";
+import { drugAnswer } from "./drug-library.js?v=20261203h";
 
 /* ---------------------------------------------------------------- 1. mending the speech */
 const REPAIRS = [
@@ -327,6 +328,8 @@ export function understand(text, ctx) {
   if (!raw) return out;
   /* the transcript stays exactly as it was heard (out.text). A spoken correction ("not 0.1, make it 0.05") is read from it, reported, and never written over it. */
   const C = applyCorrections(raw); out.corrections = C.corrections; out.unresolved = C.unresolved;
+  /* a question about drugs, a disease's drug options or a drug class is answered from the library. It is educational: it never becomes an order. */
+  const LIB = drugAnswer(C.text); if (LIB) { out.library = true; LIB.cards.forEach((x) => out.answers.push(x)); out.heard = repair(hinglish(raw)); return out; }
   /* layer 3: the meaning of each sentence. A question, a thought, a negative opinion or a what-if is answered and held; only an order goes on. */
   const I = intent(helpers(), hinglish(C.text), ctx); out.held = I.held;
   I.cards.forEach((x) => { if (!out.answers.some((a) => a.id === x.id)) out.answers.push(x); }); out.negated.push(...I.negated);
