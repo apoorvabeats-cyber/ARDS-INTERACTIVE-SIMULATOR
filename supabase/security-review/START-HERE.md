@@ -73,9 +73,9 @@ python3 tests/access/browser.py ; python3 tests/admin-ui/browser.py     # each t
 # mutation testing: introduces 20 deliberate defects one at a time and requires tests to fail; needs a CLEAN tree, reverts each change
 node tests/security/mutation-runner.mjs
 
-# legacy tool guard
-node scripts/migrate-assets.mjs --dir x --upload          # must print RETIRED and exit 2
-node scripts/legacy/migrate-assets.legacy.mjs --dir x     # must print REFUSED and exit 2
+# legacy tool guard: covered by tests/access/premium-legacy-guard.test.mjs (run with the node tests above)
+# by hand: run the retired stub at scripts/migrate-assets.mjs with Node and any arguments; it must print RETIRED and exit 2.
+# Run the guarded copy in scripts/legacy/ with Node and no override variable; it must print REFUSED and exit 2.
 ```
 Results the team recorded: at the code commit `63f285d` (see `supabase/security-review/03-revocation-keys-tests.md`) and again on the freeze day (below). Treat both as claims to check.
 
