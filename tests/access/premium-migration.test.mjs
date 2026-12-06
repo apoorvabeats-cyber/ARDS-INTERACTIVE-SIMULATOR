@@ -25,8 +25,10 @@ const FILES = {
   'neuro/Brain Lab v2.html': '<html>brain</html>',
   'sim/model.glb': Buffer.from([0, 1, 2, 3, 4, 5, 6, 7]),
   'sim/clip.mp4': Buffer.alloc(5000, 7),
+  'Cardiac_Sim_V2.html': '<html>capital V two</html>',
+  'Cardiac_Sim_v2.html': '<html>small v two</html>',
 };
-const PREM = ['critical-care-universe/shell/premium-a.js', 'neuro/Brain Lab v2.html', 'sim/model.glb', 'sim/clip.mp4'];
+const PREM = ['critical-care-universe/shell/premium-a.js', 'neuro/Brain Lab v2.html', 'sim/model.glb', 'sim/clip.mp4', 'Cardiac_Sim_V2.html', 'Cardiac_Sim_v2.html'];
 
 function makeRepo() {
   const d = mkdtempSync(join(tmpdir(), 'ccu-mig-'));
@@ -49,8 +51,8 @@ function run(root, script, args, env = {}) {      // asynchronous: the fake stor
   });
 }
 
-let srv, port, store, log;
-const reset = () => { store = new Map(); log = []; };
+let srv, port, store, log, fold = false;
+const reset = () => { store = new Map(); log = []; fold = false; };
 before(async () => {
   reset();
   srv = http.createServer((req, res) => {
@@ -59,7 +61,7 @@ before(async () => {
       const m = /^\/storage\/v1\/object\/(authenticated\/)?([^/]+)\/(.+)$/.exec(req.url.split('?')[0]);
       log.push({ method: req.method, url: req.url, auth: req.headers.authorization, upsert: req.headers['x-upsert'] });
       if (req.headers.authorization !== 'Bearer ' + KEY || !m) { res.writeHead(401); return res.end('{}'); }
-      const k = m[2] + '/' + decodeURIComponent(m[3]);
+      let k = m[2] + '/' + decodeURIComponent(m[3]); if (fold) k = k.toLowerCase();      // fold: a store that ignores letter case, like macOS or Windows file systems
       if (req.method === 'GET') { if (!store.has(k)) { res.writeHead(400); return res.end('{"statusCode":"404"}'); } res.writeHead(200); return res.end(store.get(k)); }
       if (req.method === 'POST') { if (store.has(k)) { res.writeHead(409); return res.end('{}'); } store.set(k, Buffer.concat(chunks)); res.writeHead(200); return res.end('{}'); }
       res.writeHead(405); res.end();
@@ -78,7 +80,7 @@ describe('premium migration (fake private storage)', () => {
     assert.equal(r.code, 0, r.out);
     const plan = JSON.parse(readFileSync(join(d, 'supabase/premium/upload-plan.json'), 'utf8'));
     assert.deepEqual(plan.files.map((f) => f.path).sort(), [...PREM].sort());
-    assert.equal(plan.files.find((f) => f.path.includes('Brain')).key, 'neuro/Brain~20Lab~20v2.html');
+    assert.equal(plan.files.find((f) => f.path.includes('Brain')).key, 'neuro/~~brain~20~~lab~20v2.html');
     assert.equal(log.length, 0, 'no network call');
     assert.ok(existsSync(join(d, 'supabase/premium/MIGRATION-DRY-RUN.md')));
     rmSync(d, { recursive: true });
@@ -102,14 +104,14 @@ describe('premium migration (fake private storage)', () => {
 
   test('upload then verify: every object matches, verified-upload.json is written, upload is idempotent and never overwrites', async () => {
     reset(); const d = makeRepo();
-    let r = await run(d, 'premium-migrate.mjs', ['--upload', ...T], env()); assert.equal(r.code, 0, r.out); assert.match(r.out, /uploaded 4/);
-    assert.equal(store.size, 4);
-    assert.ok(store.has('ccu-premium/neuro/Brain~20Lab~20v2.html'));
+    let r = await run(d, 'premium-migrate.mjs', ['--upload', ...T], env()); assert.equal(r.code, 0, r.out); assert.match(r.out, /uploaded 6/);
+    assert.equal(store.size, 6);
+    assert.ok(store.has('ccu-premium/neuro/~~brain~20~~lab~20v2.html'));
     assert.ok(log.filter((l) => l.method === 'POST').every((l) => l.upsert === 'false'), 'x-upsert false on every write');
-    r = await run(d, 'premium-migrate.mjs', ['--upload', ...T], env()); assert.equal(r.code, 0); assert.match(r.out, /uploaded 0, already there and identical 4/);
+    r = await run(d, 'premium-migrate.mjs', ['--upload', ...T], env()); assert.equal(r.code, 0); assert.match(r.out, /uploaded 0, already there and identical 6/);
     r = await run(d, 'premium-migrate.mjs', ['--verify', ...T], env()); assert.equal(r.code, 0, r.out); assert.match(r.out, /ALL VERIFIED/);
     const v = JSON.parse(readFileSync(join(d, 'supabase/premium/verified-upload.json'), 'utf8'));
-    assert.equal(v.verifiedFiles, 4); assert.equal(v.files['sim/model.glb'].sha256, sha(FILES['sim/model.glb']));
+    assert.equal(v.verifiedFiles, 6); assert.equal(v.files['sim/model.glb'].sha256, sha(FILES['sim/model.glb']));
     assert.ok(!readFileSync(join(d, 'supabase/premium/verified-upload.json'), 'utf8').includes(KEY));
     rmSync(d, { recursive: true });
   });
@@ -140,6 +142,32 @@ describe('premium migration (fake private storage)', () => {
     const r = await run(d, 'premium-migrate.mjs', ['--plan']);
     assert.equal(r.code, 1); assert.doesNotMatch(r.out, /key collision/, 'the encoding is injective, so two names never share a key');
     assert.match(r.out, /would refuse to sign.*a~20b\.glb/);
+    rmSync(d, { recursive: true });
+  });
+
+  test('case-colliding names: two keys, no overwrite, even when the store itself ignores letter case; each object holds its own bytes', async () => {
+    reset(); fold = true; const d = makeRepo();
+    const r = await run(d, 'premium-migrate.mjs', ['--upload', ...T], env()); assert.equal(r.code, 0, r.out); assert.equal(store.size, 6, 'six distinct objects even in a case-folding store');
+    assert.equal(store.get('ccu-premium/' + '~~cardiac_~~sim_~~v2.html').toString(), '<html>capital V two</html>');
+    assert.equal(store.get('ccu-premium/' + '~~cardiac_~~sim_v2.html').toString(), '<html>small v two</html>');
+    const v = await run(d, 'premium-migrate.mjs', ['--verify', ...T], env()); assert.equal(v.code, 0, v.out);
+    rmSync(d, { recursive: true });
+  });
+
+  test('the OLD key scheme would have lost one of the pair in a case-folding store (so the new scheme is what prevents it)', () => {
+    const old = (p) => p.replace(/[^A-Za-z0-9/_.\-]/g, (c) => '~' + c.charCodeAt(0).toString(16).padStart(2, '0')), m = new Map();
+    for (const p of ['Cardiac_Sim_V2.html', 'Cardiac_Sim_v2.html']) m.set(old(p).toLowerCase(), p);
+    assert.equal(m.size, 1, 'under the old rule the two keys are equal when case is ignored');
+  });
+
+  test('a case-insensitive checkout cannot corrupt what is uploaded: the bytes come from git, not from the (clobbered) working-tree file', async () => {
+    reset(); const d = makeRepo();
+    writeFileSync(join(d, 'Cardiac_Sim_v2.html'), FILES['Cardiac_Sim_V2.html']);      // what a case-insensitive checkout would leave: one name, the other file's bytes
+    const pl = await run(d, 'premium-migrate.mjs', ['--plan']); assert.equal(pl.code, 0, pl.out);
+    const plan = JSON.parse(readFileSync(join(d, 'supabase/premium/upload-plan.json'), 'utf8'));
+    assert.equal(plan.files.find((f) => f.path === 'Cardiac_Sim_v2.html').sha256, sha(FILES['Cardiac_Sim_v2.html']), 'hash is of the committed bytes');
+    const r = await run(d, 'premium-migrate.mjs', ['--upload', ...T], env()); assert.equal(r.code, 0, r.out);
+    assert.equal(store.get('ccu-premium/~~cardiac_~~sim_v2.html').toString(), FILES['Cardiac_Sim_v2.html'], 'the small-v object holds the small-v file');
     rmSync(d, { recursive: true });
   });
 });
@@ -174,7 +202,7 @@ describe('removal of the public copies', () => {
     r = await run(d, 'premium-remove-public-copies.mjs', ['--apply', '--confirm', 'REMOVE-PUBLIC-COPIES', '--backup-sha256', good]); assert.equal(r.code, 0, r.out);
     for (const p of PREM) assert.ok(!existsSync(join(d, p)), p + ' removed');
     for (const p of ['critical-care-universe/index.html', 'critical-care-universe/legal/privacy.html', 'ccu-gateway-sw.js', '404.html']) assert.ok(existsSync(join(d, p)), p + ' kept');
-    const rm = JSON.parse(readFileSync(join(d, 'supabase/premium/removed.json'), 'utf8')); assert.equal(Object.keys(rm.files).length, 4); assert.equal(rm.backupArchiveSha256, good);
+    const rm = JSON.parse(readFileSync(join(d, 'supabase/premium/removed.json'), 'utf8')); assert.equal(Object.keys(rm.files).length, 6); assert.equal(rm.backupArchiveSha256, good);
     const m = JSON.parse(readFileSync(join(d, 'critical-care-universe/auth/premium-manifest.json'), 'utf8')); assert.equal(m.mode, 'strict'); assert.deepEqual([...m.paths].sort(), [...PREM].sort(), 'removed files stay in the gateway manifest');
     assert.equal((await run(d, 'premium-manifest.mjs', ['--check'])).code, 0, 'the manifest still matches the inventory after removal');
     const st = execFileSync('git', ['status', '--porcelain'], { cwd: d, encoding: 'utf8' }); assert.match(st, /^D  sim\/model\.glb/m);

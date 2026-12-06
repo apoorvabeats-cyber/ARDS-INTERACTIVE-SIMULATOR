@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { build, ROOT } from './premium-inventory.mjs';
+import { build, ROOT, bytesOf } from './premium-inventory.mjs';
 import { assetKey, ASSET_PATH_OK } from '../supabase/functions/_shared/assets.mjs';
 
 const OUT = join(ROOT, 'supabase/premium'), LIMIT = 262144000;
@@ -49,7 +49,7 @@ async function upload(p) {
     const cur = await download(t, p.bucket, f.key).catch(() => undefined);
     if (cur === undefined) { res.failed.push(f.path); return; }
     if (cur) { if (cur.length === f.size && sha(cur) === f.sha256) res.alreadyThere++; else res.failed.push(f.path + ' (an object with this key already exists and DIFFERS; not overwritten)'); return; }
-    const data = readFileSync(join(ROOT, f.path)); if (sha(data) !== f.sha256) { res.failed.push(f.path + ' (changed since the plan)'); return; }
+    const data = bytesOf(f.path); if (sha(data) !== f.sha256) { res.failed.push(f.path + ' (changed since the plan)'); return; }
     const r = await api(t, 'POST', `/object/${p.bucket}/${f.key}`, { body: data, headers: { 'content-type': f.contentType, 'x-upsert': 'false', 'cache-control': 'private, max-age=0' } });
     if (r.ok) res.uploaded++; else res.failed.push(f.path + ' (HTTP ' + r.status + ')');
   });

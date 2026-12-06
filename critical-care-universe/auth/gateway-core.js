@@ -17,6 +17,7 @@
     var p = String(pathname || ""); base = base || "/";
     if (p.indexOf(base) !== 0) return null;
     p = p.slice(base.length);
+    if (/%2f|%5c/i.test(p)) return null;                                            /* an encoded slash or backslash is never a path separator here: refuse rather than guess what the server would do */
     try { p = decodeURIComponent(p); } catch (e) { return null; }
     if (/%[0-9A-Fa-f]{2}/.test(p) || /[\u0000-\u001f\\]/.test(p) || p.indexOf("//") >= 0) return null;
     var segs = p.split("/");

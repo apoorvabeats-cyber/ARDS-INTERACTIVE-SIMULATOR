@@ -93,6 +93,11 @@ describe('private bucket and server function (source level)', () => {
     assert.ok(fn.indexOf('snapshot(') < iSign);
     assert.match(fn, /ASSET_PATH_OK/); assert.match(fn, /assetTtl\(/);
   });
+  test('(static) the rate limit runs before the database is read, and only listed files reach the signer', () => {
+    assert.ok(fn.indexOf('limited(caller.id') > 0 && fn.indexOf('limited(caller.id') < fn.indexOf('snapshot('), 'limiter before snapshot');
+    assert.ok(fn.indexOf('PREMIUM_PATHS.has(') > 0 && fn.indexOf('PREMIUM_PATHS.has(') < fn.indexOf('createSignedUrl'), 'allowlist before signing');
+    assert.ok(existsSync(join(ROOT, 'supabase/sql/ccu-premium-bucket-verify.sql')));
+  });
   test('the bucket is fixed on the server and the caller cannot choose it, the key, or the lifetime', () => {
     assert.match(fn, /PREMIUM_BUCKET/);
     assert.doesNotMatch(fn, /body\.bucket|req\.bucket|\.bucket\s*\)\s*\?\?|body\??\.ttl|body\??\.expires/i);

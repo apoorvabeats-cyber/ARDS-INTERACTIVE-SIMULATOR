@@ -75,6 +75,10 @@ if (sbUrl && anon) {
       if (r.status !== 200 || !b.urls || !b.urls[row.path]) { add('account: entitled gets a link', row.path, 'INCONCLUSIVE', 'HTTP ' + r.status + ' (is the account really entitled?)'); continue; }
       const f = await get(b.urls[row.path]); const buf = f.status === 200 ? Buffer.from(await f.arrayBuffer()) : null;
       add('account: entitled downloads its file', row.path, buf && sha(buf) === row.sha256 ? 'PROTECTED' : 'INCONCLUSIVE', buf ? (sha(buf) === row.sha256 ? 'bytes match the repository copy' : 'bytes differ') : 'HTTP ' + f.status);
+      // Can a shared cache (the storage CDN, a proxy, the browser) keep a signed response past the link's life? This decides how long a revoked person could still fetch the file.
+      if (f.status === 200) { const cc = (f.headers.get('cache-control') || '').toLowerCase(), cf = f.headers.get('cf-cache-status') || '', age = f.headers.get('age') || '';
+        const maxAge = /max-age=(\d+)/.exec(cc), cacheable = !/no-store|private/.test(cc) && maxAge && Number(maxAge[1]) > 0;
+        add('signed response cache headers', row.path, cacheable || /HIT/i.test(cf) ? 'INCONCLUSIVE' : 'PROTECTED', 'cache-control=' + (cc || '(none)') + (cf ? ' cf-cache-status=' + cf : '') + (age ? ' age=' + age : '') + (cacheable ? '  (cacheable: test replay after expiry, and ask the storage provider about edge caching)' : '')); }
       const other = Object.values(b.urls).find((u) => u !== b.urls[row.path]);
       if (other) { const sw = await get(b.urls[row.path].replace(/\/[^/?]+\?/, '/' + 'x'.repeat(8) + '?')); add('signed link cannot be pointed at another file', row.path, sw.status === 200 ? 'EXPOSED' : 'PROTECTED', 'HTTP ' + sw.status); }
       const ttl = Number(b.expiresInSeconds) || 60; add('signed link lifetime is short', row.path, ttl <= 300 ? 'PROTECTED' : 'EXPOSED', ttl + ' s');

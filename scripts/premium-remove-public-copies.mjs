@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { build, ROOT } from './premium-inventory.mjs';
+import { build, ROOT, bytesOf } from './premium-inventory.mjs';
 const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : undefined; };
 const has = (n) => process.argv.includes(n);
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -24,7 +24,7 @@ export function check() {
   for (const r of rows) {
     const rec = v.files && v.files[r.path];
     if (!rec) problems.push('not verified in private storage: ' + r.path);
-    else if (rec.sha256 !== sha(readFileSync(join(ROOT, r.path))) || rec.size !== r.size) problems.push('private copy differs from the file in the tree: ' + r.path);
+    else if (rec.sha256 !== sha(bytesOf(r.path)) || rec.size !== r.size) problems.push('private copy differs from the file in the tree: ' + r.path);
   }
   return { problems, rows, verified: v };
 }

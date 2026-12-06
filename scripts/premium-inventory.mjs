@@ -15,6 +15,14 @@ export const ROOT = process.env.CCU_ROOT || join(fileURLToPath(new URL('.', impo
 const POLICY_FILE = join(ROOT, 'supabase/premium/policy.json');
 export const policy = () => JSON.parse(readFileSync(POLICY_FILE, 'utf8'));
 const git = (args, opts = {}) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28, ...opts });
+/** The bytes of a tracked file. Normally the working-tree file; for a path whose name differs from another tracked path only in letter case, the committed (git index) bytes: on a case-insensitive
+ *  checkout (macOS, Windows) the two names are ONE file on disk, so reading the disk would silently return the other file's contents. */
+let FOLD = null;
+export function bytesOf(p) {
+  if (!FOLD) { FOLD = new Map(); for (const f of git(['ls-files', '-z']).split('\0').filter(Boolean)) { const k = f.toLowerCase(); FOLD.set(k, (FOLD.get(k) || 0) + 1); } }
+  if (FOLD.get(p.toLowerCase()) > 1) return execFileSync('git', ['cat-file', 'blob', ':' + p], { cwd: ROOT, maxBuffer: 1 << 29 });
+  return readFileSync(join(ROOT, p));
+}
 export const tracked = () => git(['ls-files', '-z']).split('\0').filter(Boolean).filter((p) => existsSync(join(ROOT, p))).sort();
 
 const TEXT = new Set(['.html', '.htm', '.js', '.mjs', '.css', '.json', '.webmanifest', '.svg', '.md', '.txt', '.csv', '.py', '.ts', '.sql', '.yml', '.yaml']);
@@ -41,7 +49,7 @@ export function build({ history = true } = {}) {
   const pol = policy(), files = tracked(), all = new Set(files);
   const meta = new Map(), refs = new Map(), rev = new Map();
   for (const p of files) {
-    const buf = readFileSync(join(ROOT, p)); meta.set(p, { size: buf.length, sha256: sha256(buf), type: TYPE(p) });
+    const buf = bytesOf(p); meta.set(p, { size: buf.length, sha256: sha256(buf), type: TYPE(p) });
     if (TEXT.has(extname(p).toLowerCase()) && buf.length < 6e6 && !(pol.noScan || []).includes(p)) /* noScan: files that merely LIST names (the gateway manifest) do not load anything */ { const r = referencesOf(p, buf.toString('utf8'), all); refs.set(p, r); for (const q of r) (rev.get(q) || rev.set(q, new Set()).get(q)).add(p); }
   }
   const internal = pol.repoInternal.map(glob), allow = pol.publicRequired.map(glob), roots = pol.publicRoots;
