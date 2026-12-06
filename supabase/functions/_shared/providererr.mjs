@@ -50,16 +50,3 @@ export async function providerFetch(fetchFn, url, init = {}, { timeoutMs, json =
 
 /** For a result that came from a fake or an older shape without `kind`. */
 export const kindOf = (r) => (r && r.kind) || classifyStatus(r ? r.status : 0);
-
-/**
- * Text that is about to be written to a log: bearer tokens, purchase tokens inside URLs, token / signature / key query values and any long opaque string are replaced, then it is cut short.
- * Errors thrown by the platform's fetch can quote the URL they were calling, and a Google purchase token or an id_token is part of that URL.
- */
-export function scrubLog(text) {
-  return String(text ?? "")
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer <redacted>")
-    .replace(/(tokens\/)[^\s/)?:'"]+/gi, "$1<redacted>")
-    .replace(/\b(id_token|access_token|refresh_token|token|signature|assertion|key|secret)=[^&\s)'"]+/gi, "$1=<redacted>")
-    .replace(/[A-Za-z0-9_+=-]{40,}/g, "<redacted>")
-    .slice(0, 300);
-}

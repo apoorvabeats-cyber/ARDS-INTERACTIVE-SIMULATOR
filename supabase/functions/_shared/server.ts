@@ -8,7 +8,7 @@
 //     Apple's signed data is verified against Apple Root CA G3, which is pinned in the code by its SHA-256 fingerprint; no certificate is configured by hand.
 //   BREVO_API_KEY, MAIL_FROM                 (optional: payment emails)
 // Injected by Supabase (never set by hand): SUPABASE_URL and the server key.
-import { scrubLog } from "./providererr.mjs";
+import { scrubLog } from "./logsafe.mjs";
 import { createClient } from "npm:@supabase/supabase-js@2.119.2";
 import { resolveEntitlement, readConfig } from "./entitlement.mjs";
 import { hmacHex } from "./payments.mjs";

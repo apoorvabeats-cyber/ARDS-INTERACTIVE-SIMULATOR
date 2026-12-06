@@ -36,7 +36,7 @@ serve(async ({ req, caller, body }) => {
     if (Object.keys(up).length === 1) return json(req, { error: "nothing_to_change" }, 400);
     const { data, error } = await d.from("ccu_config").update(up).eq("id", 1).select("*").maybeSingle();
     if (error) return json(req, { error: "db_error" }, 500);
-    await audit(caller.email, "config_set", "ccu_config", up);
+    await audit(caller.email, "config_set", "ccu_config", { ...up, admin_id: caller.id });
     return json(req, { config: data });
   }
 
@@ -59,7 +59,7 @@ serve(async ({ req, caller, body }) => {
     const { data, error } = await d.from("beta_access").update(patch).eq("user_id", id).select("user_id,email,access_status,beta_selected,created_at").maybeSingle();
     if (error) return json(req, { error: "db_error" }, 500);
     if (!data) return json(req, { error: "not_found" }, 404);
-    await audit(caller.email, a, data.email, patch);
+    await audit(caller.email, a, data.user_id, { ...patch, admin_id: caller.id, target_user_id: data.user_id });        // the record names both ACCOUNTS by id; the administrator's address stays only as the audit "actor"
     return json(req, { user: data });
   }
 
