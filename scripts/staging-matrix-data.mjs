@@ -80,3 +80,36 @@ export const GROUPS = [
   ] },
 ];
 export const ALL = GROUPS.flatMap((g) => g.rows.map((r) => ({ ...r, group: g.key, groupName: g.name })));
+
+// ---- Prerequisites per scenario (used by the run record) -------------------------------------------------------------------------------------------------
+// S staging Supabase project (verified by the 10 gates) · R Razorpay Test Mode · A Apple Sandbox + App Store Connect · G Google Play test track + licence tester + Pub/Sub
+// M test e-mail domain and mail sink (or mail disabled) · N native iOS / Android test build · D disposable PRODUCTION-MODE database (never real production) · X cannot be produced with a real provider
+export const PREREQ = { S: 'staging Supabase project (gates 1-3, 8, 10)', R: 'Razorpay Test Mode keys, plan and webhook (gate 4, 5)', A: 'Apple Sandbox tester + App Store Connect key and subscription (gate 6)', G: 'Google Play test track, service account, licence tester, Pub/Sub (gate 7)', M: 'test e-mail domain and mail sink or disabled mail (gate 9)', N: 'native iOS / Android test build', D: 'a disposable production-MODE database (never real production)', X: 'cannot be produced with a real provider: stays a local simulation' };
+export const NEEDS = {
+  A1: 'SM', A2: 'SM', A3: 'S', A4: 'S', A5: 'S', A6: 'S', A7: 'SR', A8: 'S',
+  B1: 'SR', B2: 'SR', B3: 'SR', B4: 'SR', B5: 'SR', B6: 'SR', B7: 'SR', B8: 'SR', B9: 'SR', B10: 'SR',
+  C1: 'SR', C2: 'SR', C3: 'SR', C4: 'SR', C5: 'SR', C6: 'SR', C7: 'SR', C8: 'SR', C9: 'SR', C10: 'SR',
+  D1: 'SAN', D2: 'SAN', D3: 'SAN', D4: 'SAN', D5: 'SAN', D6: 'SAN', D7: 'SANX', D8: 'SA', D9: 'SANX', D10: 'X', D11: 'X', D12: 'SA', D13: 'DX',
+  E1: 'SGN', E2: 'SGN', E3: 'SGN', E4: 'SGN', E5: 'SGN', E6: 'SGN', E7: 'SG', E8: 'SGX', E9: 'SG', E10: 'SGN', E11: 'DX',
+  F1: 'S', F2: 'SR', F3: 'S', F4: 'SR', F5: 'S', F6: 'S', F7: 'S', F8: 'S', F9: 'S', F10: 'SR',
+};
+
+// ---- Phase 5 lifecycle coverage: the 15 lifecycle items mapped to scenarios and local evidence. `gap` names a lifecycle item that has NO dedicated staging scenario in the 62.
+const R = 'tests/db/';
+export const LIFECYCLE = [
+  { n: 1, item: 'New subscription purchase', sc: ['B1', 'C1', 'D1', 'E1'], local: [R + 'checkout-mandates.test.mjs::14.'] },
+  { n: 2, item: 'Successful payment and entitlement activation', sc: ['B1', 'C2', 'D1', 'E1'], local: [R + 'checkout-mandates.test.mjs::13.'] },
+  { n: 3, item: 'Failed payment', sc: ['B3', 'B10', 'C4'], local: [R + 'checkout-mandates.test.mjs::13c.', 'supabase/functions/_shared/access.test.mjs::a failed first payment grants nothing'] },
+  { n: 4, item: 'Duplicate payment notification', sc: ['B4', 'C9', 'D6', 'E7'], local: [R + 'payment-atomicity.test.mjs::3.', R + 'store-billing.test.mjs::6.'] },
+  { n: 5, item: 'Out-of-order notification', sc: ['D7', 'E8'], local: [R + 'store-billing.test.mjs::7.'] },
+  { n: 6, item: 'Renewal', sc: ['B6', 'B7', 'C3', 'D2', 'E2'], local: [R + 'billing-admin.test.mjs::18b.'] },
+  { n: 7, item: 'Auto-renewal consent', sc: ['B8'], local: [R + 'checkout-mandates.test.mjs::17.'] },
+  { n: 8, item: 'Cancellation of auto-renewal', sc: ['B9', 'C5', 'C6', 'D3', 'D4', 'E3', 'E4'], local: [R + 'checkout-mandates.test.mjs::15.'] },
+  { n: 9, item: 'Access preservation until the paid-through date', sc: ['B9', 'C5', 'D3', 'E3'], local: ['tests/access/browser.py::t11d_turning_auto_renew_off_keeps_the_paid_through_date'] },
+  { n: 10, item: 'Refund and reversal', sc: ['C10', 'E6'], local: [R + 'reversals.test.mjs::4.', R + 'store-billing.test.mjs::10. Apple: a refund of an OLDER'], gap: 'Apple refund has local evidence but no dedicated staging scenario (Apple REFUND notification).' },
+  { n: 11, item: 'Chargeback and dispute', sc: [], local: [R + 'reversals.test.mjs::8.', R + 'reversals.test.mjs::9.', R + 'reversal-integrity.test.mjs::a chargeback (dispute lost)'], gap: 'NO dedicated staging scenario among the 62: add one (Razorpay Test Mode dispute events) before relying on staging for disputes.' },
+  { n: 12, item: 'Manual renewal stacking', sc: ['B6', 'B7'], local: [R + 'billing-admin.test.mjs::19.'] },
+  { n: 13, item: 'Concurrent payment processing', sc: ['B4', 'B5', 'C9', 'D6', 'E7'], local: [R + 'payment-atomicity.test.mjs::10.', R + 'payment-atomicity.test.mjs::11.', R + 'store-environment.test.mjs::F9a.', 'tests/runtime/bundle-exec.test.mjs::F9: the same event delivered 6 times'] },
+  { n: 14, item: 'Account migration and legacy entitlement preservation', sc: ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10'], local: [R + 'migration.test.mjs::existing production rows are kept'] },
+  { n: 15, item: 'Apple and Google purchase restoration', sc: [], local: [R + 'store-billing.test.mjs::13. restoring an existing purchase', 'supabase/functions/_shared/access.test.mjs::a failed first payment grants nothing and a store purchase can be restored'], gap: 'NO dedicated staging scenario among the 62: add restore-purchase scenarios for Apple and Google (needs the native builds).' },
+];

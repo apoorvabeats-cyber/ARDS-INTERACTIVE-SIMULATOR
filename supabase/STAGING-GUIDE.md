@@ -2,6 +2,8 @@
 
 **Status: not validated.** No staging project, Razorpay test keys, Apple Sandbox tester, Google licence tester or sandbox app build exists yet. Nothing in `STAGING-TEST-MATRIX.md` has been run against one. This guide says how to set staging up safely and what to check before any external test. It is not a claim that the application is ready for production.
 
+Related: `STAGING-SETUP-CHECKLIST.md` (the step-by-step setup, every box unchecked), `STAGING-TEST-MATRIX.md` (the plan), `STAGING-RUN-RESULTS.md` (the record of what was actually run: currently every scenario BLOCKED, 0 PASS).
+
 ## 0. Rules
 
 1. **Staging is a separate Supabase project that you create for this purpose.** A project is not staging because its name says "staging". It is staging only when all of the following agree (this is what `tests/sandbox/staging-gates.mjs` checks): the project reference you declared as staging is the one in `SUPABASE_URL`; it differs from the production reference; a named person re-typed the reference; and the database itself reports `ccu_store_mode() = 'staging'`.
