@@ -143,11 +143,11 @@ textarea{min-height:96px;resize:vertical}
         <div class="f"><label for="tf">From</label><input id="tf" type="date"></div>
         <div class="f"><label for="tto">To</label><input id="tto" type="date"></div>
         <div class="f"><label for="ta">Amount (rupees)</label><input id="ta" type="number" min="0" step="1" inputmode="numeric"></div>
-        <div class="f"><label for="tst">Status</label><select id="tst"><option value="">Any</option><option>captured</option><option>failed</option><option>created</option><option>refunded</option><option>partially_refunded</option></select></div>
+        <div class="f"><label for="tst">Status</label><select id="tst"><option value="">Any</option><option>captured</option><option>failed</option><option>created</option><option value="refunded">reversed (provider or store)</option><option value="partially_refunded">partly reversed</option></select></div>
       </div>
       <button class="pri" id="tsearch" type="button" style="width:auto;padding:0 22px">Search</button>
       <div class="tblw" id="txTbl" style="margin-top:12px"></div>
-      <p class="note">Card details are never stored: only the last four digits and network. Refunds go back through the original payment channel; store purchases are refunded in Google Play or App Store Connect.</p>
+      <p class="note">Card details are never stored: only the last four digits and network. Subscription payments are non-refundable. This page cannot issue refunds. Reversals and chargebacks that the payment provider or an app store requires arrive by webhook and are shown here for reconciliation.</p>
     </section>
   </div>
 
@@ -220,8 +220,8 @@ textarea{min-height:96px;resize:vertical}
     var t = function (n, l) { return '<div class="tile"><b>' + esc(n) + "</b><span>" + esc(l) + "</span></div>"; };
     $("tiles").innerHTML = t(d.beta.programActive ? "ON" : "OFF", "Beta programme (" + (d.beta.mode || "") + ")") + t(d.beta.approved, "Beta approved") + t(d.beta.selected, "Beta selected") + t(d.beta.pending, "Beta pending") + t(d.beta.entitledNow, "Beta entitled now") + (d.beta.closure ? t(fmt(d.beta.closure), "Beta closes") : "") +
       t(d.trials.running, "Trials running") + t(d.trials.paused, "Trials paused") + t(d.trials.expired, "Trials expired") +
-      t(d.subscriptions.active, "Active subscribers") + t(d.subscriptions.expired, "Expired") + t(d.subscriptions.cancelledAutoRenewals, "Auto-renew cancelled") + t(d.subscriptions.refundedOrRevoked, "Refunded or revoked") +
-      t(inr(d.payments.revenuePaise), "Revenue, net of refunds") + t(d.payments.successful, "Successful payments") + t(d.payments.failed, "Failed") + t(d.payments.pending, "Pending") + t(d.payments.refunds, "Refunds");
+      t(d.subscriptions.active, "Active subscribers") + t(d.subscriptions.expired, "Expired") + t(d.subscriptions.cancelledAutoRenewals, "Auto-renew cancelled") + t(d.subscriptions.refundedOrRevoked, "Reversed or revoked") +
+      t(inr(d.payments.revenuePaise), "Revenue, net of reversals") + t(d.payments.successful, "Successful payments") + t(d.payments.failed, "Failed") + t(d.payments.pending, "Pending") + t(d.payments.refunds, "Reversals");
     $("renewals").innerHTML = table(["Renews / ends", "Billing", "Mandate"], (d.subscriptions.upcomingRenewals || []).map(function (r) { return "<tr><td>" + esc(fmt(r.expiry_date)) + "</td><td>" + esc(r.platform) + "</td><td>" + esc(r.mandate_status) + "</td></tr>"; }));
     window.__trials = d.trials.recent || [];
   }
@@ -244,8 +244,8 @@ textarea{min-height:96px;resize:vertical}
     if ($("tf").value) q.from = new Date($("tf").value + "T00:00:00").toISOString(); if ($("tto").value) q.to = new Date($("tto").value + "T23:59:59").toISOString(); if ($("ta").value) q.amount_paise = Math.round(+$("ta").value * 100);
     try {
       var j = await call({ action: "transactions", query: q });
-      $("txTbl").innerHTML = table(["Date", "User", "Amount", "Status", "Method", "Gateway", "Reference", ""], (j.transactions || []).map(function (t) {
-        return "<tr><td>" + esc(fmt(t.created_at)) + "</td><td>" + esc(emailOf(t.account_ref)) + "</td><td>" + esc(inr(t.amount_paise)) + (t.refunded_paise ? "<br><small>refunded " + esc(inr(t.refunded_paise)) + "</small>" : "") + '</td><td><span class="st ' + esc(t.payment_status) + '">' + esc(t.payment_status.replace("_", " ")) + "</span>" + (t.failure_reason ? "<br><small>" + esc(t.failure_reason) + "</small>" : "") + "</td><td>" + esc(t.payment_method || "") + "</td><td>" + esc(t.gateway) + "</td><td>" + esc(t.transaction_id || t.order_id || "") + "</td><td>" + (t.gateway === "razorpay" && (t.payment_status === "captured" || t.payment_status === "partially_refunded") ? '<button class="no" data-rf="' + esc(t.id) + '" type="button">Refund</button>' : "") + "</td></tr>";
+      $("txTbl").innerHTML = table(["Date", "User", "Amount", "Status", "Method", "Gateway", "Reference"], (j.transactions || []).map(function (t) {
+        return "<tr><td>" + esc(fmt(t.created_at)) + "</td><td>" + esc(emailOf(t.account_ref)) + "</td><td>" + esc(inr(t.amount_paise)) + (t.refunded_paise ? "<br><small>reversed " + esc(inr(t.refunded_paise)) + "</small>" : "") + '</td><td><span class="st ' + esc(t.payment_status) + '">' + esc(t.payment_status.replace("_", " ")) + "</span>" + (t.failure_reason ? "<br><small>" + esc(t.failure_reason) + "</small>" : "") + "</td><td>" + esc(t.payment_method || "") + "</td><td>" + esc(t.gateway) + "</td><td>" + esc(t.transaction_id || t.order_id || "") + "</td></tr>";
       }));
     } catch (e) { dmsg(failMsg(e, "search payments")); }
   }
@@ -296,12 +296,6 @@ textarea{min-height:96px;resize:vertical}
   $("preact").addEventListener("click", function () { saveConfig({ beta_program_active: true, beta_access_mode: "open", beta_end_date: null, beta_shutdown_effective_at: null }, "Beta reactivated for all approved doctors."); });
   $("ppsave").addEventListener("click", function () { var v = Math.round(+$("pp").value * 100); if (!(v >= 100)) return dmsg("Enter a price in rupees."); saveConfig({ plan_price_paise: v }, "Price saved. Make sure the Razorpay plan for automatic renewal has the same amount."); });
   $("tsearch").addEventListener("click", searchMoney);
-  $("txTbl").addEventListener("click", async function (e) {
-    var b = e.target.closest("button[data-rf]"); if (!b) return;
-    if (!window.confirm("Refund this payment in full to the customer's original payment method? This cannot be undone.")) return;
-    b.disabled = true;
-    try { var j = await call({ action: "refund", transaction_row_id: b.getAttribute("data-rf") }); dmsg(""); dok(j.note || "Refund requested."); } catch (er) { b.disabled = false; dok(""); dmsg(er.data && er.data.message ? er.data.message : "The refund was not accepted by the gateway."); }
-  });
   sb.auth.getSession().then(function (g) { if (g.data && g.data.session) start(); else showLogin(""); });
 })();
 </script>

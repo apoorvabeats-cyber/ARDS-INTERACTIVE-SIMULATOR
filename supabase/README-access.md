@@ -82,11 +82,11 @@ Admin > Beta programme: switch the programme off, or set an end date and the ann
 ## Part 2: Razorpay (website payments)
 
 1. **Merchant account and KYC.** razorpay.com > Sign up. Complete KYC as a business or as an individual/proprietor (PAN, Aadhaar or business documents, address proof). Razorpay will ask what you sell: online medical education subscription. Add a bank account in your name or your business's name; Razorpay verifies it with a small deposit or penny drop. Live keys are issued only after KYC approval. You have to do this yourself.
-2. **Website details.** Razorpay's review needs a live site with pricing, terms, privacy policy, refund policy and contact details. The site already has privacy, support and the new subscription terms (`legal/subscription.html`). Have a lawyer check the refund wording before submitting.
+2. **Website details.** Razorpay's review needs a live site with pricing, terms, privacy policy, a refund or no-refund policy and contact details. The site already has privacy, support and the subscription terms (`legal/subscription.html`), which state that subscription payments are non-refundable except where a refund or reversal is required by law, payment-provider rules or app-store policies. Have a lawyer check that wording before submitting.
 3. **Test mode first.** Dashboard toggle to Test mode > Account & Settings > API keys > generate. Put the test key id and secret in the secrets above. Test with Razorpay's published test card and UPI ids; nothing is charged.
 4. **Webhook.** Settings > Webhooks > Add: URL `https://<project-ref>.supabase.co/functions/v1/payment-webhook`, a secret of your choosing (also set as `RAZORPAY_WEBHOOK_SECRET`), events: `payment.captured`, `payment.failed`, `refund.created`, `refund.processed`, `subscription.activated`, `subscription.charged`, `subscription.pending`, `subscription.halted`, `subscription.cancelled`, `subscription.completed`.
 5. **Auto-renew plan.** Subscriptions > Plans > Create: monthly, amount Rs 580. Copy the plan id into `RAZORPAY_PLAN_ID`. Auto-renew needs Razorpay Subscriptions enabled for your account; for card recurring payments, RBI rules require the customer to authorise each mandate, which Razorpay Checkout handles.
-6. **Go live.** After KYC: switch to live keys, replace the three Razorpay secrets, create the live webhook and live plan (test objects do not carry over), and make one real Rs 580 payment yourself, then refund it from the admin Payments tab.
+6. **Go live.** After KYC: switch to live keys, replace the three Razorpay secrets, create the live webhook and live plan (test objects do not carry over), and make one real Rs 580 payment yourself to confirm access switches on. The app has no refund button. If a refund or reversal is required (a duplicate or erroneous charge, a legal or provider requirement), issue it in the Razorpay dashboard; the `refund.*` webhook then records it here and ends access linked to that payment.
 
 How payment is protected: the amount is set on the server; the checkout signature is verified with HMAC-SHA256; the payment is fetched from Razorpay again and its amount, currency and status are checked; each webhook delivery and each payment is recorded once, so repeats change nothing; access is granted only after verification, never on the browser's word. Refunds are issued to the original payment through Razorpay from the admin page.
 
@@ -158,3 +158,12 @@ The browser suite drives the real pages with a fake Supabase and fake Razorpay. 
 
 ## Rollback
 The migration only adds tables and one column. To roll back the app, revert the merge; to stop enforcing access, redeploy the old `index.html` gate. Payment and trial rows can stay.
+
+
+## Subscription policy (non-refundable monthly plan)
+
+- One plan: CCU Monthly Subscription, Rs 580 for one month. Auto-renewal is optional, off by default, and needs its own tick box. Cancelling auto-renewal never ends paid access; access runs to the stored paid-through date.
+- No voluntary refunds, partial or full. There is no refund action in `admin-access`, no refund button on the admin Payments tab, and no refund text in the app. Refunds, reversals, charge corrections, chargebacks and disputes that the law, Razorpay, card networks, Google Play or Apple require are handled in the provider's own dashboard or the store. The webhook and store notifications record them (`refunded_paise`, `refunded` and `partially_refunded` statuses, audit rows), so reconciliation still works.
+- A failed website renewal never extends access and does not start a grace period. Google Play and the App Store keep their own store-run grace periods.
+- Manual renewal: a user can buy another month at any time. The new month is added after the current paid-through date. A capture in the last 2 minutes is refused (`recent_payment`) and an unpaid order from the last 15 minutes is reused, so a double tap cannot create two purchases. A second payment id can never be applied twice.
+- No database migration is needed for this change.

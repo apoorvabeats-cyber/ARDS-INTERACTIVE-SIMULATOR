@@ -172,7 +172,9 @@ function applyEvent({ sub, seen = new Set(), event, now, cfg }) {
     case "pending": s.subscription_status = s.subscription_status === "active" ? "active" : "pending"; if (s.mandate_status === "none" && event.autoRenew) s.mandate_status = "pending"; return { sub: s };
     case "payment_failed": return { sub: s };                                                          // a failed first payment grants nothing
     case "renewal_failed": {
-      if (s.subscription_status === "active" || s.subscription_status === "in_grace") { s.subscription_status = "in_grace"; s.grace_until = iso(Math.max(exp, nowMs) + cfg.graceDays * DAY); }
+      // Website (Razorpay) renewals: a failed charge never extends access. The paid-through date stays what it was and access ends there.
+      // Google Play and the App Store run their own grace periods under their own policies; their notifications keep that period (in_grace).
+      if (s.platform !== "web" && (s.subscription_status === "active" || s.subscription_status === "in_grace")) { s.subscription_status = "in_grace"; s.grace_until = iso(Math.max(exp, nowMs) + cfg.graceDays * DAY); }
       return { sub: s };
     }
     case "on_hold": if (s.subscription_status !== "refunded" && s.subscription_status !== "revoked") s.subscription_status = "on_hold"; return { sub: s };
@@ -398,16 +400,16 @@ async function emailOf(userId: string): Promise<string> {
   return data?.user?.email ?? "";
 }
 
-async function notify(userId: string, kind: "success" | "failed" | "refund" | "cancelled" | "expiry" | "renewal_failed", o: { amountPaise?: number; expiry?: string | null; ref?: string | null } = {}) {
+async function notify(userId: string, kind: "success" | "failed" | "reversal" | "cancelled" | "expiry" | "renewal_failed", o: { amountPaise?: number; expiry?: string | null; ref?: string | null } = {}) {
   const to = await emailOf(userId); if (!to) return;
   const exp = o.expiry ? new Date(o.expiry).toISOString().slice(0, 10) : "";
   const T: Record<string, [string, string]> = {
     success: ["Payment received: Critical Care Universe", `Thank you. We received ${rupees(o.amountPaise ?? 0)}. Your access runs until ${exp}. Your receipt is in the app under Subscription.`],
     failed: ["Payment not completed: Critical Care Universe", "Your payment could not be completed and no charge was kept. You can try again from the app."],
-    refund: ["Refund processed: Critical Care Universe", `A refund of ${rupees(o.amountPaise ?? 0)} was issued to your original payment method. It can take several working days to appear.`],
+    reversal: ["Payment reversed: Critical Care Universe", `A reversal of ${rupees(o.amountPaise ?? 0)} was recorded on your payment by your payment provider or the app store, under its rules. Access linked to that payment has ended. Write to support if you have questions.`],
     cancelled: ["Auto-renewal cancelled: Critical Care Universe", `Auto-renewal is off, so you will not be charged again. Your access continues until ${exp}.`],
     expiry: ["Your Critical Care Universe access has ended", "Your paid period has ended. You can subscribe again at any time from the app. Your account and data are kept."],
-    renewal_failed: ["Renewal payment failed: Critical Care Universe", `We could not collect your renewal. Access continues until ${exp} while the payment is retried. Please check your payment method.`],
+    renewal_failed: ["Renewal payment failed: Critical Care Universe", `We could not collect your renewal payment, so your access has not been extended. It continues until ${exp} and then ends unless a payment succeeds. Please check your payment method, or buy another month from the app.`],
   };
   const [s, b] = T[kind]; await sendMail(to, s, `<p>${b}</p><p>Critical Care Universe</p>`);
 }
@@ -445,6 +447,14 @@ serve(async ({ req, caller, body }) => {
   const { data: web } = await db!.from("user_subscriptions").select("mandate_status,auto_renew_status,expiry_date").eq("user_id", caller.id).eq("platform", "web").maybeSingle();
   if (web && web.mandate_status === "active" && web.auto_renew_status) return json(req, { error: "auto_renew_already_active" }, 409);     // cancel it first; no double billing
 
+  // No duplicate purchases: a capture in the last 2 minutes is refused (the first one is probably still being applied); an unpaid order opened in the last 15 minutes is reused.
+  // A manual purchase at any other time is allowed, and the month is added after the current paid-through date (never overlapping or lost).
+  const since = (m: number) => new Date(Date.now() - m * 60000).toISOString();
+  const { data: recent } = await db!.from("payment_transactions").select("order_id,payment_status,created_at").eq("user_id", caller.id).eq("gateway", "razorpay").gte("created_at", since(15)).order("created_at", { ascending: false }).limit(5);
+  if ((recent ?? []).some((t: any) => t.payment_status === "captured" && Date.parse(t.created_at) > Date.now() - 2 * 60000)) return json(req, { error: "recent_payment" }, 409);
+  const open = mode === "one_time" ? (recent ?? []).find((t: any) => t.payment_status === "created" && String(t.order_id).startsWith("order_")) : null;
+  if (open) return json(req, { mode, key_id: keyId, order_id: open.order_id, amount: cfg.pricePaise, currency: "INR", name: "Critical Care Universe", description: "CCU monthly access (one month, no auto-renewal)", prefill_email: caller.email });
+
   const notes = { user_id: caller.id, plan_id: cfg.planId, mode };
   if (mode === "one_time") {
     const r = await razorpay("/orders", "POST", { amount: cfg.pricePaise, currency: "INR", receipt: ("ccu_" + crypto.randomUUID().replace(/-/g, "")).slice(0, 40), notes });
@@ -457,5 +467,5 @@ serve(async ({ req, caller, body }) => {
   const r = await razorpay("/subscriptions", "POST", { plan_id: planRef, total_count: 120, quantity: 1, customer_notify: 1, notes });
   if (!r.ok || !r.data?.id) return json(req, { error: "gateway_error" }, 502);
   await recordAttempt(caller.id, "razorpay", r.data.id, cfg.pricePaise, cfg.planId);
-  return json(req, { mode, key_id: keyId, subscription_id: r.data.id, amount: cfg.pricePaise, currency: "INR", name: "Critical Care Universe", description: "CCU monthly access, renews every month until you cancel", prefill_email: caller.email });
+  return json(req, { mode, key_id: keyId, subscription_id: r.data.id, amount: cfg.pricePaise, currency: "INR", name: "Critical Care Universe", description: "CCU monthly access, renews every month until you turn auto-renewal off", prefill_email: caller.email });
 });

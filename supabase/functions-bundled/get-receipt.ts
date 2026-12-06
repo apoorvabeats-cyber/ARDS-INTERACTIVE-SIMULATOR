@@ -172,7 +172,9 @@ function applyEvent({ sub, seen = new Set(), event, now, cfg }) {
     case "pending": s.subscription_status = s.subscription_status === "active" ? "active" : "pending"; if (s.mandate_status === "none" && event.autoRenew) s.mandate_status = "pending"; return { sub: s };
     case "payment_failed": return { sub: s };                                                          // a failed first payment grants nothing
     case "renewal_failed": {
-      if (s.subscription_status === "active" || s.subscription_status === "in_grace") { s.subscription_status = "in_grace"; s.grace_until = iso(Math.max(exp, nowMs) + cfg.graceDays * DAY); }
+      // Website (Razorpay) renewals: a failed charge never extends access. The paid-through date stays what it was and access ends there.
+      // Google Play and the App Store run their own grace periods under their own policies; their notifications keep that period (in_grace).
+      if (s.platform !== "web" && (s.subscription_status === "active" || s.subscription_status === "in_grace")) { s.subscription_status = "in_grace"; s.grace_until = iso(Math.max(exp, nowMs) + cfg.graceDays * DAY); }
       return { sub: s };
     }
     case "on_hold": if (s.subscription_status !== "refunded" && s.subscription_status !== "revoked") s.subscription_status = "on_hold"; return { sub: s };

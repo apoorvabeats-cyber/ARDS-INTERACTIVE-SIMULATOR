@@ -225,6 +225,10 @@
     } catch (e) { return DEFAULT_NOTE.replace("[date]", "the closing date"); }
   }
 
+  /* The one policy paragraph shown wherever a price or a subscription is shown. Keep it identical to legal/subscription.html. */
+  var POLICY = "Your subscription provides premium access for one month from successful activation. Auto-renewal is optional and requires your explicit consent. If you disable auto-renewal, your existing access continues until the current subscription expires. You can manually purchase another month at any time. Subscription payments are non-refundable except where a refund or reversal is required by applicable law, payment-provider rules or app-store policies.";
+  A.POLICY = POLICY;
+
   /** The subscribe screen. opts.dismissible: show a close button (used mid-trial and from the account page). */
   A.showPaywall = async function (ent, opts) {
     opts = opts || {}; ent = ent || S.ent || {};
@@ -233,13 +237,15 @@
     var mode = "one_time", busy = false;
     w.innerHTML = '<div class="ca-card" style="position:relative">' + (opts.dismissible ? '<button class="ca-x" type="button" aria-label="Close" id="caClose">×</button>' : "") +
       '<h1>' + esc(t[0]) + '</h1><p class="ca-sub" id="caLead">' + esc(t[1]) + '</p>' +
-      '<div class="ca-plan"><div><b>CCU Monthly</b><small>Full access to all of Critical Care Universe</small></div><div style="text-align:right"><span>' + esc(rupees(price)) + '</span><small>per month</small></div></div>' +
+      '<div class="ca-plan"><div><b>CCU Monthly Subscription</b><small>Full access to all of Critical Care Universe</small></div><div style="text-align:right"><span>' + esc(rupees(price)) + '</span><small>per month</small></div></div>' +
+      (ent.access === "paid" && ent.paid ? '<p class="ca-sub" id="caPaidThrough"><b>Paid through ' + esc(day(ent.paid.expiresAt)) + '.</b> Another month is added after that date.</p>' : (ent.paid && ent.paid.expiresAt ? '<p class="ca-sub" id="caPaidThrough"><b>Your last paid period ended ' + esc(day(ent.paid.expiresAt)) + '.</b></p>' : "")) +
       (nat ? '<div id="caStore"></div>' :
-      '<label class="ca-opt on" id="caO1"><input type="radio" name="caMode" value="one_time" checked><div><b>Pay for one month</b><small>One payment, no auto-renewal. You will not be charged again.</small></div></label>' +
-      '<label class="ca-opt" id="caO2"><input type="radio" name="caMode" value="auto_renew"><div><b>Renew automatically every month</b><small>Your payment method is charged ' + esc(rupees(price)) + ' each month until you cancel. Cancel any time in Subscription; access continues until the end of the month you paid for. Not every bank or UPI app supports automatic renewal: if yours does not, pay for one month instead.</small></div></label>' +
+      '<label class="ca-opt on" id="caO1"><input type="radio" name="caMode" value="one_time" checked><div><b>Pay for one month</b><small>One payment for one month. Auto-renewal stays off and you will not be charged again unless you buy another month.</small></div></label>' +
+      '<label class="ca-opt" id="caO2"><input type="radio" name="caMode" value="auto_renew"><div><b>Renew automatically every month</b><small>Your payment method is charged ' + esc(rupees(price)) + ' each month until you turn it off. Turning it off stops future charges and your access continues until the end of the month you paid for. Not every bank or UPI app supports automatic renewal: if yours does not, pay for one month instead.</small></div></label>' +
       '<label class="ca-ck"><input type="checkbox" id="caTerms"><span>I agree to the <a href="' + esc(root()) + 'legal/subscription.html" target="_blank" rel="noopener">subscription terms</a> and the <a href="' + esc(root()) + 'legal/privacy.html" target="_blank" rel="noopener">privacy policy</a>.</span></label>' +
-      '<label class="ca-ck" id="caConsentRow" hidden><input type="checkbox" id="caConsent"><span>I authorise automatic monthly charges of ' + esc(rupees(price)) + ' until I cancel.</span></label>' +
+      '<label class="ca-ck" id="caConsentRow" hidden><input type="checkbox" id="caConsent"><span>I authorise automatic monthly charges of ' + esc(rupees(price)) + ' until I turn auto-renewal off.</span></label>' +
       '<button class="ca-btn" type="button" id="caPay">Subscribe</button>') +
+      '<p class="ca-sub" id="caPolicy" style="font-size:12.5px;margin-top:12px">' + esc(POLICY) + '</p>' +
       '<div class="ca-msg" id="caMsg" hidden></div>' +
       '<button class="ca-btn ghost" type="button" id="caOut">Sign out</button>' +
       '<p class="ca-foot"><a href="' + esc(root()) + 'legal/support.html" target="_blank" rel="noopener">Support</a></p></div>';
@@ -264,7 +270,7 @@
     };
   };
 
-  var PAY_ERR = { terms_required: "Please accept the subscription terms.", auto_renew_consent_required: "Please authorise automatic renewal, or pay for one month.", auto_renew_already_active: "Automatic renewal is already active on your account.", gateway_not_configured: "Online payment is not available yet. Please try again later.", auto_renew_not_configured: "Automatic renewal is not available yet. You can pay for one month instead.", gateway_error: "The payment service did not respond. Please try again.", plan_not_available: "This plan is not available right now." };
+  var PAY_ERR = { recent_payment: "A payment was just received. Your access will update in a moment; please wait a minute before buying again.", terms_required: "Please accept the subscription terms.", auto_renew_consent_required: "Please authorise automatic renewal, or pay for one month.", auto_renew_already_active: "Automatic renewal is already active on your account.", gateway_not_configured: "Online payment is not available yet. Please try again later.", auto_renew_not_configured: "Automatic renewal is not available yet. You can pay for one month instead.", gateway_error: "The payment service did not respond. Please try again.", plan_not_available: "This plan is not available right now." };
   function loadCheckout() {
     return new Promise(function (res, rej) {
       if (window.Razorpay) return res();
@@ -311,7 +317,7 @@
     var box = w.querySelector("#caStore"), nb = window.CCU_NATIVE_BILLING, plat = platform();
     if (!nb || typeof nb.purchase !== "function") { box.innerHTML = '<div class="ca-msg">Subscriptions in this app are handled by ' + (plat === "ios" ? "the App Store" : "Google Play") + '. In-app purchase is being set up and is not available in this build yet.</div>'; return; }
     box.innerHTML = '<button class="ca-btn" type="button" id="caBuy">Subscribe with ' + (plat === "ios" ? "Apple" : "Google Play") + '</button><button class="ca-btn ghost" type="button" id="caRestore">Restore purchases</button>' +
-      '<p class="ca-sub" style="margin-top:10px;font-size:12.5px">Renews monthly until cancelled. Manage or cancel in your ' + (plat === "ios" ? "Apple ID subscriptions" : "Google Play subscriptions") + ". Access continues until the end of the paid period.</p>";
+      '<p class="ca-sub" style="margin-top:10px;font-size:12.5px">' + esc(POLICY) + ' Manage auto-renewal in your ' + (plat === "ios" ? "Apple ID subscriptions" : "Google Play subscriptions") + ".</p>";
     async function go(kind) {
       msg("", "Contacting the store.");
       try {
@@ -343,18 +349,18 @@
     if (!st) { card.innerHTML = '<button class="ca-x" type="button" aria-label="Close" id="caClose2">×</button><h1>Subscription</h1><div class="ca-msg err">We could not load your subscription. Check your connection and try again.</div>'; card.querySelector("#caClose2").onclick = closeWall; return; }
     var rows = "", sub = st.subscription;
     var line = function (a, b) { return '<div class="ca-row"><span>' + esc(a) + "</span><span>" + esc(b) + "</span></div>"; };
-    rows += line("Plan", "CCU Monthly, " + rupees((st.plan && st.plan.pricePaise) || 58000) + " per month");
-    rows += line("Access", st.access === "paid" ? "Subscribed" : st.access === "beta" ? "Beta programme" : st.access === "trial" ? "Free trial" : "Not subscribed");
-    if (st.paid) rows += line("Paid until", day(st.paid.expiresAt));
-    if (sub) { rows += line("Billing", sub.platform === "web" ? "Website payment" : sub.platform === "apple" ? "App Store" : "Google Play"); rows += line("Automatic renewal", sub.autoRenew ? "On" : "Off"); }
+        rows += line("Access", st.access === "paid" ? "Subscribed" : st.access === "beta" ? "Beta programme" : st.access === "trial" ? "Free trial" : "Not subscribed");
+    if (st.paid) rows += line("Paid through", day(st.paid.expiresAt)); else if (sub && sub.expiry) rows += line("Last paid through", day(sub.expiry));
+    if (sub) { rows += line("Billing", sub.platform === "web" ? "Website payment" : sub.platform === "apple" ? "App Store" : "Google Play"); } rows += line("Auto-renewal", sub && sub.autoRenew ? "On" : "Off");
     var hist = (hi && hi.payments || []).map(function (p) {
       return '<div class="ca-row"><span>' + esc(day(p.created_at)) + " &middot; " + esc(rupees(p.amount_paise)) + '<br><small style="color:#8a94a0">' + esc(p.payment_status.replace("_", " ")) + (p.payment_method ? " &middot; " + esc(p.payment_method) : "") + "</small></span><span>" +
         (["captured", "partially_refunded", "refunded"].indexOf(p.payment_status) >= 0 ? '<button class="ca-btn sm ghost" type="button" data-rc="' + esc(p.id) + '">Receipt</button>' : "") + "</span></div>";
     }).join("");
-    card.innerHTML = '<button class="ca-x" type="button" aria-label="Close" id="caClose2">×</button><h1>Subscription</h1>' + rows +
+    card.innerHTML = '<button class="ca-x" type="button" aria-label="Close" id="caClose2">×</button><h1>CCU Monthly Subscription — ' + esc(rupees((st.plan && st.plan.pricePaise) || 58000)) + '/month</h1>' + rows +
       (sub && sub.autoRenew && sub.platform === "web" ? '<button class="ca-btn warn" type="button" id="caCancel">Turn off automatic renewal</button>' : "") +
       (sub && sub.autoRenew && sub.platform !== "web" ? '<p class="ca-sub" style="margin-top:12px">Automatic renewal is managed in ' + (sub.platform === "apple" ? "your Apple ID subscriptions" : "Google Play subscriptions") + ".</p>" : "") +
-      (st.access !== "paid" && !native() ? '<button class="ca-btn" type="button" id="caSub">Subscribe</button>' : "") +
+      (!native() ? '<button class="ca-btn' + (st.access === "paid" ? " ghost" : "") + '" type="button" id="caSub">' + (st.access === "paid" ? "Buy another month" : "Subscribe") + '</button>' : "") +
+      '<p class="ca-sub" id="caPolicy" style="margin-top:12px;font-size:12.5px">' + esc(POLICY) + '</p>' +
       '<h2>Payments</h2>' + (hist || '<p class="ca-sub">No payments yet.</p>') + '<div class="ca-msg" id="caMsg" hidden></div>';
     card.querySelector("#caClose2").onclick = closeWall;
     var m = function (k, x) { var e = card.querySelector("#caMsg"); e.className = "ca-msg " + k; e.textContent = x; e.hidden = false; };

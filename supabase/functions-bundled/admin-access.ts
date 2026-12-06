@@ -172,7 +172,9 @@ function applyEvent({ sub, seen = new Set(), event, now, cfg }) {
     case "pending": s.subscription_status = s.subscription_status === "active" ? "active" : "pending"; if (s.mandate_status === "none" && event.autoRenew) s.mandate_status = "pending"; return { sub: s };
     case "payment_failed": return { sub: s };                                                          // a failed first payment grants nothing
     case "renewal_failed": {
-      if (s.subscription_status === "active" || s.subscription_status === "in_grace") { s.subscription_status = "in_grace"; s.grace_until = iso(Math.max(exp, nowMs) + cfg.graceDays * DAY); }
+      // Website (Razorpay) renewals: a failed charge never extends access. The paid-through date stays what it was and access ends there.
+      // Google Play and the App Store run their own grace periods under their own policies; their notifications keep that period (in_grace).
+      if (s.platform !== "web" && (s.subscription_status === "active" || s.subscription_status === "in_grace")) { s.subscription_status = "in_grace"; s.grace_until = iso(Math.max(exp, nowMs) + cfg.graceDays * DAY); }
       return { sub: s };
     }
     case "on_hold": if (s.subscription_status !== "refunded" && s.subscription_status !== "revoked") s.subscription_status = "on_hold"; return { sub: s };
@@ -324,7 +326,7 @@ function servePublic(handler: (c: { req: Request; raw: string }) => Promise<Resp
 
 // ===== admin-access/index.ts =====
 // Edge Function: admin-access. Administrators only (verified email listed in ADMIN_EMAILS). Everything the dashboard needs.
-// Actions: dashboard | get_config | set_config | list_users | set_beta | set_selected | transactions | refund
+// Actions: dashboard | get_config | set_config | list_users | set_beta | set_selected | transactions
 // Beta shutdown only changes ccu_config. It never deletes or rewrites a doctor's approval record.
 // Deploy: supabase functions deploy admin-access --no-verify-jwt
 
@@ -424,19 +426,6 @@ serve(async ({ req, caller, body }) => {
     return json(req, { transactions: rowsOut });
   }
 
-  if (a === "refund") {
-    // Refunds go through the original provider. Razorpay refunds are issued here; store purchases are refunded by Google or Apple.
-    const id = String(body.transaction_row_id ?? ""); if (!UUID.test(id)) return json(req, { error: "bad_request" }, 400);
-    const { data: tx } = await d.from("payment_transactions").select("*").eq("id", id).maybeSingle();
-    if (!tx) return json(req, { error: "not_found" }, 404);
-    if (tx.gateway !== "razorpay") return json(req, { error: "refund_in_store", message: "Refund this purchase in Google Play or App Store Connect." }, 409);
-    if (tx.payment_status !== "captured" && tx.payment_status !== "partially_refunded") return json(req, { error: "not_refundable" }, 409);
-    const key = env("RAZORPAY_KEY_ID"), secret = env("RAZORPAY_KEY_SECRET"); if (!key || !secret) return json(req, { error: "gateway_not_configured" }, 503);
-    const r = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(tx.transaction_id)}/refund`, { method: "POST", headers: { "Authorization": "Basic " + btoa(key + ":" + secret), "Content-Type": "application/json" }, body: JSON.stringify({ speed: "normal", notes: { by: "admin", row: id } }) });
-    if (!r.ok) return json(req, { error: "gateway_refused" }, 502);
-    await audit(caller.email, "refund_requested", tx.transaction_id, { amount_paise: tx.amount_paise });
-    return json(req, { ok: true, note: "Refund requested. The record updates when the gateway confirms it by webhook." });   // the webhook applies the refund; the page never does
-  }
 
   return json(req, { error: "unknown_action" }, 400);
 }, { admin: true });

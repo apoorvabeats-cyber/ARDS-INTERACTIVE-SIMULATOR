@@ -51,7 +51,7 @@ servePublic(async ({ req, raw }) => {
       const full = refunded >= p.data.amount;
       await db!.from("payment_transactions").update({ refunded_paise: refunded, payment_status: full ? "refunded" : "partially_refunded" }).eq("gateway", "razorpay").eq("transaction_id", ev.paymentId);
       if (full) await applyToSub(userId, "web", ev.purchaseReference ?? "", { type: "refunded" });
-      await notify(userId, "refund", { amountPaise: refunded }); await audit("gateway:razorpay", "refund_recorded", ev.paymentId, { refunded_paise: refunded }); outcomes.push(full ? "refunded" : "partially_refunded");
+      await notify(userId, "reversal", { amountPaise: refunded }); await audit("gateway:razorpay", "reversal_recorded", ev.paymentId, { refunded_paise: refunded }); outcomes.push(full ? "refunded" : "partially_refunded");
     } else {
       const r = await applyToSub(userId, "web", ev.purchaseReference ?? "", ev);
       if (ev.type === "cancelled") await notify(userId, "cancelled", { expiry: r.sub?.expiry_date });

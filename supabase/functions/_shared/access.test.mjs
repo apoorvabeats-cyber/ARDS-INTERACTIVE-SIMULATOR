@@ -155,13 +155,19 @@ test('32 cancelling stops renewals; 33 access lasts until the paid expiry', () =
   assert.equal(resolveEntitlement({ now: T0 + 20 * DAY, config: cfgRow(), subscriptions: [s], trial: { trial_status: 'expired', seconds_used: 900 }, ledgerSeconds: 0 }).access, 'paid');
   assert.equal(resolveEntitlement({ now: T0 + 31 * DAY, config: cfgRow(), subscriptions: [s], trial: { trial_status: 'expired', seconds_used: 900 }, ledgerSeconds: 0 }).access, 'none');
 });
-test('failed renewal enters grace, a halted mandate keeps the paid days, a refund removes access', () => {
+test('failed web renewal never extends access, a halted mandate keeps the paid days, a reversal removes access', () => {
   let s = applyEvent({ sub: null, event: { type: 'payment_captured', paymentId: 'p1', userId: 'u1', purchaseReference: 's', autoRenew: true }, now: T0, cfg: CFG }).sub;
-  const g = applyEvent({ sub: s, event: { type: 'renewal_failed' }, now: T0 + 30 * DAY, cfg: CFG }).sub; assert.equal(g.subscription_status, 'in_grace'); assert.equal(g.grace_until, iso(T0 + 33 * DAY));
-  assert.equal(paidState([g], T0 + 31 * DAY).active, true); assert.equal(paidState([g], T0 + 34 * DAY).active, false);
+  const g = applyEvent({ sub: s, event: { type: 'renewal_failed' }, now: T0 + 30 * DAY, cfg: CFG }).sub;
+  assert.equal(g.subscription_status, 'active'); assert.equal(g.expiry_date, s.expiry_date); assert.equal(g.grace_until, null);   // nothing extended, no web grace
+  assert.equal(paidState([g], T0 + 29 * DAY).active, true); assert.equal(paidState([g], T0 + 31 * DAY).active, false);
   const h = applyEvent({ sub: s, event: { type: 'halted' }, now: T0 + 2 * DAY, cfg: CFG }).sub; assert.equal(h.mandate_status, 'halted'); assert.equal(h.subscription_status, 'active');
   const r = applyEvent({ sub: s, event: { type: 'refunded' }, now: T0 + 2 * DAY, cfg: CFG }).sub; assert.equal(paidState([r], T0 + 2 * DAY + 1).active, false);
   const v = applyEvent({ sub: s, event: { type: 'revoked' }, now: T0 + 2 * DAY, cfg: CFG }).sub; assert.equal(paidState([v], T0 + 2 * DAY + 1).active, false);
+});
+test('store platforms keep their own grace period on a failed renewal', () => {
+  const s = applyEvent({ sub: null, event: { type: 'payment_captured', paymentId: 'g1', userId: 'u1', purchaseReference: 'tok', platform: 'google', expiryMs: T0 + 30 * DAY }, now: T0, cfg: CFG }).sub;
+  const g = applyEvent({ sub: s, event: { type: 'renewal_failed' }, now: T0 + 30 * DAY, cfg: CFG }).sub;
+  assert.equal(g.subscription_status, 'in_grace'); assert.equal(g.grace_until, iso(T0 + 33 * DAY));
 });
 test('a failed first payment grants nothing and a store purchase can be restored', () => {
   const f = applyEvent({ sub: null, event: { type: 'payment_failed', paymentId: 'p1', userId: 'u1', purchaseReference: 'o' }, now: T0, cfg: CFG }).sub; assert.equal(paidState([f], T0).active, false);

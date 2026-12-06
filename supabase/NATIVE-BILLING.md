@@ -21,7 +21,7 @@
 | Server verification, Apple | Implemented: App Store Server API, product, `appAccountToken` binding | n/a | n/a | Issuer id, key id, `.p8` key, bundle id (credentials) |
 | Renewal notifications, Google | Implemented: Pub/Sub push, Google-signed token checked, state re-read from the API | n/a | n/a | Pub/Sub topic and push subscription (configuration) |
 | Renewal notifications, Apple | Implemented: V2 notifications, state re-read from Apple | n/a | n/a | URL set in App Store Connect (configuration) |
-| Cancellation and expiry | Implemented: a cancelled subscription keeps access until its paid expiry; expiry, hold, grace, revoke, refund map to events | account panel shows status | n/a | none |
+| Cancellation and expiry | Implemented: a cancelled subscription keeps access until its paid expiry; expiry, hold, grace, revoke, store-required refund map to events (the app itself offers no refund control; store refunds follow the store's policy) | account panel shows status | n/a | none |
 | Pending purchases (Google pending, Apple Ask to Buy) | Implemented: pending grants nothing | shows a pending message | plugin must report `status:"pending"` | plugin |
 | Account binding | Implemented: rejects a purchase bound to another user | passes `accountId` | **plugin must apply it** (below) | plugin |
 
@@ -66,7 +66,7 @@ The page then calls `verify-google-purchase` or `verify-apple-transaction` and u
 2. Create the two store products and the service credentials; set the secrets listed in `README-access.md` (`GOOGLE_PACKAGE_NAME`, `GOOGLE_SERVICE_ACCOUNT_JSON`, `APPLE_*`; optional `GOOGLE_PRODUCT_ID`, `APPLE_PRODUCT_ID`).
 3. Write and compile the billing plugin to the contract above; test with sandbox accounts.
 4. Point the Pub/Sub push subscription and the App Store notification URL at the two notification functions.
-5. Test: buy, restore on a second device, cancel (access remains until expiry), let it expire, refund, and a purchase made while signed in as another account.
+5. Test: buy, restore on a second device, cancel (access remains until expiry), let it expire, a store-issued refund (done in the store's test tools, not in the app), and a purchase made while signed in as another account.
 
 ## What was fixed while auditing
 

@@ -73,7 +73,7 @@ export async function settleStore(o: { userId: string; platform: "google_play" |
   }
   const { sub } = await applyToSub(o.userId, o.platform, o.ref, { type: m.type, expiryMs: m.expiryMs, autoRenew: m.autoRenew, paymentId: m.orderId });
   await audit(o.actor, "store_event:" + m.type, o.ref, { platform: o.platform });
-  if (m.type === "refunded" || m.type === "revoked") await notify(o.userId, "refund", { amountPaise: cfg.pricePaise });
+  if (m.type === "refunded" || m.type === "revoked") await notify(o.userId, "reversal", { amountPaise: cfg.pricePaise });
   if (m.type === "expired") await notify(o.userId, "expiry");
   return { ok: true, sub };
 }

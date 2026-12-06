@@ -172,7 +172,9 @@ function applyEvent({ sub, seen = new Set(), event, now, cfg }) {
     case "pending": s.subscription_status = s.subscription_status === "active" ? "active" : "pending"; if (s.mandate_status === "none" && event.autoRenew) s.mandate_status = "pending"; return { sub: s };
     case "payment_failed": return { sub: s };                                                          // a failed first payment grants nothing
     case "renewal_failed": {
-      if (s.subscription_status === "active" || s.subscription_status === "in_grace") { s.subscription_status = "in_grace"; s.grace_until = iso(Math.max(exp, nowMs) + cfg.graceDays * DAY); }
+      // Website (Razorpay) renewals: a failed charge never extends access. The paid-through date stays what it was and access ends there.
+      // Google Play and the App Store run their own grace periods under their own policies; their notifications keep that period (in_grace).
+      if (s.platform !== "web" && (s.subscription_status === "active" || s.subscription_status === "in_grace")) { s.subscription_status = "in_grace"; s.grace_until = iso(Math.max(exp, nowMs) + cfg.graceDays * DAY); }
       return { sub: s };
     }
     case "on_hold": if (s.subscription_status !== "refunded" && s.subscription_status !== "revoked") s.subscription_status = "on_hold"; return { sub: s };
@@ -439,16 +441,16 @@ async function emailOf(userId: string): Promise<string> {
   return data?.user?.email ?? "";
 }
 
-async function notify(userId: string, kind: "success" | "failed" | "refund" | "cancelled" | "expiry" | "renewal_failed", o: { amountPaise?: number; expiry?: string | null; ref?: string | null } = {}) {
+async function notify(userId: string, kind: "success" | "failed" | "reversal" | "cancelled" | "expiry" | "renewal_failed", o: { amountPaise?: number; expiry?: string | null; ref?: string | null } = {}) {
   const to = await emailOf(userId); if (!to) return;
   const exp = o.expiry ? new Date(o.expiry).toISOString().slice(0, 10) : "";
   const T: Record<string, [string, string]> = {
     success: ["Payment received: Critical Care Universe", `Thank you. We received ${rupees(o.amountPaise ?? 0)}. Your access runs until ${exp}. Your receipt is in the app under Subscription.`],
     failed: ["Payment not completed: Critical Care Universe", "Your payment could not be completed and no charge was kept. You can try again from the app."],
-    refund: ["Refund processed: Critical Care Universe", `A refund of ${rupees(o.amountPaise ?? 0)} was issued to your original payment method. It can take several working days to appear.`],
+    reversal: ["Payment reversed: Critical Care Universe", `A reversal of ${rupees(o.amountPaise ?? 0)} was recorded on your payment by your payment provider or the app store, under its rules. Access linked to that payment has ended. Write to support if you have questions.`],
     cancelled: ["Auto-renewal cancelled: Critical Care Universe", `Auto-renewal is off, so you will not be charged again. Your access continues until ${exp}.`],
     expiry: ["Your Critical Care Universe access has ended", "Your paid period has ended. You can subscribe again at any time from the app. Your account and data are kept."],
-    renewal_failed: ["Renewal payment failed: Critical Care Universe", `We could not collect your renewal. Access continues until ${exp} while the payment is retried. Please check your payment method.`],
+    renewal_failed: ["Renewal payment failed: Critical Care Universe", `We could not collect your renewal payment, so your access has not been extended. It continues until ${exp} and then ends unless a payment succeeds. Please check your payment method, or buy another month from the app.`],
   };
   const [s, b] = T[kind]; await sendMail(to, s, `<p>${b}</p><p>Critical Care Universe</p>`);
 }
@@ -540,7 +542,7 @@ async function settleStore(o: { userId: string; platform: "google_play" | "apple
   }
   const { sub } = await applyToSub(o.userId, o.platform, o.ref, { type: m.type, expiryMs: m.expiryMs, autoRenew: m.autoRenew, paymentId: m.orderId });
   await audit(o.actor, "store_event:" + m.type, o.ref, { platform: o.platform });
-  if (m.type === "refunded" || m.type === "revoked") await notify(o.userId, "refund", { amountPaise: cfg.pricePaise });
+  if (m.type === "refunded" || m.type === "revoked") await notify(o.userId, "reversal", { amountPaise: cfg.pricePaise });
   if (m.type === "expired") await notify(o.userId, "expiry");
   return { ok: true, sub };
 }

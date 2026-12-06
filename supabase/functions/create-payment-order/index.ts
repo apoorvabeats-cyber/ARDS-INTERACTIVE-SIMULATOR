@@ -19,6 +19,14 @@ serve(async ({ req, caller, body }) => {
   const { data: web } = await db!.from("user_subscriptions").select("mandate_status,auto_renew_status,expiry_date").eq("user_id", caller.id).eq("platform", "web").maybeSingle();
   if (web && web.mandate_status === "active" && web.auto_renew_status) return json(req, { error: "auto_renew_already_active" }, 409);     // cancel it first; no double billing
 
+  // No duplicate purchases: a capture in the last 2 minutes is refused (the first one is probably still being applied); an unpaid order opened in the last 15 minutes is reused.
+  // A manual purchase at any other time is allowed, and the month is added after the current paid-through date (never overlapping or lost).
+  const since = (m: number) => new Date(Date.now() - m * 60000).toISOString();
+  const { data: recent } = await db!.from("payment_transactions").select("order_id,payment_status,created_at").eq("user_id", caller.id).eq("gateway", "razorpay").gte("created_at", since(15)).order("created_at", { ascending: false }).limit(5);
+  if ((recent ?? []).some((t: any) => t.payment_status === "captured" && Date.parse(t.created_at) > Date.now() - 2 * 60000)) return json(req, { error: "recent_payment" }, 409);
+  const open = mode === "one_time" ? (recent ?? []).find((t: any) => t.payment_status === "created" && String(t.order_id).startsWith("order_")) : null;
+  if (open) return json(req, { mode, key_id: keyId, order_id: open.order_id, amount: cfg.pricePaise, currency: "INR", name: "Critical Care Universe", description: "CCU monthly access (one month, no auto-renewal)", prefill_email: caller.email });
+
   const notes = { user_id: caller.id, plan_id: cfg.planId, mode };
   if (mode === "one_time") {
     const r = await razorpay("/orders", "POST", { amount: cfg.pricePaise, currency: "INR", receipt: ("ccu_" + crypto.randomUUID().replace(/-/g, "")).slice(0, 40), notes });
@@ -31,5 +39,5 @@ serve(async ({ req, caller, body }) => {
   const r = await razorpay("/subscriptions", "POST", { plan_id: planRef, total_count: 120, quantity: 1, customer_notify: 1, notes });
   if (!r.ok || !r.data?.id) return json(req, { error: "gateway_error" }, 502);
   await recordAttempt(caller.id, "razorpay", r.data.id, cfg.pricePaise, cfg.planId);
-  return json(req, { mode, key_id: keyId, subscription_id: r.data.id, amount: cfg.pricePaise, currency: "INR", name: "Critical Care Universe", description: "CCU monthly access, renews every month until you cancel", prefill_email: caller.email });
+  return json(req, { mode, key_id: keyId, subscription_id: r.data.id, amount: cfg.pricePaise, currency: "INR", name: "Critical Care Universe", description: "CCU monthly access, renews every month until you turn auto-renewal off", prefill_email: caller.email });
 });

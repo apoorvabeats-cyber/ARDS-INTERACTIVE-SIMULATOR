@@ -73,16 +73,16 @@ export async function emailOf(userId: string): Promise<string> {
   return data?.user?.email ?? "";
 }
 
-export async function notify(userId: string, kind: "success" | "failed" | "refund" | "cancelled" | "expiry" | "renewal_failed", o: { amountPaise?: number; expiry?: string | null; ref?: string | null } = {}) {
+export async function notify(userId: string, kind: "success" | "failed" | "reversal" | "cancelled" | "expiry" | "renewal_failed", o: { amountPaise?: number; expiry?: string | null; ref?: string | null } = {}) {
   const to = await emailOf(userId); if (!to) return;
   const exp = o.expiry ? new Date(o.expiry).toISOString().slice(0, 10) : "";
   const T: Record<string, [string, string]> = {
     success: ["Payment received: Critical Care Universe", `Thank you. We received ${rupees(o.amountPaise ?? 0)}. Your access runs until ${exp}. Your receipt is in the app under Subscription.`],
     failed: ["Payment not completed: Critical Care Universe", "Your payment could not be completed and no charge was kept. You can try again from the app."],
-    refund: ["Refund processed: Critical Care Universe", `A refund of ${rupees(o.amountPaise ?? 0)} was issued to your original payment method. It can take several working days to appear.`],
+    reversal: ["Payment reversed: Critical Care Universe", `A reversal of ${rupees(o.amountPaise ?? 0)} was recorded on your payment by your payment provider or the app store, under its rules. Access linked to that payment has ended. Write to support if you have questions.`],
     cancelled: ["Auto-renewal cancelled: Critical Care Universe", `Auto-renewal is off, so you will not be charged again. Your access continues until ${exp}.`],
     expiry: ["Your Critical Care Universe access has ended", "Your paid period has ended. You can subscribe again at any time from the app. Your account and data are kept."],
-    renewal_failed: ["Renewal payment failed: Critical Care Universe", `We could not collect your renewal. Access continues until ${exp} while the payment is retried. Please check your payment method.`],
+    renewal_failed: ["Renewal payment failed: Critical Care Universe", `We could not collect your renewal payment, so your access has not been extended. It continues until ${exp} and then ends unless a payment succeeds. Please check your payment method, or buy another month from the app.`],
   };
   const [s, b] = T[kind]; await sendMail(to, s, `<p>${b}</p><p>Critical Care Universe</p>`);
 }

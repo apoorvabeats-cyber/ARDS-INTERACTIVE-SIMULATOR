@@ -51,6 +51,7 @@ class Fake:
         self.since = time.time()
         self.down = False
         self.asset_missing = False
+        self.sub = None
 
     def left(self):
         """Seconds left, counted down like the server does while the trial is running."""
@@ -63,7 +64,7 @@ class Fake:
                  "remainingSeconds": rem, "limitSeconds": 900, "running": self.running, "eligible": a == "trial"}
         return {"ok": True, "access": a, "reason": self.reason or {"trial": "free_trial", "paid": "subscription", "beta": "beta", "none": "trial_expired"}[a],
                 "subscriptionRequired": a == "none", "paid": {"active": True, "expiresAt": "2027-01-05T00:00:00Z", "platform": "web"} if a == "paid" else None,
-                "beta": {"entitled": a == "beta", "approved": a == "beta", "closing": self.closing}, "trial": trial, "plan": PLAN, "serverTime": "2026-12-06T00:00:00Z"}
+                "beta": {"entitled": a == "beta", "approved": a == "beta", "closing": self.closing}, "trial": trial, "plan": PLAN, "serverTime": "2026-12-06T00:00:00Z", **({"subscription": self.sub} if self.sub else {})}
 
     def names(self):
         return [c[0] for c in self.calls]
@@ -336,6 +337,66 @@ def t11_subscribe_screen_has_one_plan_one_price_and_a_sign_out(pw):
     assert p.evaluate("!!document.querySelector('.ca-wall #caOut')"), "Sign Out button"
     assert p.evaluate("document.querySelector('input[value=one_time]').checked") and not p.evaluate("document.querySelector('input[value=auto_renew]').checked"), "auto-renew is off by default"
     assert p.evaluate("document.querySelector('#caConsentRow').hidden"), "the auto-renew authorisation only appears once auto-renew is chosen"
+    e.close()
+
+
+POLICY = ("Your subscription provides premium access for one month from successful activation. Auto-renewal is optional and requires your explicit consent. "
+          "If you disable auto-renewal, your existing access continues until the current subscription expires. You can manually purchase another month at any time. "
+          "Subscription payments are non-refundable except where a refund or reversal is required by applicable law, payment-provider rules or app-store policies.")
+
+
+@scenario
+def t11b_subscribe_screen_shows_the_policy_and_no_refund_promise(pw):
+    f, e, p = wall_env(pw)
+    t = p.evaluate("document.querySelector('.ca-wall').innerText")
+    assert " ".join(t.split()).find(POLICY) >= 0, t
+    assert "CCU Monthly Subscription" in t and "₹580" in t, t
+    for bad in ["cancel any time", "cancel anytime", "money back", "full refund", "partial refund", "request a refund", "get a refund"]:
+        assert bad not in t.lower(), bad
+    e.close()
+
+
+def account_text(pw, **kw):
+    f = Fake(access="paid", **kw); e = Env(pw, f); p = e.open("home/index.html"); sleep(1.0)
+    p.evaluate("window.ccuAccess.openAccount()"); e.wait("!!document.querySelector('.ca-wall #caPolicy')")
+    return f, e, p, " ".join(p.evaluate("document.querySelector('.ca-wall').innerText").split())
+
+
+@scenario
+def t11c_account_panel_shows_paid_through_auto_renew_status_and_policy_only(pw):
+    f, e, p, t = account_text(pw, )
+    assert "CCU Monthly Subscription" in t and "₹580/month" in t, t
+    assert "Paid through" in t and "Auto-renewal Off" in t, t
+    assert POLICY in t, t
+    assert "Buy another month" in t, "manual renewal is always available on the website"
+    assert "turn off automatic renewal" not in t.lower(), "nothing to turn off when it is off"
+    for bad in ["refund this", "request a refund", "cancel and refund", "money back"]:
+        assert bad not in t.lower(), bad
+    assert p.evaluate("!document.querySelector('.ca-wall [data-refund], .ca-wall #caRefund')")
+    e.close()
+
+
+@scenario
+def t11d_turning_auto_renew_off_keeps_the_paid_through_date_on_screen(pw):
+    f = Fake(access="paid"); f.sub = {"platform": "web", "status": "active", "expiry": "2027-01-05T00:00:00Z", "autoRenew": True, "mandate": "active"}
+    e = Env(pw, f); p = e.open("home/index.html"); sleep(1.0)
+    p.evaluate("window.ccuAccess.openAccount()"); e.wait("!!document.querySelector('.ca-wall #caCancel')")
+    t = " ".join(p.evaluate("document.querySelector('.ca-wall').innerText").split())
+    assert "Auto-renewal On" in t and "Paid through" in t and "Turn off automatic renewal" in t, t
+    p.on("dialog", lambda d: d.accept())
+    p.locator("#caCancel").click(); e.wait("document.querySelector('.ca-wall .ca-msg.ok') && !document.querySelector('.ca-wall .ca-msg.ok').hidden")
+    assert f.count("cancel-auto-renew") == 1
+    assert "Access continues until" in p.evaluate("document.querySelector('.ca-wall .ca-msg.ok').innerText")
+    e.close()
+
+
+@scenario
+def t11e_expired_user_sees_last_paid_date_and_can_buy_another_month(pw):
+    f = Fake(access="none"); f.sub = {"platform": "web", "status": "expired", "expiry": "2026-11-20T00:00:00Z", "autoRenew": False, "mandate": "none"}
+    e = Env(pw, f); p = e.open("home/index.html"); e.wait("!!document.querySelector('.ca-wall')")
+    p.evaluate("window.ccuAccess.openAccount()"); e.wait("!!document.querySelector('.ca-wall #caPolicy')")
+    t = " ".join(p.evaluate("document.querySelector('.ca-wall').innerText").split())
+    assert "Last paid through" in t and "Auto-renewal Off" in t and "Subscribe" in t, t
     e.close()
 
 
