@@ -1,6 +1,6 @@
 # Staging hardening migrations (applied to ccu-staging only, in this order)
 
-Project `ccu-staging` (`thxwbxibircmllyowvzl`). **Not applied to production.** A status line inside an older file (for example "PROPOSAL") predates its application. The files are kept unchanged from the local originals that were applied; **provenance differs by file (see "Provenance" below)**.
+Project `ccu-staging` (`thxwbxibircmllyowvzl`). **Not applied to production.** A status line inside an older file (for example "PROPOSAL") predates its application. The files are kept unchanged from the local originals that were applied; **what was verified differs by file (see "Provenance" below)**.
 Apply after `ccu-access-migration.sql`, `ccu-payment-integrity-migration.sql` and `ccu-razorpay-environment-isolation.sql`. `tests/db/harness.mjs` applies them in this order (`HARDENING`).
 
 | staging migration | file | finding | SHA-256 |
@@ -17,7 +17,10 @@ Not included and still open: F-H (invoice-cycle lookup in `payflow.mjs`, deferre
 
 ## Provenance of the four files (what was and was not verified)
 - `ccu-replay-order-fg.sql` (F-G) and `ccu-search-path-fix.sql` (search_path): hashes were checked against the hashes approved for ccu-staging.
-- `ccu-config-column-privileges.sql` (F-B) and `ccu-helper-function-privileges.sql` (F-C): compared against the local originals only. Their hashes were **not independently reread from staging**, so this PR does not claim that all four files were byte-verified against staging.
+- `ccu-config-column-privileges.sql` (F-B) and `ccu-helper-function-privileges.sql` (F-C): **confirmed against staging, read-only, 7 Dec 2026 (IST).** The statement text stored in the `ccu-staging` migration history (`supabase_migrations.schema_migrations`) was hashed and compared with these files:
+  - F-B (`staging_08`, version `20261207112213`): stored `505f289e9f7c250e4ccece8f60ca244227ba0447355111d40056b2fd91d925a7`, 1,874 characters, one statement. Identical to the repo file (same hash, same length).
+  - F-C (`staging_09`, version `20261207112313`): stored `bf6b00c2ba33d040157a0870813f4fbb2b3d1e1af732cf2311f17f23cdd25944`, 1,885 characters, one statement. Identical to the repo file (same hash, same length).
+- Not claimed: F-G and search_path were checked against their approved hashes, not by this stored-statement comparison. This check says nothing about production.
 - All tests in this PR are local (embedded PostgreSQL, fake Razorpay). None is staging or real-provider verification.
 
 ## F-G is a partial correction
