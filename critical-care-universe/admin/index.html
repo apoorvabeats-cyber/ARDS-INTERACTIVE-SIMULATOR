@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex,nofollow">
 <link rel="icon" type="image/png" sizes="32x32" href="../brand/icons/favicon-32-v2.png">
 <link rel="apple-touch-icon" sizes="180x180" href="../brand/icons/icon-180-v2.png">
-<title>Beta access admin · Critical Care Universe</title>
+<title>Admin · Critical Care Universe</title>
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;min-height:100%;background:#05070c;color:#f3efe6;font:15px/1.45 Figtree,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -50,6 +50,20 @@ button:disabled{opacity:.5;cursor:progress}
 .lnk{background:none;border:0;color:#7fd4e6;text-decoration:underline;min-height:36px;padding:0 4px;font-weight:600}
 @media(max-width:560px){.u{grid-template-columns:1fr}.act button{flex:1}}
 #login{max-width:400px;margin:9vh auto 0}
+.wrap{max-width:980px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:9px;margin:0 0 14px}
+.tile{padding:11px 12px;border-radius:12px;background:rgba(4,9,15,.55);border:1px solid rgba(190,220,250,.16)}
+.tile b{display:block;font-size:22px;letter-spacing:.01em}.tile span{font-size:11.5px;color:#8fc9d8;letter-spacing:.1em;text-transform:uppercase}
+h2{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:#8fc9d8;margin:16px 0 8px}
+select,textarea{width:100%;min-height:46px;padding:10px 13px;border-radius:11px;border:1px solid rgba(190,220,250,.28);background:rgba(4,9,15,.7);color:#f3efe6;font:500 15px Figtree,sans-serif;outline:0}
+textarea{min-height:96px;resize:vertical}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 12px}
+.ck{display:flex;gap:10px;align-items:center;min-height:42px}.ck input{width:22px;min-height:22px;height:22px}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}.tbl th{text-align:left;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:#8fc9d8;padding:6px 8px;border-bottom:1px solid rgba(190,220,250,.2)}
+.tbl td{padding:8px;border-bottom:1px solid rgba(190,220,250,.1);vertical-align:top;word-break:break-word}.tblw{overflow-x:auto}
+.st.captured,.st.active{background:rgba(60,220,150,.15);color:#7be0a8;border:1px solid rgba(90,230,170,.5)}.st.failed,.st.expired{background:rgba(255,92,92,.14);color:#ff9a9a;border:1px solid rgba(255,120,120,.5)}.st.refunded,.st.partially_refunded,.st.created,.st.paused,.st.running{background:rgba(255,207,92,.15);color:#ffcf5c;border:1px solid rgba(255,207,92,.5)}
+.main{margin:0 0 12px}.note{font-size:12.5px;color:#8a94a0;margin:8px 0 0}
+
 </style>
 </head>
 <body>
@@ -70,12 +84,26 @@ button:disabled{opacity:.5;cursor:progress}
 
   <div id="dash" hidden>
     <div class="top">
-      <div><h1>Beta access</h1><p class="sub" style="margin:0">Approve or reject people who asked to join.</p></div>
+      <div><h1>Admin</h1><p class="sub" style="margin:0">Beta, free trials, subscriptions and payments.</p></div>
       <div style="text-align:right"><div class="who" id="me"></div><button class="lnk" id="so" type="button">Sign out</button></div>
     </div>
     <div style="height:12px"></div>
+    <div class="msg" id="legacyNote" hidden>The new admin-access function is not deployed yet, so only beta-doctor approvals are available (through admin-beta). Trials, payments and programme settings appear once it is deployed.</div>
     <div class="msg err" id="dmsg" hidden role="alert"></div>
-    <div class="card">
+    <div class="msg info" id="dok" hidden role="status"></div>
+    <div class="tabs main" id="sections">
+      <button type="button" data-s="overview" class="on">Overview</button>
+      <button type="button" data-s="beta">Beta doctors</button>
+      <button type="button" data-s="program">Beta programme</button>
+      <button type="button" data-s="trials">Free trials</button>
+      <button type="button" data-s="money">Payments</button>
+      <button type="button" data-s="pay">Fix a payment</button>
+      <button type="button" data-s="mand">Auto-renewals</button>
+    </div>
+
+    <section class="card" id="s-overview"><div class="tiles" id="tiles"></div><h2>Upcoming renewals</h2><div class="tblw" id="renewals"></div></section>
+
+    <section class="card" id="s-beta" hidden>
       <div class="bar">
         <div class="tabs" id="tabs">
           <button type="button" data-f="pending" class="on">Pending</button>
@@ -88,7 +116,76 @@ button:disabled{opacity:.5;cursor:progress}
         <button type="button" id="rf">Refresh</button>
       </div>
       <div class="list" id="list" aria-live="polite"></div>
-    </div>
+      <p class="note">Approval records are never deleted when the beta is switched off. You cannot change your own access here.</p>
+    </section>
+
+    <section class="card" id="s-program" hidden>
+      <h2 style="margin-top:0">Beta programme</h2>
+      <div class="grid">
+        <div class="f"><label>Programme</label><div class="ck"><input type="checkbox" id="pa"><span id="paT">Beta is ON</span></div></div>
+        <div class="f"><label for="pm">Who gets beta access</label><select id="pm"><option value="open">Open: every approved doctor</option><option value="selected">Selected: approved and chosen doctors only</option><option value="closed">Closed: nobody</option></select></div>
+        <div class="f"><label for="ps">Start date</label><input id="ps" type="datetime-local"></div>
+        <div class="f"><label for="pe">End date</label><input id="pe" type="datetime-local"></div>
+        <div class="f"><label for="pc">Scheduled closure (server time)</label><input id="pc" type="datetime-local"></div>
+      </div>
+      <div class="f"><label for="pn">Closure announcement ([date] becomes the closure date)</label><textarea id="pn" maxlength="1000"></textarea></div>
+      <div class="bar"><button class="pri" id="psave" type="button" style="width:auto;padding:0 22px">Save beta settings</button><button type="button" id="preact">Reactivate beta (open, no end date)</button></div>
+      <h2>Subscription price</h2>
+      <div class="grid"><div class="f"><label>CCU Monthly, per month (read only)</label><div id="ppView" style="font-weight:600;padding:10px 0">...</div></div></div>
+      <p class="note">The price is fixed to the plan version that Razorpay bills (and that existing subscribers renew under). It cannot be edited here, so it can never drift away from the Razorpay plan. A change needs a new plan version and a matching Razorpay plan, set up by the operator in SQL.</p>
+    </section>
+
+    <section class="card" id="s-trials" hidden><div class="tblw" id="trialsTbl"></div><p class="note">Seconds are counted by the server. This list shows the most recently active accounts.</p></section>
+
+    <section class="card" id="s-money" hidden>
+      <div class="grid">
+        <div class="f"><label for="te">User email</label><input id="te" type="search" autocapitalize="off"></div>
+        <div class="f"><label for="tt">Transaction or order id</label><input id="tt" type="search" autocapitalize="off"></div>
+        <div class="f"><label for="tf">From</label><input id="tf" type="date"></div>
+        <div class="f"><label for="tto">To</label><input id="tto" type="date"></div>
+        <div class="f"><label for="ta">Amount (rupees)</label><input id="ta" type="number" min="0" step="1" inputmode="numeric"></div>
+        <div class="f"><label for="tst">Status</label><select id="tst"><option value="">Any</option><option>captured</option><option>failed</option><option>created</option><option value="refunded">reversed (provider or store)</option><option value="partially_refunded">partly reversed</option></select></div>
+      </div>
+      <button class="pri" id="tsearch" type="button" style="width:auto;padding:0 22px">Search</button>
+      <div class="tblw" id="txTbl" style="margin-top:12px"></div>
+      <p class="note">Card details are never stored: only the last four digits and network. Subscription payments are non-refundable. This page cannot issue refunds. Reversals and chargebacks that the payment provider or an app store requires arrive by webhook and are shown here for reconciliation.</p>
+    </section>
+
+    <section class="card" id="s-pay" hidden>
+      <h2 style="margin-top:0">Payments that need attention</h2>
+      <div class="tblw" id="payList"></div>
+      <h2>Inspect or fix one payment</h2>
+      <div class="grid">
+        <div class="f"><label for="pid">Razorpay payment id (pay_...)</label><input id="pid" type="search" autocapitalize="off" autocomplete="off"></div>
+        <div class="f"><label for="prs">Reason (required, at least 10 characters; saved in the audit log with your email)</label><input id="prs" type="text" maxlength="300" autocomplete="off"></div>
+      </div>
+      <div class="bar">
+        <button type="button" id="pinsp">Inspect</button>
+        <button type="button" id="prec">Apply a captured payment that has no access</button>
+        <button type="button" id="prev">Record the provider's refunds on this payment (needs Razorpay to list a refund; nothing is invented)</button>
+      </div>
+      <div class="grid">
+        <div class="f"><label for="uid">Account id (user id) to recalculate</label><input id="uid" type="search" autocapitalize="off" autocomplete="off"></div>
+        <div class="f"><label for="did">Razorpay dispute id (disp_...) to re-read</label><input id="did" type="search" autocapitalize="off" autocomplete="off"></div>
+      </div>
+      <div class="bar"><button type="button" id="urec">Recalculate access from the payment ledger</button><button type="button" id="drf">Re-read this dispute from Razorpay</button><button type="button" id="mcl">End extra auto-renewal mandates at Razorpay</button></div>
+      <div class="bar"><button type="button" id="mrec">Reconcile migrated auto-renewals (reads Razorpay, changes nothing there)</button><button type="button" id="fvoid">Stop preserving this account's pre-migration paid-through date</button><button type="button" id="mrep">Show the migration report</button></div>
+      <pre id="payOut" style="white-space:pre-wrap;word-break:break-word;font-size:12px"></pre>
+      <p class="note">Each button needs a reason and records your email, the time, the payment and the account. None of them can grant access that no verified payment supports, and none refunds money. Reversals and chargebacks arrive from Razorpay automatically.</p>
+    </section>
+
+    <section class="card" id="s-mand" hidden>
+      <h2 style="margin-top:0">Auto-renewals that are not yet verified</h2>
+      <p class="note" style="margin-top:0">Each row is an auto-renewal carried over from older records. Nothing here is treated as active or cancelled until Razorpay says so. "Not found" is never taken to mean cancelled: it can also mean the wrong Razorpay key or the wrong test/live mode.</p>
+      <div class="f"><label for="mrs">Reason (required, at least 10 characters; saved with your email, the time and Razorpay's answer)</label><input id="mrs" type="text" maxlength="300" autocomplete="off"></div>
+      <div class="tblw" id="mTbl"></div>
+      <h2>Recent administrator actions</h2>
+      <div class="tblw" id="auTbl"></div>
+      <h2>Store purchases (Google Play, App Store)</h2>
+      <div class="tblw" id="stTbl"></div>
+      <div class="bar"><button type="button" id="strc">Ask Google again for orders without a verified price (read only)</button></div>
+      <p class="note">Verify only reads from Razorpay. Cancel asks Razorpay to stop the renewal at the end of the paid month and is recorded as done only when Razorpay confirms. No button here refunds money.</p>
+    </section>
   </div>
 
   <div id="fatal" class="card" hidden style="margin-top:10vh"></div>
@@ -99,47 +196,111 @@ button:disabled{opacity:.5;cursor:progress}
 <script>
 (function () {
   "use strict";
-  /* Security: this page only holds the PUBLIC url + anon key. Every approve/reject goes to the Edge Function, which re-checks
-     the caller's token and the ADMIN_EMAILS allow-list on the server. Hiding this page proves nothing; the server decides. */
+  /* Security: this page only holds the PUBLIC url + anon key. Every action goes to an Edge Function, which re-checks the caller's token and
+     the ADMIN_EMAILS allow-list on the server. Hiding this page proves nothing; the server decides. */
   var C = window.CCU_AUTH_CONFIG || {}, $ = function (id) { return document.getElementById(id); };
-  var users = [], filter = "pending", sb;
+  var users = [], filter = "pending", sb, cfg = null, me = "", section = "overview";
+  var DEFAULT_NOTE = "Thank you for being part of the Critical Care Universe beta programme. Your feedback has helped us improve the platform. Beta access will conclude on [date]. Continued access after this date will require an active subscription.";
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function fatal(t) { $("login").hidden = $("dash").hidden = true; var f = $("fatal"); f.hidden = false; f.innerHTML = "<h1>Not configured</h1><p class='sub'>" + esc(t) + "</p>"; }
   if (!C.supabaseUrl || /PASTE_YOUR/.test(C.supabaseUrl + C.supabaseAnonKey) || !window.supabase) { fatal("Fill in critical-care-universe/auth/config.js first."); return; }
   try { var p = JSON.parse(atob(C.supabaseAnonKey.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))); if (p.role === "service_role") { fatal("config.js holds a service_role key. Remove it now and rotate that key in Supabase."); return; } } catch (e) {}
   sb = window.supabase.createClient(C.supabaseUrl.replace(/\/$/, ""), C.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: "ccu-beta-auth" } });
 
-  async function call(body) {
+  /* The new admin-access function may not be deployed yet (the site updates first). Then only the two beta-doctor actions work, through the existing admin-beta function. */
+  var legacyOnly = false, LEGACY = { list_users: function () { return { action: "list" }; }, set_beta: function (b) { return { action: "set", user_id: b.user_id, status: b.status }; } };
+  async function post(fnName, body) {
     var g = await sb.auth.getSession(), s = g.data && g.data.session;
     if (!s) throw { status: 401 };
-    var r = await fetch(C.supabaseUrl.replace(/\/$/, "") + "/functions/v1/" + (C.adminFunction || "admin-beta"), {
+    var r = await fetch(C.supabaseUrl.replace(/\/$/, "") + "/functions/v1/" + fnName, {
       method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + s.access_token, "apikey": C.supabaseAnonKey }, body: JSON.stringify(body)
     });
     var j = {}; try { j = await r.json(); } catch (e) {}
     if (!r.ok) throw { status: r.status, data: j };
     return j;
   }
+  async function call(body) {
+    if (!legacyOnly) {
+      try { return await post(C.accessAdminFunction || "admin-access", body); }
+      catch (e) { if (e.status !== 404 || !LEGACY[body.action]) throw e; legacyOnly = true; section = "beta"; var n = $("legacyNote"); if (n) n.hidden = false; }
+    }
+    var m = LEGACY[body.action]; if (!m) throw { status: 404, data: { error: "not_deployed" } };
+    return post(C.adminFunction || "admin-beta", m(body));
+  }
   function showLogin(msg) { $("dash").hidden = true; $("login").hidden = false; var m = $("lmsg"); m.hidden = !msg; m.textContent = msg || ""; }
   function dmsg(t) { var m = $("dmsg"); m.hidden = !t; m.textContent = t || ""; }
-  function fmt(d) { try { return new Date(d).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); } catch (e) { return d; } }
+  function dok(t) { var m = $("dok"); m.hidden = !t; m.textContent = t || ""; }
+  function fmt(d) { if (!d) return ""; try { return new Date(d).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); } catch (e) { return d; } }
+  function inr(paise) { var r = (paise || 0) / 100; return "\u20b9" + (r % 1 ? r.toFixed(2) : r.toLocaleString("en-IN")); }
+  function mmss(n) { n = Math.max(0, n | 0); return Math.floor(n / 60) + ":" + ("0" + (n % 60)).slice(-2); }
+  function toLocal(iso) { if (!iso) return ""; var d = new Date(iso); if (isNaN(d)) return ""; var o = d.getTimezoneOffset() * 60000; return new Date(d.getTime() - o).toISOString().slice(0, 16); }
+  function fromLocal(v) { return v ? new Date(v).toISOString() : null; }
+  function failMsg(e, what) { return e.data && e.data.error === "not_deployed" ? "This part needs the admin-access function, which is not deployed yet. Beta approvals still work." : e.status === 403 ? "Not allowed: your account is not an administrator." : e.data && e.data.error === "cannot_change_own_access" ? "You cannot change your own access. Ask another administrator." : "Could not " + what + ". Check that the admin-access function is deployed."; }
+  function emailOf(id) { for (var i = 0; i < users.length; i++) if (users[i].user_id === id) return users[i].email; return id ? id.slice(0, 8) + "\u2026" : ""; }
+  function table(heads, rows) { return rows.length ? '<table class="tbl"><thead><tr>' + heads.map(function (h) { return "<th>" + esc(h) + "</th>"; }).join("") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table>" : '<div class="empty">Nothing to show.</div>'; }
 
-  function paint() {
+  /* ---- sections ---- */
+  async function loadUsers() { var j = await call({ action: "list_users" }); users = j.users || []; me = (j.me || "").toLowerCase(); $("me").textContent = j.me || ""; return j; }
+  function paintBeta() {
     var q = $("q").value.trim().toLowerCase();
     var rows = users.filter(function (u) { return (filter === "all" || u.access_status === filter) && (!q || (u.email || "").toLowerCase().indexOf(q) >= 0); });
     var counts = { pending: 0, approved: 0, rejected: 0 }; users.forEach(function (u) { counts[u.access_status] = (counts[u.access_status] || 0) + 1; });
     Array.prototype.forEach.call($("tabs").children, function (b) { var f = b.getAttribute("data-f"); b.classList.toggle("on", f === filter); b.innerHTML = b.textContent.replace(/\s*\(\d+\)$/, "") + '<span class="cnt">(' + (f === "all" ? users.length : counts[f] || 0) + ")</span>"; });
     $("list").innerHTML = rows.length ? rows.map(function (u) {
-      return '<div class="u" data-id="' + esc(u.user_id) + '"><div><span class="em">' + esc(u.email) + '</span><span class="st ' + esc(u.access_status) + '">' + esc(u.access_status) + '</span><div class="dt">Signed up ' + esc(fmt(u.created_at)) + '</div></div>' +
-        '<div class="act">' + (u.access_status !== "approved" ? '<button class="ok" data-s="approved" type="button">Approve</button>' : "") + (u.access_status !== "rejected" ? '<button class="no" data-s="rejected" type="button">Reject</button>' : "") + '</div></div>';
+      var self = (u.email || "").toLowerCase() === me;
+      return '<div class="u" data-id="' + esc(u.user_id) + '"><div><span class="em">' + esc(u.email) + '</span><span class="st ' + esc(u.access_status) + '">' + esc(u.access_status) + '</span>' + (u.beta_selected ? '<span class="st approved">selected</span>' : "") + '<div class="dt">Signed up ' + esc(fmt(u.created_at)) + (self ? " &middot; this is you" : "") + '</div></div>' +
+        '<div class="act">' + (self ? "" : (u.access_status !== "approved" ? '<button class="ok" data-s="approved" type="button">Approve</button>' : "") + (u.access_status !== "rejected" ? '<button class="no" data-s="rejected" type="button">Revoke</button>' : "") + (u.access_status === "approved" ? '<button data-sel="' + (u.beta_selected ? "0" : "1") + '" type="button">' + (u.beta_selected ? "Unselect" : "Select") + "</button>" : "")) + '</div></div>';
     }).join("") : '<div class="empty">' + (users.length ? "No one matches this view." : "No sign-ups yet.") + "</div>";
   }
-  async function load() {
+  async function loadOverview() {
+    var d = await call({ action: "dashboard" }); cfg = d.config;
+    var t = function (n, l) { return '<div class="tile"><b>' + esc(n) + "</b><span>" + esc(l) + "</span></div>"; };
+    $("tiles").innerHTML = t(d.beta.programActive ? "ON" : "OFF", "Beta programme (" + (d.beta.mode || "") + ")") + t(d.beta.approved, "Beta approved") + t(d.beta.selected, "Beta selected") + t(d.beta.pending, "Beta pending") + t(d.beta.entitledNow, "Beta entitled now") + (d.beta.closure ? t(fmt(d.beta.closure), "Beta closes") : "") +
+      t(d.trials.running, "Trials running") + t(d.trials.paused, "Trials paused") + t(d.trials.expired, "Trials expired") +
+      t(d.subscriptions.active, "Active subscribers") + t(d.subscriptions.expired, "Expired") + t(d.subscriptions.cancelledAutoRenewals, "Auto-renew cancelled") + t(d.subscriptions.refundedOrRevoked, "Reversed or revoked") +
+      t(inr(d.payments.revenuePaise), "Revenue, net of reversals") + t(d.payments.successful, "Successful payments") + t(d.payments.failed, "Failed") + t(d.payments.pending, "Pending") + t(d.payments.refunds, "Reversals");
+    $("renewals").innerHTML = table(["Renews / ends", "Billing", "Mandate"], (d.subscriptions.upcomingRenewals || []).map(function (r) { return "<tr><td>" + esc(fmt(r.expiry_date)) + "</td><td>" + esc(r.platform) + "</td><td>" + esc(r.mandate_status) + "</td></tr>"; }));
+    window.__trials = d.trials.recent || [];
+  }
+  function paintProgram() {
+    if (!cfg) return;
+    $("pa").checked = !!cfg.beta_program_active; $("paT").textContent = cfg.beta_program_active ? "Beta is ON" : "Beta is OFF"; $("pm").value = cfg.beta_access_mode;
+    $("ps").value = toLocal(cfg.beta_start_date); $("pe").value = toLocal(cfg.beta_end_date); $("pc").value = toLocal(cfg.beta_shutdown_effective_at);
+    $("pn").value = cfg.beta_shutdown_message || DEFAULT_NOTE; $("ppView").textContent = inr(cfg.plan_price_paise || 58000) + " per month";
+  }
+  async function saveConfig(c, ok) {
+    try { var j = await call({ action: "set_config", config: c }); cfg = j.config; paintProgram(); dmsg(""); dok(ok); } catch (e) { dok(""); dmsg(failMsg(e, "save the settings")); }
+  }
+  async function loadTrials() {
+    if (!window.__trials) await loadOverview(); if (!users.length) await loadUsers();
+    $("trialsTbl").innerHTML = table(["Account", "Status", "Time left", "Last active"], (window.__trials || []).map(function (t) { return "<tr><td>" + esc(emailOf(t.user_id)) + '</td><td><span class="st ' + esc(t.trial_status) + '">' + esc(t.trial_status) + "</span></td><td>" + esc(mmss(t.remaining_seconds)) + "</td><td>" + esc(fmt(t.last_heartbeat_at)) + "</td></tr>"; }));
+  }
+  async function searchMoney() {
+    if (!users.length) await loadUsers();
+    var q = {}; if ($("te").value.trim()) q.email = $("te").value.trim(); if ($("tt").value.trim()) q.transaction_id = $("tt").value.trim(); if ($("tst").value) q.status = $("tst").value;
+    if ($("tf").value) q.from = new Date($("tf").value + "T00:00:00").toISOString(); if ($("tto").value) q.to = new Date($("tto").value + "T23:59:59").toISOString(); if ($("ta").value) q.amount_paise = Math.round(+$("ta").value * 100);
+    try {
+      var j = await call({ action: "transactions", query: q });
+      $("txTbl").innerHTML = table(["Date", "User", "Amount", "Status", "Method", "Gateway", "Reference"], (j.transactions || []).map(function (t) {
+        return "<tr><td>" + esc(fmt(t.created_at)) + "</td><td>" + esc(emailOf(t.account_ref)) + "</td><td>" + esc(inr(t.amount_paise)) + (t.refunded_paise ? "<br><small>reversed " + esc(inr(t.refunded_paise)) + "</small>" : "") + '</td><td><span class="st ' + esc(t.payment_status) + '">' + esc(t.payment_status.replace("_", " ")) + "</span>" + (t.failure_reason ? "<br><small>" + esc(t.failure_reason) + "</small>" : "") + "</td><td>" + esc(t.payment_method || "") + "</td><td>" + esc(t.gateway) + "</td><td>" + esc(t.transaction_id || t.order_id || "") + "</td></tr>";
+      }));
+    } catch (e) { dmsg(failMsg(e, "search payments")); }
+  }
+  async function show(name) {
+    section = name; dmsg(""); dok("");
+    ["overview", "beta", "program", "trials", "money", "pay", "mand"].forEach(function (n) { $("s-" + n).hidden = n !== name; });
+    Array.prototype.forEach.call($("sections").children, function (b) { b.classList.toggle("on", b.getAttribute("data-s") === name); });
+    try {
+      if (name === "overview") await loadOverview(); else if (name === "beta") { await loadUsers(); paintBeta(); } else if (name === "program") { if (!cfg) await loadOverview(); paintProgram(); } else if (name === "pay") await loadPay(); else if (name === "mand") await loadMand(); else if (name === "trials") { await loadOverview(); await loadTrials(); } else if (name === "money") await searchMoney();
+    } catch (e) { if (e.status === 401) showLogin("Please sign in as an administrator."); else dmsg(failMsg(e, "load this section")); }
+  }
+  async function start() {
     dmsg(""); $("rf").disabled = true;
-    try { var j = await call({ action: "list" }); users = j.users || []; $("me").textContent = j.me || ""; $("login").hidden = true; $("dash").hidden = false; paint(); }
+    try { await loadUsers(); $("login").hidden = true; $("dash").hidden = false; await show(section); }
     catch (e) {
-      if (e.status === 403) { $("login").hidden = true; $("dash").hidden = false; users = []; paint(); dmsg("This account is not an administrator. Ask the owner to add your email to ADMIN_EMAILS."); }
+      if (e.status === 403) { $("login").hidden = true; $("dash").hidden = false; users = []; dmsg("This account is not an administrator. Ask the owner to add your email to ADMIN_EMAILS."); }
       else if (e.status === 401) { showLogin("Please sign in as an administrator."); }
-      else { $("dash").hidden = false; $("login").hidden = true; dmsg("Could not load users. Check that the admin-beta function is deployed and ALLOWED_ORIGINS includes this site."); }
+      else { $("dash").hidden = false; $("login").hidden = true; dmsg("Could not load. Check that the admin-access function is deployed and ALLOWED_ORIGINS includes this site."); }
     }
     $("rf").disabled = false;
   }
@@ -148,20 +309,99 @@ button:disabled{opacity:.5;cursor:progress}
     var r = await sb.auth.signInWithPassword({ email: $("le").value.trim(), password: $("lp").value });
     b.disabled = false; b.textContent = "Sign in";
     if (r.error) return showLogin("That email and password do not match.");
-    load();
+    start();
   });
-  $("tabs").addEventListener("click", function (e) { var b = e.target.closest("button[data-f]"); if (!b) return; filter = b.getAttribute("data-f"); paint(); });
-  $("q").addEventListener("input", paint);
-  $("rf").addEventListener("click", load);
-  $("so").addEventListener("click", async function () { try { await sb.auth.signOut({ scope: "local" }); } catch (e) {} users = []; showLogin(""); });
+  $("sections").addEventListener("click", function (e) { var b = e.target.closest("button[data-s]"); if (b) show(b.getAttribute("data-s")); });
+  $("tabs").addEventListener("click", function (e) { var b = e.target.closest("button[data-f]"); if (!b) return; filter = b.getAttribute("data-f"); paintBeta(); });
+  $("q").addEventListener("input", paintBeta);
+  $("rf").addEventListener("click", function () { show(section); });
+  $("so").addEventListener("click", async function () { try { await sb.auth.signOut({ scope: "local" }); } catch (e) {} users = []; cfg = null; showLogin(""); });
   $("list").addEventListener("click", async function (e) {
-    var b = e.target.closest("button[data-s]"); if (!b) return;
-    var row = b.closest(".u"), id = row.getAttribute("data-id"), s = b.getAttribute("data-s");
+    var b = e.target.closest("button[data-s],button[data-sel]"); if (!b) return;
+    var row = b.closest(".u"), id = row.getAttribute("data-id");
     Array.prototype.forEach.call(row.querySelectorAll("button"), function (x) { x.disabled = true; }); b.textContent = "Saving...";
-    try { var j = await call({ action: "set", user_id: id, status: s }); users = users.map(function (u) { return u.user_id === id ? j.user : u; }); dmsg(""); paint(); }
-    catch (er) { dmsg(er.status === 403 ? "Not allowed: your account is not an administrator." : "Could not save that change. Try again."); paint(); }
+    try {
+      var j = b.hasAttribute("data-s") ? await call({ action: "set_beta", user_id: id, status: b.getAttribute("data-s") }) : await call({ action: "set_selected", user_id: id, selected: b.getAttribute("data-sel") === "1" });
+      users = users.map(function (u) { return u.user_id === id ? j.user : u; }); dmsg(""); paintBeta();
+    } catch (er) { dmsg(failMsg(er, "save that change")); paintBeta(); }
   });
-  sb.auth.getSession().then(function (g) { if (g.data && g.data.session) load(); else showLogin(""); });
+  $("pa").addEventListener("change", function () { $("paT").textContent = $("pa").checked ? "Beta is ON" : "Beta is OFF"; });
+  $("psave").addEventListener("click", function () {
+    if (!$("pa").checked && !window.confirm("Switch the beta programme OFF? Doctors lose beta access, approval records are kept, and nobody receives a new free trial from this.")) return;
+    saveConfig({ beta_program_active: $("pa").checked, beta_access_mode: $("pm").value, beta_start_date: fromLocal($("ps").value), beta_end_date: fromLocal($("pe").value), beta_shutdown_effective_at: fromLocal($("pc").value), beta_shutdown_message: $("pn").value.trim() || null }, "Beta settings saved.");
+  });
+  $("preact").addEventListener("click", function () { saveConfig({ beta_program_active: true, beta_access_mode: "open", beta_end_date: null, beta_shutdown_effective_at: null }, "Beta reactivated for all approved doctors."); });
+  $("tsearch").addEventListener("click", searchMoney);
+  var payShow = function (x) { $("payOut").textContent = typeof x === "string" ? x : JSON.stringify(x, null, 2); };
+  async function loadPay() {
+    var j = await call({ action: "reconcile_list" }), u = j.unapplied || {}, rows = [];
+    (u.payments || []).forEach(function (p) { rows.push("<tr><td>Paid, no access</td><td>" + esc(p.payment_id) + "</td><td>" + esc(inr(p.amount_paise)) + "</td><td>" + esc(emailOf(p.user_id)) + "</td></tr>"); });
+    (u.reversals || []).forEach(function (r) { rows.push("<tr><td>Reversal waiting</td><td>" + esc(r.payment_id) + "</td><td>" + esc(r.kind + " " + r.status) + "</td><td></td></tr>"); });
+    (u.disputes_open || []).forEach(function (d) { rows.push("<tr><td>Dispute " + esc(d.status) + (d.conflict ? " (CONFLICT)" : "") + (d.linked ? "" : " (payment not found)") + "</td><td>" + esc(d.payment_id) + "</td><td>" + esc(d.dispute_id) + "</td><td></td></tr>"); });
+    $("payList").innerHTML = rows.length ? table(["What", "Payment", "Detail", "Account"], rows) : "<p class='note'>Nothing needs attention.</p>";
+  }
+  async function payAct(action, extra) {
+    var reason = $("prs").value.trim();
+    if (action !== "payment_inspect" && action !== "migration_report" && reason.length < 10) return dmsg("Write a reason of at least 10 characters first.");
+    if (action === "payment_revoke" && !window.confirm("Record the refunds Razorpay lists for this payment? Only refunds the provider has actually made are recorded, once each. This is recorded under your email.")) return;
+    if (action === "floor_void" && !window.confirm("Stop preserving this account's paid-through date from before the migration? Access will then follow its payment ledger, which may end it. This is recorded under your email with your reason.")) return;
+    dmsg(""); dok(""); try { var j = await call(Object.assign({ action: action, reason: reason }, extra)); payShow(j); await loadPay(); dok("Done. Recorded in the audit log."); } catch (e) { dmsg(failMsg(e, "do that")); }
+  }
+  $("pinsp").addEventListener("click", function () { payAct("payment_inspect", { payment_id: $("pid").value.trim() }); });
+  $("prec").addEventListener("click", function () { payAct("payment_reconcile", { payment_id: $("pid").value.trim() }); });
+  $("prev").addEventListener("click", function () { payAct("payment_revoke", { payment_id: $("pid").value.trim() }); });
+  $("urec").addEventListener("click", function () { payAct("entitlement_recalc", { user_id: $("uid").value.trim() }); });
+  $("drf").addEventListener("click", function () { payAct("dispute_refresh", { dispute_id: $("did").value.trim() }); });
+  $("mcl").addEventListener("click", function () { payAct("mandate_cleanup", {}); });
+  $("mrec").addEventListener("click", function () { payAct("mandate_reconcile", { user_id: $("uid").value.trim() }); });
+  $("fvoid").addEventListener("click", function () { payAct("floor_void", { user_id: $("uid").value.trim() }); });
+  $("mrep").addEventListener("click", function () { payAct("migration_report", {}); });
+
+  /* Auto-renewals, audit trail and store report. One action at a time: while a request is in flight every button is disabled, so a double tap cannot send it twice. */
+  var mBusy = false, VERIF = { not_verified: "Not verified yet", not_found_at_provider: "Razorpay does not know this reference", provider_unavailable: "Razorpay could not be reached", needs_review: "Needs review" };
+  async function loadMand() {
+    var m = await call({ action: "mandate_report" }), a = await call({ action: "audit_recent" }), r = await call({ action: "store_report" });
+    var rows = (m.mandates || []).map(function (x) {
+      var last = x.last_admin_action ? esc(x.last_admin_action.admin) + ": " + esc(x.last_admin_action.outcome || "") + " (" + esc(fmt(x.last_admin_action.at)) + ")" : "";
+      var b = function (act, label) { return '<button type="button" data-ma="' + act + '" data-ref="' + esc(x.ref) + '">' + label + "</button>"; };
+      return "<tr><td>" + esc(x.email || emailOf(x.user_id)) + "</td><td>" + esc(x.ref) + '</td><td><span class="st">' + esc(x.local_status) + "</span></td><td>" + esc(x.provider_status || "not read yet") + "</td><td>" + esc(VERIF[x.verification] || x.verification) + (x.last_error ? "<br><small>" + esc(x.last_error) + "</small>" : "") + "</td><td>" + last + '</td><td class="act">' + b("verify", "Verify") + b("cancel", "Cancel") + (x.verification === "not_found_at_provider" ? b("resolve", "Mark not found") : "") + "</td></tr>";
+    });
+    $("mTbl").innerHTML = rows.length ? table(["Account", "Reference", "Our status", "Razorpay status", "Check", "Last action", "Actions"], rows) : "<p class='note'>Every auto-renewal is verified. Nothing to do.</p>";
+    $("auTbl").innerHTML = table(["When", "Administrator", "Action", "Target", "Reason", "Outcome"], (a.audit || []).map(function (x) { return "<tr><td>" + esc(fmt(x.at)) + "</td><td>" + esc(x.actor) + "</td><td>" + esc(x.action) + "</td><td>" + esc(x.target || "") + "</td><td>" + esc(x.reason || "") + "</td><td>" + esc(typeof x.outcome === "object" ? JSON.stringify(x.outcome) : x.outcome || "") + "</td></tr>"; }));
+    var sr = r.report || {}, srows = [];
+    (sr.orders_to_reconcile || []).forEach(function (o) { srows.push("<tr><td>" + esc(o.platform) + "</td><td>Price not verified</td><td>" + esc(o.order_id || o.ref) + "</td><td>" + esc(o.reason || "") + "</td></tr>"); });
+    (sr.pending_notices || []).forEach(function (o) { srows.push("<tr><td>" + esc(o.platform) + "</td><td>Waiting for its purchase" + (o.alerted ? " (overdue, administrators alerted)" : "") + "</td><td>" + esc(o.order_id || "") + "</td><td>" + esc(o.kind) + "</td></tr>"); });
+    (sr.rejected_notices || []).forEach(function (o) { srows.push("<tr><td>" + esc(o.platform) + "</td><td>Notice not applied</td><td>" + esc(o.order_id || "") + "</td><td>" + esc(o.kind + " " + (o.outcome || "")) + "</td></tr>"); });
+    $("stTbl").innerHTML = srows.length ? table(["Store", "Status", "Order", "Detail"], srows) : "<p class='note'>No store purchase needs attention.</p>";
+  }
+  function mLock(on) { mBusy = on; Array.prototype.forEach.call($("s-mand").querySelectorAll("button"), function (x) { x.disabled = on; }); }
+  var MSG = { verified: "Razorpay's status was read and recorded.", not_found: "Razorpay does not know this reference. It is recorded as not found, not as cancelled.", cancelled: "Razorpay confirmed the cancellation.", closed: "Closed in writing after Razorpay reported it as not found." };
+  async function mandAct(act, ref) {
+    if (mBusy) return;
+    var reason = $("mrs").value.trim();
+    if (reason.length < 10) return dmsg("Write a reason of at least 10 characters first.");
+    if (act === "cancel" && !window.confirm("Ask Razorpay to cancel auto-renewal " + ref + " at the end of the paid month? This changes the subscriber's billing at Razorpay and is recorded under your email.")) return;
+    if (act === "resolve" && !window.confirm("Close " + ref + " as not existing? Do this only after you have checked in the Razorpay dashboard (live mode) that it does not exist. This is recorded under your email.")) return;
+    mLock(true); dmsg(""); dok("");
+    var okText = "", errText = "";
+    try { var j = await call({ action: act === "verify" ? "mandate_verify" : act === "cancel" ? "mandate_cancel" : "mandate_resolve", provider_ref: ref, reason: reason }); okText = (MSG[j.outcome] || "Done.") + " Recorded in the audit log."; }
+    catch (e) { var er = e.data && e.data.error; errText = er === "not_found_at_provider" ? "Razorpay does not know this reference, so nothing was cancelled. It is now listed as not found." : er === "provider_has_not_said_not_found" ? "Verify it first: it can be closed only after Razorpay has said it does not know it." : er === "cancel_needs_review" || er === "gateway_error" ? "Razorpay did not confirm. Nothing was changed; try again." : er === "reason_required" ? "Write a reason of at least 10 characters first." : failMsg(e, "do that"); }
+    try { await loadMand(); } catch (e2) { errText = errText || failMsg(e2, "reload the list"); }
+    mLock(false);                                                                       // the list is up to date and the buttons work again BEFORE the result is announced
+    if (errText) dmsg(errText); else dok(okText);
+  }
+  $("mTbl").addEventListener("click", function (e) { var b = e.target.closest("button[data-ma]"); if (b) mandAct(b.getAttribute("data-ma"), b.getAttribute("data-ref")); });
+  $("strc").addEventListener("click", async function () {
+    if (mBusy) return; var reason = $("mrs").value.trim(); if (reason.length < 10) return dmsg("Write a reason of at least 10 characters first.");
+    mLock(true); dmsg(""); dok("");
+    var okText = "", errText = "";
+    try { await call({ action: "store_recheck", reason: reason }); okText = "Google was asked again. Recorded in the audit log."; } catch (e) { errText = failMsg(e, "ask Google again"); }
+    try { await loadMand(); } catch (e2) { errText = errText || failMsg(e2, "reload the list"); }
+    mLock(false);
+    if (errText) dmsg(errText); else dok(okText);
+  });
+
+  sb.auth.getSession().then(function (g) { if (g.data && g.data.session) start(); else showLogin(""); });
 })();
 </script>
 </body>

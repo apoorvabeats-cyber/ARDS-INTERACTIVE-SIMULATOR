@@ -37,6 +37,14 @@ function cors(req: Request): Record<string, string> {
   if (o && ORIGINS.includes(o)) h["Access-Control-Allow-Origin"] = o;   // fail closed: unknown origins get no CORS header
   return h;
 }
+// Logging policy: a log line carries the action, the administrator's and the target's internal user ids, a time, a result and an error CATEGORY. It never carries an e-mail address,
+// a token or a database error message (which can quote the row). The database audit row (access_audit_log) is the durable accountability record; the log line is only a convenience.
+function logEvent(o: Record<string, unknown>) { console.log(JSON.stringify({ audit: "admin_beta", at: new Date().toISOString(), ...o })); }
+const category = (e: any) => { const c = e && typeof e === "object" ? String(e.code ?? "") : ""; return /^[0-9A-Z]{5}$/.test(c) ? "db:" + c : /^PGRST\d{3}$/.test(c) ? "api:" + c : "error"; };
+async function auditRow(actor: string, action: string, target: string, detail: Record<string, unknown>) {
+  try { const { error } = await admin!.from("access_audit_log").insert({ actor, action, target, detail }); if (error) logEvent({ action: "audit_write_failed", error: category(error) }); }
+  catch (e) { logEvent({ action: "audit_write_failed", error: category(e) }); }                     // the audit table must never break the action it records
+}
 function json(req: Request, body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...cors(req), "Content-Type": "application/json" } });
 }
@@ -50,12 +58,12 @@ Deno.serve(async (req) => {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   if (!token) return json(req, { error: "unauthenticated" }, 401);
   const { data: who, error: whoErr } = await admin.auth.getUser(token);
-  if (whoErr || !who?.user) return json(req, { error: "unauthenticated" }, 401);
+  if (whoErr || !who?.user) { logEvent({ action: "authz_denied", reason: "unauthenticated", result: "denied" }); return json(req, { error: "unauthenticated" }, 401); }
   const u = who.user;
 
   // 2. Are they an admin? Allow-list kept in a server-side secret. Email must be verified.
   const email = (u.email ?? "").toLowerCase();
-  if (!u.email_confirmed_at || !email || !ADMINS.includes(email)) return json(req, { error: "forbidden" }, 403);
+  if (!u.email_confirmed_at || !email || !ADMINS.includes(email)) { logEvent({ action: "authz_denied", reason: "not_admin", caller_id: u.id, result: "denied" }); return json(req, { error: "forbidden" }, 403); }
 
   let body: any = {};
   try { body = await req.json(); } catch { /* empty */ }
@@ -64,18 +72,21 @@ Deno.serve(async (req) => {
   if (body.action === "list") {
     const { data, error } = await admin.from("beta_access")
       .select("user_id,email,access_status,created_at").order("created_at", { ascending: false }).limit(1000);
-    if (error) return json(req, { error: "db_error" }, 500);
+    if (error) { logEvent({ action: "list", admin_id: u.id, result: "failed", error: category(error) }); return json(req, { error: "db_error" }, 500); }
+    logEvent({ action: "list", admin_id: u.id, result: "ok", count: data?.length ?? 0 });
     return json(req, { users: data, me: email });
   }
   if (body.action === "set") {
     const status = String(body.status ?? "");
     const id = String(body.user_id ?? "");
     if (!STATUSES.includes(status) || !UUID.test(id)) return json(req, { error: "bad_request" }, 400);
+    if (id === u.id) return (logEvent({ action: "beta_set", admin_id: u.id, target_user_id: id, status, result: "denied", reason: "own_account" }), json(req, { error: "cannot_change_own_access" }, 403));   // self-approval protection: an administrator cannot change their own beta status
     const { data, error } = await admin.from("beta_access").update({ access_status: status }).eq("user_id", id)
       .select("user_id,email,access_status,created_at").maybeSingle();
-    if (error) return json(req, { error: "db_error" }, 500);
-    if (!data) return json(req, { error: "not_found" }, 404);
-    console.log(JSON.stringify({ audit: "beta_set", by: email, target: data.email, status }));   // visible in Function logs
+    if (error) { logEvent({ action: "beta_set", admin_id: u.id, target_user_id: id, status, result: "failed", error: category(error) }); return json(req, { error: "db_error" }, 500); }
+    if (!data) { logEvent({ action: "beta_set", admin_id: u.id, target_user_id: id, status, result: "failed", error: "not_found" }); return json(req, { error: "not_found" }, 404); }
+    logEvent({ action: "beta_set", admin_id: u.id, target_user_id: id, status, result: "ok" });
+    await auditRow(email, "set_beta", id, { access_status: status, admin_id: u.id, target_user_id: id });          // same shape as admin-access: actor = the administrator, target = the account's id
     return json(req, { user: data });
   }
   return json(req, { error: "unknown_action" }, 400);

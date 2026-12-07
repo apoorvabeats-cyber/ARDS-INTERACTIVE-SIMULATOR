@@ -1,0 +1,19 @@
+
+declare r record; cur timestamptz := null; lcur timestamptz := null; fl timestamptz; s timestamptz; e timestamptz;
+begin
+  select paid_through into fl from public.entitlement_floors where user_id = p_user and voided_at is null;
+  cur := fl;
+  for r in select id, captured_at, provider_start, provider_end, legacy from public.payment_periods where user_id = p_user and status = 'valid' order by captured_at, created_at, id loop
+    if fl is not null and r.legacy then
+      s := greatest(coalesce(r.provider_start, r.captured_at), coalesce(lcur, '-infinity'::timestamptz));
+      if r.provider_start is not null and r.provider_end is not null and s = r.provider_start then e := r.provider_end; else e := public.ccu_add_month(s); end if;
+      lcur := e;
+    else
+      s := greatest(coalesce(r.provider_start, r.captured_at), coalesce(cur, '-infinity'::timestamptz));
+      if r.provider_start is not null and r.provider_end is not null and s = r.provider_start then e := r.provider_end; else e := public.ccu_add_month(s); end if;
+      cur := e;
+    end if;
+    update public.payment_periods set period_start = s, period_end = e where id = r.id and (period_start is distinct from s or period_end is distinct from e);
+  end loop;
+  return cur;
+end 

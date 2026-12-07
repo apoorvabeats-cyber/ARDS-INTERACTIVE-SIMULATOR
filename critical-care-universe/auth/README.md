@@ -2,6 +2,10 @@
 
 Visitors must sign in. Only accounts with `beta_access.access_status = 'approved'` reach the app. The existing app is untouched: `assets/startup.js` is the same file, it is just loaded after approval.
 
+> **Update (access system).** Access is no longer "approved only". The server now decides in this order: paid subscription, beta access, one 15-minute free trial per account, then the subscription screen. Beta approval is one input, not the only way in. The full setup (migration, secrets, functions, Razorpay, Google Play, App Store) is in `supabase/README-access.md`; read that first. New files: `auth/access.js` (trial clock, subscription screen), `auth/guard.js` (protects app pages opened directly).
+>
+> **Domain.** The site is served from the custom domain in the root `CNAME` (`criticalcareuniverse.in`). Wherever this file says `https://apoorvabeats-cyber.github.io/...`, use your live address instead: Site URL and Redirect URLs `https://criticalcareuniverse.in/critical-care-universe/`, and `ALLOWED_ORIGINS` `https://criticalcareuniverse.in` (scheme and host only). If you still use the github.io address too, list both, comma-separated, in `ALLOWED_ORIGINS` and add both as Redirect URLs. Open the live site in Safari and copy the address exactly.
+
 ## What changed
 
 New files
