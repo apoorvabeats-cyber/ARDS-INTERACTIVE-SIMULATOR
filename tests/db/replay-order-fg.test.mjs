@@ -1,4 +1,5 @@
-// F-G (staging_10): ordering the replay by the provider's own cycle start removes the reverse-order over-grant. Runs on the default (hardened) database. FG-3 documents the residual gap.
+// F-G (staging_10): ordering the replay by the provider's own cycle start corrects the reverse-order over-grant ONLY when every valid payment has a complete, plausible provider cycle (FG-1, FG-2).
+// It is a partial correction: a delayed payment.captured without reliable cycle information is still misattributed (FG-3, FG-4 demonstrate this residual limitation; F-H is open). Runs on the default (hardened) database.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { freshDb, stopServer } from './harness.mjs';

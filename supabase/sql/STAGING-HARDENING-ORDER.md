@@ -1,6 +1,6 @@
 # Staging hardening migrations (applied to ccu-staging only, in this order)
 
-Project `ccu-staging` (`thxwbxibircmllyowvzl`). **Not applied to production.** Each file is kept byte for byte as applied; a status line inside an older file (for example "PROPOSAL") predates its application.
+Project `ccu-staging` (`thxwbxibircmllyowvzl`). **Not applied to production.** A status line inside an older file (for example "PROPOSAL") predates its application. The files are kept unchanged from the local originals that were applied; **provenance differs by file (see "Provenance" below)**.
 Apply after `ccu-access-migration.sql`, `ccu-payment-integrity-migration.sql` and `ccu-razorpay-environment-isolation.sql`. `tests/db/harness.mjs` applies them in this order (`HARDENING`).
 
 | staging migration | file | finding | SHA-256 |
@@ -14,3 +14,14 @@ Rollbacks (never applied): `ccu-replay-order-fg-rollback.sql` (`d711e0fdecdc5a34
 Read-only: `ccu-replay-order-fg-impact.sql` (`b404584dd45dfa299dbfd036c3d52a954b8babc4319947c98e5ebea3dd260240`) lists accounts whose expiry F-G would change.
 
 Not included and still open: F-H (invoice-cycle lookup in `payflow.mjs`, deferred until real Razorpay payloads are captured), the environment-label migration (on hold), and the audit note on `staging_04`..`staging_07`.
+
+## Provenance of the four files (what was and was not verified)
+- `ccu-replay-order-fg.sql` (F-G) and `ccu-search-path-fix.sql` (search_path): hashes were checked against the hashes approved for ccu-staging.
+- `ccu-config-column-privileges.sql` (F-B) and `ccu-helper-function-privileges.sql` (F-C): compared against the local originals only. Their hashes were **not independently reread from staging**, so this PR does not claim that all four files were byte-verified against staging.
+- All tests in this PR are local (embedded PostgreSQL, fake Razorpay). None is staging or real-provider verification.
+
+## F-G is a partial correction
+- F-G corrects the replay ordering when **every valid payment of the account has a complete and plausible provider billing cycle**. Otherwise the account is replayed by `captured_at` as before.
+- A delayed `payment.captured` event that carries no reliable provider-cycle information can still be misattributed (the server reads the subscription's newest cycle). `FG-3` and `FG-4` in `tests/db/replay-order-fg.test.mjs` demonstrate this residual limitation.
+- F-G is therefore **not** a complete solution to out-of-order webhook delivery. F-H (reliable invoice-cycle lookup) remains **open**, deferred until real Razorpay test-mode payloads are captured.
+- The strict condition `provider_start <= captured_at` has no clock-skew tolerance: it falls back to the previous behaviour, which is safe but could hide the fix for an account. To be checked against real payloads.

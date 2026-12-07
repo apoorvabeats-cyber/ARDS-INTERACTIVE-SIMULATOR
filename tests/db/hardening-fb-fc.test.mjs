@@ -201,7 +201,7 @@ test('FC-6. nothing legitimate reaches the five helpers as authenticated or anon
   await db.close();
 });
 
-test('FC-5. AFTER both migrations: a real purchase still works end to end and grants access (production database + live key)', async () => {
+test('FC-5. LOCAL SIMULATION: a purchase still works end to end after both migrations (embedded PostgreSQL + fake Razorpay in live-mode simulation)', async () => {
   const db = await freshDb(); await db.q(FB); await db.q(FC);
   const fp = fakeRazorpay(); fp.state.mode = 'live'; const w = wire(db, fp); const u = await db.user();
   const b = await buy(db, fp, w, u); assert.equal(b.result.ok, true);
