@@ -12,6 +12,7 @@
 // and only then handed to ccu_settle_payment. Nothing in this file writes to a table directly.
 import { checkPayment, maskMethod, normaliseRazorpay, validProviderPeriod } from "./payments.mjs";
 import { kindOf } from "./providererr.mjs";
+import { GatewayEnvError, gatewayEnvRefusal } from "./gatewayenv.mjs";
 import { TERMS_VERSION, CONSENT_VERSION, CONSENT_TEXT, sha256Hex } from "./policy.mjs";
 
 /** Tells the person and the administrators what a recorded reversal did. A PARTIAL refund never shortens access, and the email says so. */
@@ -26,8 +27,15 @@ async function reversalFollowUp(deps, r, what) {
 const need = (r, what) => { if (!r || !r.ok) throw new Error("gateway_read_failed:" + what + ":" + kindOf(r || { status: 0 })); return r.data; };      // the kind (timeout, unavailable, auth_failed ...) rides along so a log line says which; callers only test the prefix
 
 /** ---------------------------------------------------------------- checkout */
+/** The test/live gate (D3): the key mode the server holds must be the mode this database declares. No checker wired means unknown: refused. */
+const envGate = async (deps, actor) => (deps.gatewayEnv ? deps.gatewayEnv(actor) : { ok: false, error: "gateway_environment_unknown" });
+/** For paths that answer { status, body }: null when allowed, else the 503 refusal. */
+const envRefusal = async (deps, actor) => { const c = await envGate(deps, actor); return c.ok ? null : gatewayEnvRefusal(c); };
+
 export async function beginCheckout(deps, { userId, email, mode, body }, opts = {}) {
   if (mode !== "one_time" && mode !== "auto_renew") return { status: 400, body: { error: "bad_mode" } };
+  const gate = await envGate(deps, "system:checkout");
+  if (!gate.ok) return gatewayEnvRefusal(gate);                                                              // wrong or unknown key mode for this database: no order, no provider call
   const plan = await deps.rpc("ccu_active_plan");
   if (!plan) return { status: 409, body: { error: "plan_not_available" } };
   let consentSha = "-", consentVersion = "-", termsVersion = String(body.terms_version ?? "");
@@ -36,12 +44,13 @@ export async function beginCheckout(deps, { userId, email, mode, body }, opts = 
     if (body.consent_version !== CONSENT_VERSION || body.terms_version !== TERMS_VERSION) return { status: 409, body: { error: "terms_outdated" } };
     consentSha = await sha256Hex(CONSENT_TEXT); consentVersion = CONSENT_VERSION; termsVersion = TERMS_VERSION;
   }
-  const r = await deps.rpc("ccu_begin_checkout", { p_user: userId, p_mode: mode, p_amount: plan.price_paise, p_plan_id: plan.plan_id, p_plan_version: plan.version, p_terms_version: termsVersion || TERMS_VERSION, p_consent_version: consentVersion, p_consent_sha: consentSha });
+  const r = await deps.rpc("ccu_begin_checkout", { p_user: userId, p_mode: mode, p_amount: plan.price_paise, p_plan_id: plan.plan_id, p_plan_version: plan.version, p_terms_version: termsVersion || TERMS_VERSION, p_consent_version: consentVersion, p_consent_sha: consentSha, p_key_mode: gate.keyMode });
   for (const ref of r.stale_mandates ?? []) await cancelAtProvider(deps, ref, false);                          // best effort: a subscription nobody paid for
   if (r.error === "mandate_reconcile_required" && !opts.reconciled) {                                           // a migrated account: read the provider's status for its old reference(s), then decide again
     await reconcileMandates(deps, { userId, actor: "system:checkout" });
     return beginCheckout(deps, { userId, email, mode, body }, { reconciled: true });
   }
+  if (r.error === "gateway_environment_mismatch") return gatewayEnvRefusal({ error: r.error });
   if (r.error) return { status: 409, body: { error: r.error } };
   const common = { name: "Critical Care Universe", currency: "INR", prefill_email: email };
   if (r.reuse) {
@@ -71,6 +80,8 @@ export async function beginCheckout(deps, { userId, email, mode, body }, opts = 
  * Returns { ok, status, ... }. Throws only for things a retry can fix (provider unreachable, database error).
  */
 export async function settleRazorpayPayment(deps, o) {
+  const gate = await envGate(deps, o.actor);
+  if (!gate.ok) return { ok: false, status: gate.error };                                                      // refused before anything is read or written
   const pay = need(await deps.provider.get("/payments/" + encodeURIComponent(o.paymentId)), "payment");
   const exp = await deps.rpc("ccu_expected_amount", { p_ref: o.ref });
   if (exp.amount_paise == null || !exp.user_id) { await deps.audit?.(o.actor, "payment_rejected", o.paymentId, { code: "unknown_order" }); return { ok: false, status: "unknown_order" }; }
@@ -86,7 +97,7 @@ export async function settleRazorpayPayment(deps, o) {
   }
   const res = await deps.rpc("ccu_settle_payment", {
     p_user: exp.user_id, p_gateway: "razorpay", p_payment_id: o.paymentId, p_order_ref: o.ref, p_amount: pay.amount, p_method: maskMethod(pay), p_kind: o.kind,
-    p_provider_start: hint?.start ?? null, p_provider_end: hint?.end ?? null, p_actor: o.actor, p_reason: o.reason ?? null });
+    p_provider_start: hint?.start ?? null, p_provider_end: hint?.end ?? null, p_actor: o.actor, p_reason: o.reason ?? null, p_key_mode: gate.keyMode });
   for (const x of res.extra_mandates ?? []) await cancelAtProvider(deps, x.ref, true);                           // a second live mandate: end it so the person is never billed twice
   if (res.status === "applied" || res.status === "recovered") await deps.notify(exp.user_id, "success", { amountPaise: pay.amount, expiry: res.sync?.expiry });
   if (res.reversal?.changed) await reversalFollowUp(deps, res.reversal, { paymentId: o.paymentId, ref: "applied at settlement" });         // a refund that arrived before its payment
@@ -174,6 +185,7 @@ async function cancelOne(deps, ref) {
  * Each is marked cancelled ONLY after the provider confirms; a failure leaves that one open and the whole call can simply be retried.
  */
 export async function cancelAutoRenew(deps, { userId, actor }) {
+  const refused = await envRefusal(deps, actor); if (refused) return refused;
   const list = (await deps.rpc("ccu_mandates_for_cancel", { p_user: userId })) ?? [];
   if (!list.length) return { status: 409, body: { error: "no_auto_renew" } };
   let failed = 0, last = null, notFound = 0, review = 0, retryable = 0;
@@ -256,6 +268,8 @@ export class EventInFlight extends Error { constructor() { super("event_in_fligh
 
 /** ---------------------------------------------------------------- the webhook, after its signature has been verified */
 export async function processWebhook(deps, { body, eventId }) {
+  const gate = await envGate(deps, "gateway:razorpay");
+  if (!gate.ok) throw new GatewayEnvError(gate.error);                                                       // before the event is claimed: the delivery is retried later, nothing is applied
   const key = "razorpay:" + eventId;
   const { duplicate, inFlight } = await deps.events.begin(key, String(body.event ?? "").slice(0, 80));   // duplicate = this delivery already finished; a delivery that FAILED part-way is retried
   if (inFlight) throw new EventInFlight();
@@ -295,6 +309,7 @@ const reasonOk = (r) => typeof r === "string" && r.trim().length >= 10 && r.leng
 
 export async function adminReconcilePayment(deps, { paymentId, admin, reason }) {
   if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  { const refused = await envRefusal(deps, admin); if (refused) return refused; }
   const pay = need(await deps.provider.get("/payments/" + encodeURIComponent(paymentId)), "payment");
   const ref = pay.order_id || null;
   const owner = await deps.rpc("ccu_resolve_owner", { p_ref: ref, p_payment_id: paymentId });
@@ -312,6 +327,7 @@ export async function adminReconcilePayment(deps, { paymentId, admin, reason }) 
  */
 export async function adminRevokePayment(deps, { paymentId, admin, reason }) {
   if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  { const refused = await envRefusal(deps, admin); if (refused) return refused; }
   const insp = await deps.rpc("ccu_admin_inspect_payment", { p_payment_id: paymentId, p_admin: admin });
   if (!insp.found) return { status: 404, body: { error: "unknown_payment" } };
   const pay = need(await deps.provider.get("/payments/" + encodeURIComponent(paymentId)), "payment");
@@ -340,6 +356,7 @@ export async function adminRecalc(deps, { userId, admin, reason }) {
 /** Re-read one dispute from the provider and apply it (for a dispute whose webhook was missed or arrived before its payment was recorded). */
 export async function adminRefreshDispute(deps, { disputeId, admin, reason }) {
   if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  { const refused = await envRefusal(deps, admin); if (refused) return refused; }
   const d = need(await deps.provider.get("/disputes/" + encodeURIComponent(disputeId)), "dispute");
   const out = await handleDisputeEvent(deps, { eventName: "payment.dispute." + d.status, disputeId: d.id, paymentId: d.payment_id, eventAt: null }, "admin-" + disputeId + "-" + d.status);
   await deps.audit?.(admin, "admin_dispute_refreshed", disputeId, { reason, payment_id: d.payment_id });
@@ -356,6 +373,7 @@ export async function adminVoidFloor(deps, { userId, admin, reason }) {
 /** Reads the provider's status for every migrated mandate that still needs it (read only at the provider). */
 export async function adminReconcileMandates(deps, { userId, admin, reason }) {
   if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
+  { const refused = await envRefusal(deps, admin); if (refused) return refused; }
   const out = await reconcileMandates(deps, { userId, limit: 50, actor: admin });
   await deps.audit?.(admin, "admin_mandates_reconciled", userId ?? "all", { reason, count: out.length });
   return { status: 200, body: { ok: true, results: out } };
@@ -381,6 +399,7 @@ export async function adminMandateReport(deps) {
 export async function adminMandateAction(deps, { ref, action, admin, reason }) {
   if (!reasonOk(reason)) return { status: 400, body: { error: "reason_required" } };
   if (!REF.test(String(ref ?? "")) || !["verify", "cancel", "resolve_not_found"].includes(action)) return { status: 400, body: { error: "bad_request" } };
+  { const refused = await envRefusal(deps, admin); if (refused) return refused; }
   const rec = (outcome, providerStatus, http, response) => deps.rpc("ccu_mandate_admin_record", { p_ref: ref, p_admin: admin, p_reason: reason.trim(), p_action: action, p_outcome: outcome, p_provider_status: providerStatus ?? null, p_http: http ?? null, p_response: response ?? {} });
   if (action === "verify") {
     const g = await deps.provider.get("/subscriptions/" + encodeURIComponent(ref));

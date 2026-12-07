@@ -14,6 +14,6 @@ serve(async ({ req, caller, body }) => {
   if (!mode) return json(req, { error: "bad_mode" }, 400);
   const keyId = env("RAZORPAY_KEY_ID");
   if (!keyId || !env("RAZORPAY_KEY_SECRET")) return json(req, { error: "gateway_not_configured" }, 503);
-  const r = await beginCheckout(payDeps(), { userId: caller.id, email: caller.email, mode, body });
+  const r = await beginCheckout(payDeps(), { userId: caller.id, email: caller.email, mode, body });          // refuses (503 gateway_environment_*) when the key mode is not this database's mode
   return json(req, r.status === 200 ? { ...r.body, key_id: keyId } : r.body, r.status);
 });

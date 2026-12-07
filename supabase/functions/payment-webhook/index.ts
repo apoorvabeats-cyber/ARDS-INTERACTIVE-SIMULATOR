@@ -7,6 +7,7 @@
 import { servePublic, env } from "../_shared/server.ts";
 import { verifyWebhookSignature, hmacHex } from "../_shared/payments.mjs";
 import { processWebhook } from "../_shared/payflow.mjs";
+import { GatewayEnvError } from "../_shared/gatewayenv.mjs";
 import { payDeps } from "../_shared/payio.ts";
 
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -17,6 +18,8 @@ servePublic(async ({ req, raw }) => {
   if (!(await verifyWebhookSignature(raw, req.headers.get("x-razorpay-signature") ?? "", secret))) return reply(401, { error: "bad_signature" });
   let body: any; try { body = JSON.parse(raw); } catch { return reply(400, { error: "bad_json" }); }
   const eventId = req.headers.get("x-razorpay-event-id") || (await hmacHex(secret, raw)).slice(0, 40);
-  const r = await processWebhook(payDeps(), { body, eventId });          // throws on anything a retry could fix: servePublic answers 500
+  let r;
+  try { r = await processWebhook(payDeps(), { body, eventId }); }          // throws on anything a retry could fix: servePublic answers 500
+  catch (e) { if (e instanceof GatewayEnvError) return reply(503, { error: e.code }); throw e; }       // wrong key mode for this database: not acknowledged, nothing applied, Razorpay retries
   return reply(200, { ok: true, duplicate: r.duplicate });
 });

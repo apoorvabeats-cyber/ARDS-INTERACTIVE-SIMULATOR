@@ -28,6 +28,7 @@ export async function startServer() {
   const t = new pg.Client({ host: 'localhost', port, user: 'postgres', password: PW, database: 'ccu_template' });
   await t.connect();
   await t.query(SQL('../../supabase/sql/ccu-payment-integrity-migration.sql'));                          // the migration under test, applied unchanged
+  await t.query(SQL('../../supabase/sql/ccu-razorpay-environment-isolation.sql'));                       // D3: Razorpay test/live isolation, applied after it, unchanged
   await t.end();
   base = true;
 }
@@ -66,3 +67,4 @@ export async function freshDb(template = 'ccu_template') {
 /** The database as it is in production TODAY (before the payment-integrity migration). */
 export const legacyDb = () => freshDb('ccu_legacy');
 export const migrationSql = () => SQL('../../supabase/sql/ccu-payment-integrity-migration.sql');
+export const isolationSql = () => SQL('../../supabase/sql/ccu-razorpay-environment-isolation.sql');

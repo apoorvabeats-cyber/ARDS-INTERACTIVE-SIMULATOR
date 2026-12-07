@@ -25,7 +25,7 @@ if (!bins.length) test('bundle execution needs DENOS / DENO (a Deno binary)', { 
 
 // ---- credentials for THIS run only: random, never real. Each one is also searched for in every captured log.
 const SECRETS = {
-  webhook: 'whsec_' + randomBytes(12).toString('hex'), rzpId: 'rzp_test_' + randomBytes(5).toString('hex'), rzpSecret: 'rzpsecret_' + randomBytes(12).toString('hex'), service: 'service-role-' + randomBytes(12).toString('hex'), pepper: 'pepper-' + randomBytes(8).toString('hex'),
+  webhook: 'whsec_' + randomBytes(12).toString('hex'), rzpId: 'rzp_live_' + randomBytes(8).toString('hex'), rzpSecret: 'rzpsecret_' + randomBytes(12).toString('hex'), service: 'service-role-' + randomBytes(12).toString('hex'), pepper: 'pepper-' + randomBytes(8).toString('hex'),
 };
 const ec = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ type: 'pkcs8', format: 'pem' });
 const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
@@ -79,6 +79,20 @@ for (const [label, bin] of bins) describe('bundles under Deno ' + label, { concu
       const raw = 'not json', sig = createHmac('sha256', SECRETS.webhook).update(raw).digest('hex');
       assert.equal((await wh.post(null, { raw, headers: { 'x-razorpay-signature': sig } })).status, 400);
       assert.equal((await new Promise((r) => r(0))), 0);
+    });
+
+    test('D3: the same bundle holding a TEST key on a PRODUCTION database answers 503 gateway_environment_mismatch, applies nothing and never calls Razorpay (and the delivery is not claimed)', async () => {
+      const bad = await start('payment-webhook', { ...WH, RAZORPAY_KEY_ID: 'rzp_test_' + randomBytes(8).toString('hex') });
+      const { user, pay } = await order(); const id = 'evt_envmismatch_' + stamp(), before = world.calls('api.razorpay.com').length;
+      const r = await (async () => { const raw = JSON.stringify(hook.paymentCaptured(pay)); return bad.post(null, { raw, headers: { 'x-razorpay-signature': createHmac('sha256', SECRETS.webhook).update(raw).digest('hex'), 'x-razorpay-event-id': id } }); })();
+      assert.deepEqual([r.status, r.body.error], [503, 'gateway_environment_mismatch']);
+      assert.equal(await periods(user), 0, 'a test-mode payment granted nothing');
+      assert.equal(world.calls('api.razorpay.com').length, before, 'Razorpay was not called');
+      assert.equal((await db.q(`select count(*)::int n from payment_events where event_key = $1`, ['razorpay:' + id]))[0].n, 0, 'not claimed, so a corrected deployment receives the retry normally');
+      const unknown = await start('payment-webhook', { ...WH, RAZORPAY_KEY_ID: 'not-a-razorpay-key' });
+      const raw2 = JSON.stringify(hook.paymentCaptured(pay)); const r2 = await unknown.post(null, { raw: raw2, headers: { 'x-razorpay-signature': createHmac('sha256', SECRETS.webhook).update(raw2).digest('hex'), 'x-razorpay-event-id': id + 'u' } });
+      assert.deepEqual([r2.status, r2.body.error], [503, 'gateway_environment_unknown']);
+      assert.equal(await periods(user), 0);
     });
 
     test('a signed payment.captured is applied once; its replay is a duplicate and changes nothing', async () => {

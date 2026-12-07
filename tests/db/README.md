@@ -26,6 +26,6 @@ PostgreSQL refuses to run as root. On a normal laptop that is a non-issue. In a 
 | `google-verification.test.mjs` | price, currency and time from `orders.get` (never `recurringPrice`); an unreadable order is flagged and unpriced; void/refund confirmed against the order; a void for an unknown token held and applied later; overdue alert |
 | `mandate-admin.test.mjs` | the administrator workflow for unverified mandates against a fake Razorpay that records every call: list; verify (active / cancelled / completed / not found / unavailable / unrecognised); cancel (confirmed / failed / not found); reason mandatory; administrator, time and provider answer recorded; "not found" never becomes "cancelled"; nothing silently active; audit trail |
 | `migration-docs.test.mjs` | every SQL block in `supabase/MIGRATION-payment-integrity.md` runs and returns what it says |
-| `migration.test.mjs` | production-shaped data is kept and backfilled; duplicate rows abort with nothing changed; re-running is harmless; nothing is dropped |
+| `migration.test.mjs` | production-shaped data is kept and backfilled; duplicate rows abort with nothing changed; re-running is harmless; no table, column or data is dropped (only its own triggers/policies, one old function signature and one check constraint are replaced) |
 
 A fake provider can only be as right as its reading of Razorpay's documentation. These tests are not evidence that Razorpay, Google Play or the App Store behave as documented.

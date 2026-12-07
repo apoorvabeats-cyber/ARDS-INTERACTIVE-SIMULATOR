@@ -2,11 +2,11 @@
 // Every test starts from legacyDb() (the old schema, the old rows), runs the real migration file, and then drives payflow.mjs against a fake Razorpay.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { legacyDb, migrationSql, stopServer } from './harness.mjs';
+import { legacyDb, migrationSql, isolationSql, stopServer } from './harness.mjs';
 import { fakeRazorpay, wire, PRICE, addMonth } from './support.mjs';
 after(stopServer);
 const DAY = 864e5;
-const run = async (db, sql = migrationSql()) => { const c = await db.pool.connect(); try { await c.query(sql); } finally { c.release(); } };
+const run = async (db, sql = migrationSql()) => { const c = await db.pool.connect(); try { await c.query(sql); await c.query(isolationSql()); } finally { c.release(); } };      // then the D3 isolation migration, as in production order
 let seq = 0;
 const subId = () => 'sub_Nk' + String(++seq).padStart(10, '0') + 'x';                                  // 16 characters after sub_, like Razorpay's
 const payId = () => 'pay_Nk' + String(++seq).padStart(10, '0') + 'y';

@@ -1,6 +1,11 @@
 -- Critical Care Universe: access management (beta, 15-minute trial, subscription, payments).
--- Run in Supabase > SQL Editor. Idempotent: safe to run more than once. It does NOT touch auth.users and it does NOT drop anything.
--- Run AFTER supabase/sql/beta-access-hardening.sql. Read the whole file before running it. Nothing here is deployed by the repository.
+-- Run in Supabase > SQL Editor. Idempotent: safe to run more than once. It does NOT touch auth.users.
+-- It drops no table, column, function or data. Its only DROP statements are eight "drop trigger if exists" / "drop policy if exists" lines on the
+-- triggers and policies of the tables it creates itself, so that running it again recreates them cleanly (they do nothing the first time).
+-- Order, validated end to end on a throwaway PostgreSQL: the public.beta_access baseline -> THIS FILE (a01) -> ccu-payment-integrity-migration.sql (b01-b04)
+-- -> ccu-razorpay-environment-isolation.sql (c01) -> beta-access-hardening.sql (d01). Apply each step only after its dependencies are verified. This file itself only
+-- needs public.beta_access to exist (see section 2: it repeats the privilege rules and does not depend on beta-access-hardening.sql having been run).
+-- Read the whole file before running it. Nothing here is deployed by the repository.
 --
 -- Who may write what:
 --   * Browsers (anon / authenticated roles) may only READ their own rows. Every write comes from an Edge Function using the server key.
@@ -174,6 +179,9 @@ create table if not exists public.access_audit_log (
 create index if not exists access_audit_log_at_idx on public.access_audit_log (at desc);
 alter table public.access_audit_log enable row level security;
 revoke all on public.access_audit_log from anon, authenticated;
+-- The identity sequence behind "id" is server-only too. New sequences receive Supabase's default grants for anon and authenticated, so remove them here.
+-- service_role keeps its default privileges on it (the Edge Functions write audit rows with the server key). No other sequence is touched.
+revoke all on sequence public.access_audit_log_id_seq from anon, authenticated;
 
 -- ---------------------------------------------------------------- 7. checks to run afterwards (read-only)
 -- select tablename, rowsecurity from pg_tables where schemaname='public' and tablename in ('ccu_config','user_trials','trial_email_ledger','user_subscriptions','payment_transactions','payment_events','access_audit_log');   -- all true

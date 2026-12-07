@@ -1,7 +1,12 @@
 -- Critical Care Universe: payment integrity (PR 59 remediation).
 -- Run in Supabase > SQL Editor AFTER ccu-access-migration.sql. Read it first. Nothing here is deployed by the repository.
 -- It is additive and idempotent: it creates tables, columns, indexes and functions, backfills the new ledger from payments that already exist,
--- and it DROPS NOTHING. If it finds duplicate subscription rows it stops with a clear message and changes nothing.
+-- and it deletes no row and drops no table, column or data. Its DROP statements are exactly these:
+--   (a) "drop trigger if exists" (10) and "drop policy if exists" (2) on objects that THIS file creates, each re-created straight afterwards;
+--   (b) "drop function if exists" for the one earlier signature of ccu_store_commit(...) that had no store environment (a no-op if it was never installed);
+--   (c) the CHECK constraint on user_subscriptions.mandate_status, dropped and re-created to also allow 'cancel_requested'; a second loop drops and
+--       re-creates the status CHECK constraint of payment_mandates, a table this file creates itself (the end result is identical, so nothing changes).
+-- If it finds duplicate subscription rows it stops with a clear message and changes nothing.
 -- It is NOT automatically reversible: it rewrites some existing rows (see "What cannot be rolled back" in supabase/README-access.md).
 -- The ORIGINAL state of every payment row and subscription row is copied, before anything is changed, into ccu_legacy_payment_snapshot and
 -- ccu_legacy_subscription_snapshot, and the view ccu_migration_report compares that snapshot with the result (run it before you accept the migration).

@@ -3,10 +3,10 @@
 // status are never turned into "cancelled" or "active"; a reason is mandatory; the administrator, time and provider's answer are stored. What they do NOT prove: Razorpay's real error shapes.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { legacyDb, migrationSql, stopServer } from './harness.mjs';
+import { legacyDb, migrationSql, isolationSql, stopServer } from './harness.mjs';
 import { fakeRazorpay, wire, PRICE } from './support.mjs';
 after(stopServer);
-const run = async (db) => { const c = await db.pool.connect(); try { await c.query(migrationSql()); } finally { c.release(); } };
+const run = async (db) => { const c = await db.pool.connect(); try { await c.query(migrationSql()); await c.query(isolationSql()); } finally { c.release(); } };
 let seq = 0; const subId = () => 'sub_Nk' + String(++seq).padStart(10, '0') + 'x', payId = () => 'pay_Nk' + String(++seq).padStart(10, '0') + 'y';
 const ADMIN = 'admin@ccu.example', WHY = 'Reconciling migrated auto-renewals before go-live';
 

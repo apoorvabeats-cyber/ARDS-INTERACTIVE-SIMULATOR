@@ -1,12 +1,13 @@
 // Shared test support: a fake Razorpay (it behaves like the documented REST API, with failure switches) and the wiring of payflow.mjs onto a real test database.
 import * as flow from '../../supabase/functions/_shared/payflow.mjs';
+import { gatewayEnvChecker, guardedProvider } from '../../supabase/functions/_shared/gatewayenv.mjs';
 
 export const PRICE = 58000;
 const sec = (ms) => Math.floor(ms / 1000);
 
 /** A stand-in for api.razorpay.com. Holds the provider's side of the truth; tests change it to simulate what the provider does. */
 export function fakeRazorpay() {
-  const s = { n: 0, payments: {}, refunds: {}, disputes: {}, subs: {}, orders: {}, calls: [], cancelFailures: 0, createFailures: 0, readFailures: 0, notFoundStatus: 400 };
+  const s = { mode: 'live', n: 0, payments: {}, refunds: {}, disputes: {}, subs: {}, orders: {}, calls: [], cancelFailures: 0, createFailures: 0, readFailures: 0, notFoundStatus: 400 };
   const id = (p) => p + '_' + String(++s.n).padStart(8, '0');
   const res = (ok, status, data) => ({ ok, status, data });
   // Razorpay documents an unknown id as HTTP 400 BAD_REQUEST_ERROR "The id provided does not exist" (razorpay.com/docs/api: Fetch a Payment With ID, Create a Subscription). s.notFoundStatus = 404 simulates a 404 instead.
@@ -83,8 +84,10 @@ export const hook = {
 /** payflow's dependencies, wired to a real database and the fake provider. */
 export function wire(db, fp, extra = {}) {
   const sent = [], alerts = [];
+  // Test/live isolation (D3), wired the way payio.ts wires it: the key mode is the fake Razorpay's own mode (fp.state.mode: 'live' by default, as a production database needs).
+  const gatewayEnv = gatewayEnvChecker(db.rpc, () => fp.state.mode);
   const deps = {
-    rpc: db.rpc, provider: fp.provider, planRef: 'plan_TEST',
+    rpc: db.rpc, provider: guardedProvider(fp.provider, gatewayEnv), gatewayEnv, planRef: 'plan_TEST',
     notify: async (userId, kind, o) => { sent.push({ userId, kind, ...o }); },
     alertAdmins: async (subject, text) => { alerts.push({ subject, text }); },
     audit: async (actor, action, target, detail) => { await db.q(`insert into access_audit_log (actor, action, target, detail) values ($1,$2,$3,$4)`, [actor, action, target, JSON.stringify(detail || {})]); },

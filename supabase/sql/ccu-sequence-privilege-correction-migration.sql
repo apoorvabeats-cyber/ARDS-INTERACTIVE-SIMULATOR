@@ -1,0 +1,23 @@
+-- =====================================================================================================
+-- CCU - sequence privilege correction (PostgreSQL 17 and earlier; plain SQL)   *** NOT APPLIED ANYWHERE ***
+--
+-- WHY: public.payment_mandate_events is a server-only table (ccu-payment-integrity-migration.sql revokes ALL on it from
+-- anon and authenticated), but its identity sequence payment_mandate_events_id_seq is a separate object. Supabase's default
+-- privileges grant USAGE, SELECT and UPDATE on every new public sequence to anon, authenticated and service_role, and the
+-- table-level revoke does not touch it. So anon and authenticated could call nextval()/setval() on it at SQL level
+-- (verified on a throw-away PostgreSQL 17). The same issue on access_audit_log_id_seq was already fixed in ccu-access-migration.sql.
+--
+-- WHAT: revokes USAGE, SELECT and UPDATE on exactly this one sequence from anon and authenticated:
+--   public.payment_mandate_events_id_seq
+-- service_role is NOT touched and keeps USAGE, SELECT and UPDATE (the server key inserts mandate events). Nothing else changes: no table,
+-- column, policy, function, trigger, other sequence, owner or row is created, altered or removed.
+--
+-- WHEN: after ccu-payment-integrity-migration.sql (it creates the sequence; before that this statement fails with "relation does not
+-- exist" and changes nothing). Independent of the MAINTAIN corrections, ccu-razorpay-environment-isolation.sql and beta-access-hardening.sql.
+-- IDEMPOTENT: revoking a privilege that is not held is a no-op.
+--
+-- ROLLBACK (only if ever wanted; not needed for any function of the product):
+--   grant usage, select, update on sequence public.payment_mandate_events_id_seq to anon, authenticated;
+-- =====================================================================================================
+
+revoke usage, select, update on sequence public.payment_mandate_events_id_seq from anon, authenticated;

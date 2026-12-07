@@ -4,6 +4,7 @@ import { db, audit, env, rupees, sendMail, ADMINS } from "./server.ts";
 import { readConfig } from "./entitlement.mjs";
 import { claimEvent } from "./payflow.mjs";
 import { providerFetch, PROVIDER_TIMEOUT_MS } from "./providererr.mjs";
+import { razorpayKeyMode, gatewayEnvChecker, guardedProvider } from "./gatewayenv.mjs";
 
 export async function loadCfg() {
   const { data } = await db!.from("ccu_config").select("*").eq("id", 1).maybeSingle();
@@ -44,9 +45,17 @@ export const events = {
   async fail(key: string, why: string) { await db!.from("payment_events").update({ processed_at: null, outcome: "failed:" + why }).eq("event_key", key); },
 };
 
-/** Everything payflow.mjs needs, wired to the real database and the real gateway. */
+/** The mode of the Razorpay key this server really holds ("live" | "test" | null). Read from the key itself, never from a separate setting. */
+export const keyMode = () => razorpayKeyMode(env("RAZORPAY_KEY_ID"));
+
+/**
+ * Everything payflow.mjs needs, wired to the real database and the real gateway.
+ * Test/live isolation (D3): the key mode is checked against the database (ccu_gateway_env_check) before every provider call and before checkout and settlement; a mismatch or an unknown
+ * mode is refused (503, nothing created, nothing read from Razorpay, nothing applied). The database refuses again inside ccu_begin_checkout / ccu_settle_payment and by a trigger.
+ */
 export function payDeps() {
-  return { rpc, provider, notify, alertAdmins, events, audit, planRef: env("RAZORPAY_PLAN_ID") };
+  const gatewayEnv = gatewayEnvChecker(rpc, keyMode);
+  return { rpc, provider: guardedProvider(provider, gatewayEnv), gatewayEnv, notify, alertAdmins, events, audit, planRef: env("RAZORPAY_PLAN_ID") };
 }
 
 export async function emailOf(userId: string): Promise<string> {

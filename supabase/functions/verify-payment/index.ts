@@ -23,6 +23,7 @@ serve(async ({ req, caller, body }) => {
   if (!r.ok) {
     if (r.status === "unknown_order") return json(req, { error: "unknown_order" }, 404);                     // someone else's order, or one we never made
     if (r.status === "pending") return json(req, { ok: false, status: "pending" });
+    if (String(r.status).startsWith("gateway_environment_")) return json(req, { error: r.status }, 503);          // the key mode does not match this database: nothing was read or recorded
     return json(req, { ok: false, status: r.status }, r.status === "failed" ? 200 : 409);
   }
   const snap = await snapshot(caller);
