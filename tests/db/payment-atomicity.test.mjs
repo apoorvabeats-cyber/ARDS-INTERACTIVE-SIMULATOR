@@ -14,7 +14,7 @@ test('1. a failure while the entitlement is being written leaves NOTHING half-ap
   const pay = fp.state.capture({ order_id: co.body.order_id, notes: { user_id: u } });
   // make the subscription write fail exactly once, the way a dropped connection or a constraint error would
   // (a sequence is not rolled back with the transaction, so "fail the first time only" holds across the retry)
-  await db.q(`create sequence fail_seq;
+  await db.q(`create sequence fail_seq; grant usage, select, update on sequence fail_seq to service_role;
     create function boom() returns trigger language plpgsql as $$ begin if nextval('fail_seq') = 1 then raise exception 'simulated entitlement write failure'; end if; return new; end $$;
     create trigger boom before insert or update on user_subscriptions for each row execute function boom();`);
   const body = hook.paymentCaptured(pay);

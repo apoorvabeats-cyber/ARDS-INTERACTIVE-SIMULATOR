@@ -34,3 +34,14 @@ PostgreSQL refuses to run as root. On a normal laptop that is a non-issue. In a 
 | `migration.test.mjs` | production-shaped data is kept and backfilled; duplicate rows abort with nothing changed; re-running is harmless; no table, column or data is dropped (only its own triggers/policies, one old function signature and one check constraint are replaced) |
 
 A fake provider can only be as right as its reading of Razorpay's documentation. These tests are not evidence that Razorpay, Google Play or the App Store behave as documented.
+
+## As the server key, on production's privileges
+Everything above connects as the database owner. Production's default privileges differ from Supabase's historic ones (see `supabase/SERVICE-ROLE-GRANTS.md`), so a second mode exists:
+
+```
+CCU_PROD_ACL=1                 # build the databases with production's default privileges (bootstrap-prod-acl.sql) and the production-only corrections
+CCU_RPC_ROLE=service_role      # every db.rpc(...) runs as service_role, like the Edge Functions
+CCU_GRANTS=a.sql,b.sql         # migrations applied last (here the service_role grants)
+npm run test:service-role      # all three, with the two grants files
+```
+`service-role-grants.test.mjs` builds those databases itself (`freshDb('ccu_prod_nogrants')`, `freshDb('ccu_prod_granted')`) and checks the exact privilege matrix, the direct operations of the Edge Functions, idempotence and the rollbacks.
