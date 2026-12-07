@@ -7,7 +7,7 @@ Every tracked file is classified by a deny-by-default policy (`supabase/premium/
 | Class | Files | MB |
 |---|---|---|
 | premium | 897 | 401.8 |
-| public-required | 57 | 8.3 |
+| public-required | 57 | 7.3 |
 | repo-internal | 306 | n/a |
 
 Premium files by type:
