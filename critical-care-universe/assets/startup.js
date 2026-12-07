@@ -114,7 +114,7 @@
   };
 
   let brandAt = 0;
-  let scoreReady = false, timerDone = false;
+  let scoreReady = false, videoReady = false, timerDone = false;
   const openHint = document.createElement("p");
   openHint.className = "startup-opening"; openHint.textContent = "Opening the hall\u2026"; openHint.hidden = true;
   startup.appendChild(openHint);
@@ -129,36 +129,52 @@
       .catch(() => { try { audio.load(); } catch (err) {} })
       .then(() => { scoreReady = true; maybeEnable(); prepareHome(); });
   };
+  /* The logo video is downloaded whole from the first notice screen (it is small, so it goes first, then the music), and
+     played from memory at the tap, so a slow connection can no longer make it miss its start. */
+  const video = startup.querySelector(".startup-video");
+  const VIDEO_SRC = video ? video.src : "";
+  const prepareVideo = () => {
+    if (!video || !VIDEO_SRC) { videoReady = true; return Promise.resolve(); }
+    return fetch(VIDEO_SRC, { cache: "force-cache" })
+      .then((r) => { if (!r.ok) throw new Error("logo"); return r.arrayBuffer(); })
+      .then((buf) => { video.src = URL.createObjectURL(new Blob([buf], { type: "video/mp4" })); video.load(); })
+      .catch(() => { /* the video keeps its own address and is fetched when it plays */ })
+      .then(() => { videoReady = true; maybeEnable(); });
+  };
   const logoElapsed = () => performance.now() - brandAt;
   const joinMusic = () => {
     /* if the music starts a moment late, move it to where the logo is, so the two stay together */
     const lag = logoElapsed() / 1000;
     try { if (lag > 0.3 && Math.abs(audio.currentTime - lag) > 0.3 && audio.duration > lag) audio.currentTime = lag; } catch (err) {}
   };
-  const runSvgLogo = () => {
-    const list = logo.getAnimations({ subtree: true });
-    list.forEach((animation) => { try { animation.pause(); animation.currentTime = 0; animation.play(); } catch (err) {} });
-    window.setTimeout(() => { if (!loading) openHint.hidden = false; loadApp(); }, 8000);
-  };
-  /* The logo shot: a silent video of the new logo build (13 s), in step with the score. Anything wrong with the video and the
-     drawn logo runs instead, exactly as before. */
-  const video = startup.querySelector(".startup-video");
+  /* The logo shot: a silent video of the new logo build (13 s), in step with the score. The new logo is the only logo: if the
+     video does not start it is tried again (from the network), and only after three tries does the app open without it. */
   const runLogo = () => {
-    let fell = false;
-    const fallBack = () => { if (fell) return; fell = true; try { video.pause(); } catch (err) {} startup.classList.add("is-svg-logo"); runSvgLogo(); };
-    if (!video || video.error) { fallBack(); return; }
-    /* Start the video at once. A phone may not load a video until it is told to play (this runs from the Continue tap, so
-       playing is allowed), so waiting for it to be "ready" first could never finish. If it has not started within six seconds,
-       or errors, the drawn logo runs instead. */
-    let playingNow = false;
-    video.addEventListener("playing", () => { playingNow = true; }, { once: true });
-    video.addEventListener("error", fallBack, { once: true });
-    video.addEventListener("ended", () => { if (!fell && !loading) openHint.hidden = false; if (!fell) loadApp(); }, { once: true });
-    try { video.currentTime = 0; } catch (err) {}
-    const playing = video.play();
-    if (playing && playing.catch) playing.catch(fallBack);
-    window.setTimeout(() => { if (!playingNow) fallBack(); }, 6000);
-    window.setTimeout(() => { if (!fell && !loading) { openHint.hidden = false; loadApp(); } }, 21000);   /* never stuck on the logo */
+    let attempt = 0, playingNow = false, done = false, waitTimer = 0;
+    const finish = () => { if (done) return; done = true; window.clearTimeout(waitTimer); if (!loading) openHint.hidden = false; loadApp(); };
+    const retry = () => {
+      if (playingNow || done) return;
+      window.clearTimeout(waitTimer);
+      if (attempt >= 3) { finish(); return; }
+      tryPlay();
+    };
+    const tryPlay = () => {
+      attempt += 1;
+      if (attempt > 1 || video.error) {
+        video.src = VIDEO_SRC + (VIDEO_SRC.indexOf("?") < 0 ? "?" : "&") + "r=" + attempt + Date.now();
+        try { video.load(); } catch (err) {}
+      }
+      try { video.currentTime = 0; } catch (err) {}
+      const playing = video.play();
+      /* if the phone refuses to play until touched (Low Power Mode), the next touch starts it */
+      if (playing && playing.catch) playing.catch(() => { startup.addEventListener("pointerdown", () => { try { video.play(); } catch (err) {} }, { once: true }); });
+      waitTimer = window.setTimeout(retry, 15000);
+    };
+    video.addEventListener("playing", () => { playingNow = true; window.clearTimeout(waitTimer); }, { once: true });
+    video.addEventListener("error", retry);
+    video.addEventListener("ended", finish, { once: true });
+    tryPlay();
+    window.setTimeout(finish, 40000);   /* never stuck on the logo */
   };
 
   const startMusic = async () => {
@@ -202,10 +218,10 @@
   go.disabled = true;
   function maybeEnable() {
     if (!timerDone) return;
-    if (scoreReady || performance.now() > 40000) { go.disabled = false; go.textContent = "Continue"; }
-    else { go.disabled = true; go.textContent = "Preparing the music\u2026"; window.setTimeout(maybeEnable, 700); }
+    if ((scoreReady && videoReady) || performance.now() > 40000) { go.disabled = false; go.textContent = "Continue"; }
+    else { go.disabled = true; go.textContent = "Preparing the logo and music\u2026"; window.setTimeout(maybeEnable, 700); }
   }
-  prepareScore();
+  prepareVideo().then(prepareScore);
   const showBrand = () => {
     if (branded || go.disabled) return;
     branded = true;
@@ -232,7 +248,7 @@
   window.setTimeout(() => {
     legal1.hidden = true;
     legal2.hidden = false;
-    let left = 7;
+    let left = 10;
     go.textContent = "Continue in " + left;
     const tick = window.setInterval(() => {
       left -= 1;
