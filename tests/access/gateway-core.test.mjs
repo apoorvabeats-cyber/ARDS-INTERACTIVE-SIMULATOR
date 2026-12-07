@@ -145,7 +145,7 @@ test('one missing file does not break its neighbours in the same batch', async (
 });
 
 test('the service worker file stores nothing: no Cache API, no web storage, no persisted token; it only answers addresses from the manifest', () => {
-  const sw = readFileSync(new URL('../../ccu-gateway-sw.js', import.meta.url), 'utf8');
+  const sw = readFileSync(new URL('../../supabase/premium/gateway-sw.phase2.js', import.meta.url), 'utf8');
   assert.ok(!/\bcaches\b/.test(sw), 'no Cache API'); assert.ok(!/localStorage|sessionStorage|indexedDB/.test(sw), 'no storage'); assert.ok(!/service_role|SERVICE_ROLE/i.test(sw));
   assert.ok(/ccu-gateway:credentials/.test(sw) && /MessageChannel/.test(sw), 'the session comes from an open page');
   const core = readFileSync(new URL('../../critical-care-universe/auth/gateway-core.js', import.meta.url), 'utf8');

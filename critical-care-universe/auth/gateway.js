@@ -1,30 +1,29 @@
-/* Critical Care Universe: premium content gateway, page side.
-   Registers the service worker (ccu-gateway-sw.js at the site root) and hands it the signed-in person's session when it asks, so that it can obtain
-   short-lived links from the server. Safe to load anywhere: with no service worker support or no sign-in nothing happens and nothing breaks. */
+/* Critical Care Universe: premium content gateway, page side - RETIRED for now.
+   Premium files are still served from their public addresses, so no service worker is registered. This script only removes a gateway worker that an
+   earlier visit installed (and reloads the page once if that worker was controlling it), then offers the same small API the sign-in page expects.
+   The registering version is kept in supabase/premium/gateway.phase2.js for the premium migration. */
 (function () {
   "use strict";
-  if (!("serviceWorker" in navigator) || window.__ccuGatewayLoaded) return;
+  if (window.__ccuGatewayLoaded) return;
   window.__ccuGatewayLoaded = true;
-  var me = document.currentScript, HERE = new URL("./", me && me.src ? me.src : location.href).href, SW = new URL("../../ccu-gateway-sw.js", HERE).href, SCOPE = new URL("../../", HERE).href;
-  function access() { try { if (window.ccuAccess) return window.ccuAccess; } catch (e) {} try { return window.top.ccuAccess || null; } catch (e) { return null; } }
-  navigator.serviceWorker.addEventListener("message", function (ev) {
-    if (!ev.data || ev.data.type !== "ccu-gateway:credentials" || !ev.ports || !ev.ports[0]) return;
-    var A = access(); if (!A || !A.credentials) return ev.ports[0].postMessage(null);
-    A.credentials().then(function (c) { ev.ports[0].postMessage(c || null); }, function () { ev.ports[0].postMessage(null); });
-  });
+  try {
+    if ("serviceWorker" in navigator && navigator.serviceWorker.getRegistrations) {
+      var controlled = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.getRegistrations().then(function (list) {
+        var gone = [];
+        list.forEach(function (r) {
+          try { var w = r.active || r.waiting || r.installing; if (w && /ccu-gateway-sw\.js/.test(w.scriptURL)) gone.push(r.unregister()); } catch (e) {}
+        });
+        if (!gone.length) return;
+        Promise.all(gone).then(function () {
+          try { if (controlled && !sessionStorage.getItem("ccu-gw-retired")) { sessionStorage.setItem("ccu-gw-retired", "1"); location.reload(); } } catch (e) {}
+        }, function () {});
+      }).catch(function () {});
+    }
+  } catch (e) {}
   window.ccuGateway = {
-    ready: function () { return navigator.serviceWorker.register(SW, { scope: SCOPE, updateViaCache: "none" }).then(function () { return navigator.serviceWorker.ready; }); },
-    /* Resolves once this page is controlled by the gateway (the first visit installs it a moment after the page loads), or after a few seconds so a browser without service workers still proceeds. */
-    controlled: function () {
-      return new Promise(function (res) {
-        var done = false, fin = function () { if (!done) { done = true; res(!!navigator.serviceWorker.controller); } };
-        if (navigator.serviceWorker.controller) return fin();
-        navigator.serviceWorker.addEventListener("controllerchange", fin);
-        window.ccuGateway.ready().then(function () { if (navigator.serviceWorker.controller) fin(); }, fin);
-        setTimeout(fin, 6000);
-      });
-    },
-    signedOut: function () { try { if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: "ccu-gateway:signed-out" }); } catch (e) {} }
+    ready: function () { return Promise.resolve(); },
+    controlled: function () { return Promise.resolve(false); },
+    signedOut: function () {}
   };
-  window.ccuGateway.ready().catch(function () { /* blocked or unsupported: premium pages then simply do not open until it works */ });
 })();
