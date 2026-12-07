@@ -90,7 +90,7 @@
         '<div class="cg-links"><button class="cg-link" type="button" data-go="forgot">Forgot password?</button><button class="cg-link" type="button" data-go="signup">Create account</button></div>';
     },
     signup: function (o) {
-      return '<h1>Create your account</h1><p class="cg-sub">Confirm your email, then explore Critical Care Universe with a free 15-minute trial. Approved beta doctors get full access.</p>' + MSGBOX +
+      return '<h1>Request beta access</h1><p class="cg-sub">Create an account. You will confirm your email, then wait for approval.</p>' + MSGBOX +
         '<form data-form="signup" novalidate>' + nameField() + emailField(o.email) + pwField("cgPw", "Password", "new-password", "At least " + MIN_PW + " characters") +
         '<div class="cg-meter" aria-hidden="true"><i id="cgMeter"></i></div><p class="cg-hint" id="cgHint">Use ' + MIN_PW + '+ characters. A mix of letters, numbers and symbols is stronger.</p>' +
         '<div style="height:10px"></div>' + pwField("cgPw2", "Confirm password", "new-password", "Type it again") + btn("Create account") + '</form>' +
@@ -107,7 +107,7 @@
         '<div class="cg-meter" aria-hidden="true"><i id="cgMeter"></i></div><div style="height:12px"></div>' + pwField("cgPw2", "Confirm new password", "new-password", "Type it again") + btn("Save password") + '</form>';
     },
     verify: function (o) {
-      return '<div class="cg-state">' + ICON.mail + '<h1>Check your email</h1><p class="cg-sub">We sent a confirmation link to <b>' + esc(o.email) + '</b>. Open it on this device to verify your address. Once it is confirmed you can sign in and start your free trial.</p></div>' + MSGBOX +
+      return '<div class="cg-state">' + ICON.mail + '<h1>Check your email</h1><p class="cg-sub">We sent a confirmation link to <b>' + esc(o.email) + '</b>. Open it on this device to verify your address. Next, your request goes to <b>Pending approval</b> until a team member approves it.</p></div>' + MSGBOX +
         '<button class="cg-btn" type="button" id="cgResend" data-act="resend">Resend email</button>' +
         '<div class="cg-links"><button class="cg-link" type="button" data-go="login">Back to sign in</button></div>';
     },
