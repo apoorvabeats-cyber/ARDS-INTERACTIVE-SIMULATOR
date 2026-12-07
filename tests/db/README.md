@@ -1,6 +1,6 @@
 # Payment database tests
 
-These run the **real** migrations (`supabase/sql/ccu-access-migration.sql`, then `ccu-payment-integrity-migration.sql`, unchanged) on a **real PostgreSQL 17**
+These run the **real** migrations (`supabase/sql/ccu-access-migration.sql`, then `ccu-payment-integrity-migration.sql`, unchanged; the default test database also has the staging hardening migrations listed in `supabase/sql/STAGING-HARDENING-ORDER.md`, and `freshDb('ccu_template')` is the database without them) on a **real PostgreSQL 17**
 (`embedded-postgres`, started automatically on a random port), and drive `supabase/functions/_shared/payflow.mjs` (the same code the Edge Functions run)
 against a fake Razorpay. Concurrency tests use several database connections at once. No network, no Supabase, no Razorpay.
 
@@ -25,6 +25,10 @@ PostgreSQL refuses to run as root. On a normal laptop that is a non-issue. In a 
 | `apple-differential.test.mjs` | the official library and the pure-JS verifier (used where the official one cannot run: Supabase's hosted Deno 2.1.4) must give the same decision on valid data, wrong app / environment / chain, expiry, 500 bit-flip mutations, a forged inner transaction; plus the runtime probe (no database needed) |
 | `google-verification.test.mjs` | price, currency and time from `orders.get` (never `recurringPrice`); an unreadable order is flagged and unpriced; void/refund confirmed against the order; a void for an unknown token held and applied later; overdue alert |
 | `mandate-admin.test.mjs` | the administrator workflow for unverified mandates against a fake Razorpay that records every call: list; verify (active / cancelled / completed / not found / unavailable / unrecognised); cancel (confirmed / failed / not found); reason mandatory; administrator, time and provider answer recorded; "not found" never becomes "cancelled"; nothing silently active; audit trail |
+| `hardening-fb-fc.test.mjs` | F-B (`ccu_config.updated_by` unreadable by browsers; staging_08) and F-C (helper functions executable only by `service_role`; staging_09), each against the database without them (before / after) |
+| `replay-order-fg.test.mjs`, `replay-order-fg-validation.test.mjs` | F-G (staging_10): renewals settled in any order end at the fair date when every valid payment has a complete, plausible provider cycle (partial correction: FG-3/FG-4 show late `payment.captured` events without cycle information are still misattributed; F-H open); fallback to `captured_at` for missing, invalid, inverted or future cycles; seeded fuzz against the previous function; read-only impact query; migration, guard and rollback |
+| `search-path.test.mjs` | `ccu_lock_user` and `ccu_add_month` carry `search_path = pg_catalog, pg_temp` (staging_11): hostile-schema and temporary-type shadowing before / after, identical results and lock keys, ACLs unchanged, guard, rollback |
+| `webhook-ordering.test.mjs` | duplicate and out-of-order Razorpay deliveries (WH-1..), including reverse-order renewals (WH-4b, fixed by F-G) |
 | `migration-docs.test.mjs` | every SQL block in `supabase/MIGRATION-payment-integrity.md` runs and returns what it says |
 | `migration.test.mjs` | production-shaped data is kept and backfilled; duplicate rows abort with nothing changed; re-running is harmless; no table, column or data is dropped (only its own triggers/policies, one old function signature and one check constraint are replaced) |
 

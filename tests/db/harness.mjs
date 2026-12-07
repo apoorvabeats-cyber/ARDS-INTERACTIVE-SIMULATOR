@@ -11,6 +11,16 @@ const SQL = (p) => readFileSync(join(HERE, p), 'utf8');
 let server = null, dir = null, port = 0, base = null;
 const pools = new Set();                       // every pool opened by freshDb: all are ended before the server is stopped, so no connection is left to be cut off by the shutdown
 const PW = 'pw';
+/** Stand-in for what ccu-staging's baseline (staging_00) provides and F-C needs: the sign-up function. The trigger that calls it on auth.users is added only by the tests that exercise sign-up (SIGNUP_TRIGGER),
+ *  so the other tests, which insert their own beta_access rows, are unaffected. */
+export const SIGNUP_FN = `create function public.handle_new_user() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.beta_access (user_id, email, access_status) values (new.id, new.email, 'pending') on conflict (user_id) do nothing;
+  return new;
+end; $$;`;
+export const SIGNUP_TRIGGER = `create trigger on_auth_user_created after insert on auth.users for each row execute function public.handle_new_user();`;
+/** Staging migrations applied after the payment-integrity chain, in order: F-B (staging_08), F-C (staging_09), F-G (staging_10), search_path (staging_11). */
+export const HARDENING = ['ccu-config-column-privileges.sql', 'ccu-helper-function-privileges.sql', 'ccu-replay-order-fg.sql', 'ccu-search-path-fix.sql'];
 
 export async function startServer() {
   if (server) return;
@@ -30,6 +40,15 @@ export async function startServer() {
   await t.query(SQL('../../supabase/sql/ccu-payment-integrity-migration.sql'));                          // the migration under test, applied unchanged
   await t.query(SQL('../../supabase/sql/ccu-razorpay-environment-isolation.sql'));                       // D3: Razorpay test/live isolation, applied after it, unchanged
   await t.end();
+  // The same chain plus the staging hardening migrations in the order they were applied to ccu-staging (staging_08..staging_11). freshDb() uses this by default;
+  // freshDb('ccu_template') is the database BEFORE them, for the tests that compare before and after.
+  const admin3 = new pg.Client({ host: 'localhost', port, user: 'postgres', password: PW, database: 'postgres' });
+  await admin3.connect(); await admin3.query('create database ccu_template_hardened template ccu_template'); await admin3.end();
+  const h = new pg.Client({ host: 'localhost', port, user: 'postgres', password: PW, database: 'ccu_template_hardened' });
+  await h.connect();
+  await h.query(SIGNUP_FN);
+  for (const f of HARDENING) await h.query(SQL('../../supabase/sql/' + f));
+  await h.end();
   base = true;
 }
 export async function stopServer() {
@@ -42,8 +61,8 @@ export async function stopServer() {
 }
 
 let n = 0;
-/** A fresh migrated database. Returns { pool, q, rpc, user, close }. */
-export async function freshDb(template = 'ccu_template') {
+/** A fresh migrated database (default: with the staging hardening migrations; pass 'ccu_template' for the chain without them). Returns { pool, q, rpc, user, close }. */
+export async function freshDb(template = 'ccu_template_hardened') {
   await startServer();
   const name = 'ccu_t' + (++n) + '_' + Math.floor(Math.random() * 1e6);
   const admin = new pg.Client({ host: 'localhost', port, user: 'postgres', password: PW, database: 'postgres' });
