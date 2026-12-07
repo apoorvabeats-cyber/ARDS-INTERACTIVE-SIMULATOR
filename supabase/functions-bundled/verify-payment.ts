@@ -584,6 +584,23 @@ async function beginCheckout(deps, { userId, email, mode, body }, opts = {}) {
     : { mode, subscription_id: made.data.id, amount: plan.price_paise, ...common, description: "CCU monthly access, renews every month until you turn auto-renewal off" } };
 }
 
+/**
+ * The billing period of THIS payment, from the invoice Razorpay issued for it (payment.invoice_id -> GET /invoices/:id: billing_start, billing_end, payment_id, subscription_id).
+ * Used only when the event did not carry the cycle. Anything unexpected (no invoice id, the read fails, the invoice names another payment or subscription, the period is not one plausible monthly cycle) returns null and the caller
+ * does exactly what it did before. It never throws and never writes.
+ */
+async function invoiceCycle(deps, pay, subRef) {
+  try {
+    if (!pay || typeof pay.invoice_id !== "string" || !pay.invoice_id) return null;
+    const r = await deps.provider.get("/invoices/" + encodeURIComponent(pay.invoice_id));
+    const inv = r && r.ok ? r.data : null;
+    if (!inv || inv.id !== pay.invoice_id) return null;
+    if (inv.payment_id && inv.payment_id !== pay.id) return null;
+    if (inv.subscription_id && inv.subscription_id !== subRef) return null;
+    return validProviderPeriod(inv.billing_start, inv.billing_end) ? { start: inv.billing_start, end: inv.billing_end } : null;      // not one plausible monthly cycle -> null -> the previous behaviour
+  } catch { return null; }
+}
+
 /** ---------------------------------------------------------------- a captured payment */
 /**
  * o: { paymentId, ref (order id, or subscription id), kind: "order" | "subscription" | "renewal", userId (if the caller is known), periodHint {start,end} in Unix seconds, actor, reason }
@@ -601,6 +618,7 @@ async function settleRazorpayPayment(deps, o) {
   let hint = null;
   if (o.kind !== "order") {
     let h = o.periodHint;
+    if (!h) h = await invoiceCycle(deps, pay, o.ref);                                                          // the payment's OWN billing period, read from its invoice (F-H)
     if (!h) { const s = await deps.provider.get("/subscriptions/" + encodeURIComponent(o.ref)); if (s.ok) h = { start: s.data.current_start, end: s.data.current_end }; }       // first charge, read at checkout time
     hint = h ? validProviderPeriod(h.start, h.end) : null;
     if (h && !hint) await deps.audit?.(o.actor, "provider_period_rejected", o.paymentId, { start: h.start, end: h.end });

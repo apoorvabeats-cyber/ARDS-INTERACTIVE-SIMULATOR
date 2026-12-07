@@ -13,7 +13,7 @@ Apply after `ccu-access-migration.sql`, `ccu-payment-integrity-migration.sql` an
 Rollbacks (never applied): `ccu-replay-order-fg-rollback.sql` (`d711e0fdecdc5a34852bd3e70a8281716eea80c3681ceea40bce2b820fe731d5`, restores the previous `ccu_replay_web`), `ccu-search-path-fix-rollback.sql` (`864868406b5a253b92f0a985852b29081d05dab560de61736ac4355761b71f4c`, `RESET search_path`). F-B and F-C roll back with the one-line statements in their headers.
 Read-only: `ccu-replay-order-fg-impact.sql` (`b404584dd45dfa299dbfd036c3d52a954b8babc4319947c98e5ebea3dd260240`) lists accounts whose expiry F-G would change.
 
-Not included and still open: F-H (invoice-cycle lookup in `payflow.mjs`, deferred until real Razorpay payloads are captured), the environment-label migration (on hold), and the audit note on `staging_04`..`staging_07`.
+Not included in these four migrations: F-H is application code, not a migration (`invoiceCycle` in `payflow.mjs`, the 18 re-bundled functions, `invoice-cycle-fh.test.mjs`). It is NOT deployed anywhere and NOT verified against real Razorpay payloads, so F-H remains open, the environment-label migration (on hold), and the audit note on `staging_04`..`staging_07`.
 
 ## Provenance of the four files (what was and was not verified)
 - `ccu-replay-order-fg.sql` (F-G) and `ccu-search-path-fix.sql` (search_path): hashes were checked against the hashes approved for ccu-staging.

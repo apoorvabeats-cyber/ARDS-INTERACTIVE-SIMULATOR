@@ -7,7 +7,7 @@ const sec = (ms) => Math.floor(ms / 1000);
 
 /** A stand-in for api.razorpay.com. Holds the provider's side of the truth; tests change it to simulate what the provider does. */
 export function fakeRazorpay() {
-  const s = { mode: 'live', n: 0, payments: {}, refunds: {}, disputes: {}, subs: {}, orders: {}, calls: [], cancelFailures: 0, createFailures: 0, readFailures: 0, notFoundStatus: 400 };
+  const s = { mode: 'live', n: 0, payments: {}, refunds: {}, disputes: {}, subs: {}, invoices: {}, orders: {}, calls: [], cancelFailures: 0, createFailures: 0, readFailures: 0, notFoundStatus: 400 };
   const id = (p) => p + '_' + String(++s.n).padStart(8, '0');
   const res = (ok, status, data) => ({ ok, status, data });
   // Razorpay documents an unknown id as HTTP 400 BAD_REQUEST_ERROR "The id provided does not exist" (razorpay.com/docs/api: Fetch a Payment With ID, Create a Subscription). s.notFoundStatus = 404 simulates a 404 instead.
@@ -19,7 +19,7 @@ export function fakeRazorpay() {
       const lst = path.match(/^\/payments\/([^/]+)\/refunds$/);
       if (lst) { if (!s.payments[lst[1]]) return missing(); const items = Object.values(s.refunds).filter((r) => r.payment_id === lst[1]); return res(true, 200, structuredClone({ entity: 'collection', count: items.length, items })); }
       const [, kind, key] = path.match(/^\/(\w+)\/([^/]+)$/) || [];
-      const bag = { payments: s.payments, refunds: s.refunds, disputes: s.disputes, subscriptions: s.subs }[kind];
+      const bag = { payments: s.payments, refunds: s.refunds, disputes: s.disputes, subscriptions: s.subs, invoices: s.invoices }[kind];
       return bag && bag[key] ? res(true, 200, structuredClone(bag[key])) : missing();
     },
     async post(path, body) {
@@ -55,7 +55,11 @@ export function fakeRazorpay() {
   s.charge = (subId, o = {}) => {
     const x = s.subs[subId]; const start = o.start ?? (x.current_end ? x.current_end * 1000 : Date.now() - 5000); const end = o.end ?? addMonth(start);
     x.status = 'active'; x.paid_count++; x.current_start = sec(start); x.current_end = sec(end);
-    return s.capture({ amount: o.amount ?? PRICE, order_id: id('order'), subscription_id: subId });
+    const p = s.capture({ amount: o.amount ?? PRICE, order_id: id('order'), subscription_id: subId });
+    // per Razorpay's published schemas: a subscription charge's payment carries invoice_id and created_at (Unix seconds); the invoice carries payment_id, subscription_id, billing_start, billing_end
+    if (!o.noInvoice) { const inv = { id: id('inv'), entity: 'invoice', subscription_id: subId, payment_id: p.id, status: 'paid', billing_start: sec(start), billing_end: sec(end) }; (s.invoices ||= {})[inv.id] = inv; p.invoice_id = inv.id; }
+    p.created_at = sec(o.paymentCreatedAt ?? start); if (o.noSubscriptionId) delete p.subscription_id;
+    return p;
   };
   s.refund = (paymentId, o = {}) => {
     const p = s.payments[paymentId]; const amount = o.amount ?? p.amount; const r = { id: o.id || id('rfnd'), payment_id: paymentId, amount, currency: 'INR', status: o.status || 'processed', speed_processed: 'normal' };
