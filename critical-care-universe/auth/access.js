@@ -55,6 +55,7 @@
 
   /** Ask the server what this account may do. {legacy} when the access functions are not deployed yet, {authExpired}, {error}, or the verdict. */
   async function entitle() {
+    if (S.cfg && S.cfg.accessFunctions === false) return { legacy: true };      /* the access functions are not deployed on this project: no call is made (a call to a missing function fails the browser's preflight check) */
     var r = await fn("get-entitlement", {});
     if (r.status === 404) return { legacy: true };
     if (r.status === 401) return { authExpired: true };
