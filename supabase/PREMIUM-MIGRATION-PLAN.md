@@ -29,3 +29,6 @@ All 897 premium files, and 42 files deleted earlier, are in the public history (
 - After step 7: `git revert` the removal commit (public copies return; set the manifest back to `transition` with `node scripts/premium-manifest.mjs --mode transition`), or restore from the backup archive (hash recorded in `removed.json`). Objects in the bucket are untouched by either.
 - Gateway failure in the field: unregister is not needed; revert the deploy. `strict` mode returns 404 rather than leaking, so a broken bucket fails closed.
 - Lost bucket: re-run step 2 from the repository history or the backup archive.
+
+## Note (8 Dec): the access check was added to the simulator pages
+The page `<head>` of 139 app pages now loads `critical-care-universe/auth/guard.js`, so the free-trial clock keeps running on every page (see `tests/access/guard-coverage.test.mjs`). Those premium files therefore have new bytes. The inventory, upload plan and dry-run report are regenerated. **The staging bucket still holds the earlier bytes of these files**, so `--verify` on staging will report them as different until they are replaced. The upload never overwrites, so replacing them means deleting those objects first, which needs the owner's approval. The production bucket does not exist yet, so nothing there is affected.

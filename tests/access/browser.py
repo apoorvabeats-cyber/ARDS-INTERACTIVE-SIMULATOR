@@ -552,6 +552,50 @@ def t26_tap_on_home_then_module_page_opens_and_counts_without_a_second_start(pw)
 
 
 @scenario
+def t41_simulator_pages_outside_the_shell_keep_the_trial_clock_running(pw):
+    """From Home into a simulator that sits in the top folder (OSCE World, a premium page): the clock keeps counting there, with no second start.
+    Before the access check was added to those pages the clock stopped as soon as the person left Home."""
+    f = Fake(); e, p = home(pw, f)
+    p.locator("#bSet").click(); sleep(0.8)
+    assert f.count("start-trial") == 1
+    p.goto(BASE + "../osce.html", wait_until="domcontentloaded"); e.wait("!!document.querySelector('.ca-pill')", 12000); sleep(1.5)
+    assert f.count("start-trial") == 1, "no second start: " + str(f.names())
+    assert "FREE TRIAL" in pill_text(p)
+    b = f.count("heartbeat-trial"); sleep(2.5)
+    assert p.evaluate("window.ccuAccess.state().running") is True, "the clock is running on the simulator page"
+    e.close()
+
+
+@scenario
+def t42_sweep_every_app_page_counts_after_a_home_tap(pw):
+    """SLOW sweep (set CCU_SWEEP=1): start the trial on Home, then open EVERY app page in turn. On each, the clock must be running, with no second start.
+    Skipped unless CCU_SWEEP is set."""
+    if not os.environ.get("CCU_SWEEP"):
+        return
+    import subprocess
+    skip = {"404.html", "index.html", "critical-care-universe/index.html", "critical-care-universe/admin/index.html"}
+    pages = [f for f in subprocess.check_output(["git", "ls-files", "-z", "*.html"], cwd=ROOT, text=True).split("\0") if f
+             and not f.startswith(("tests/", "supabase/", ".github/", "critical-care-universe/legal/")) and f not in skip]
+    f = Fake(); e, p = home(pw, f)
+    p.locator("#bSet").click(); sleep(0.8)
+    assert f.count("start-trial") == 1
+    bad = []
+    from urllib.parse import quote
+    for path in pages:
+        try:
+            p.goto(BASE + "../" + quote(path), wait_until="domcontentloaded", timeout=30000)
+            e.wait("!!document.querySelector('.ca-pill') && window.ccuAccess && window.ccuAccess.state().running === true", 15000)
+        except Exception as ex:
+            bad.append((path, "not counting: " + str(ex)[:80])); continue
+        if f.count("start-trial") != 1:
+            bad.append((path, "a second start was made"))
+    print("  swept", len(pages), "pages;", len(bad), "problems")
+    assert not bad, bad[:10]
+    assert f.left() < 900, "the balance went down while moving between pages, and was never reset: " + str(f.left())
+    e.close()
+
+
+@scenario
 def t27_refresh_keeps_the_balance_and_never_resets_it(pw):
     f = Fake(); e, p = home(pw, f)
     p.locator("#bSet").click(); sleep(4)
