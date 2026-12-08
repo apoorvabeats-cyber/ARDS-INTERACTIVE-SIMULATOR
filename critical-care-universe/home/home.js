@@ -144,7 +144,7 @@ const QUICK = [
   { name: "Formulas and criteria", sub: "Scores and calculators", ic: "sig", href: R + "formulas.html" },
   { name: "Drugs and doses", sub: "ICU drug reference", ic: "drug", href: R + "antibiotics.html" },
   { name: "ABG photo simulator", sub: "Read the gas, then the patient", ic: "abg", href: R + "ABG_Photo_Interpreter_Simulator.html" },
-  { name: "MCQs", sub: "Question bank by system", ic: "mcq", href: R + "index.html" },
+  { name: "MCQs", sub: "Question bank by system", ic: "mcq", href: R + "index.html?tab=test" },
 ];
 const SLOT = { a: [22.8, 0.5], b: [44, 0.5], c: [22.8, 19.6], d: [44, 19.6], p: [0, 0.5], e: [33.4, 19.6] };
 const TEAM = [

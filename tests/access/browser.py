@@ -567,6 +567,30 @@ def t41_simulator_pages_outside_the_shell_keep_the_trial_clock_running(pw):
 
 
 @scenario
+def t43_icu_door_and_mcqs_button_on_home_keep_the_clock_running_and_mcqs_opens_the_mcq_tab(pw):
+    """Home -> the ICU door and Home -> Quick -> MCQs both land on the Human Atlas page at the site root. That page carries the access check now,
+    so the clock keeps counting there; and the MCQs button opens the question bank, not the front of the Atlas."""
+    f = Fake(); e, p = home(pw, f)
+    p.locator("#bQuick").click()
+    e.wait("[...document.querySelectorAll('a.qt')].every(function(a){return a.style.pointerEvents==='auto'&&a.style.opacity==='1'})", 20000)      # the tiles have flowed in
+    assert f.count("start-trial") == 1, f.names()
+    p.locator("a.qt", has_text="MCQs").first.click(force=True)
+    until(lambda: "tab=test" in p.url, 20, "the MCQs button to open the question bank page")
+    e.wait("!!document.querySelector('.ca-pill')", 15000); sleep(1.5)
+    assert "FREE TRIAL" in pill_text(p), pill_text(p)
+    assert f.count("start-trial") == 1, "no second start: " + str(f.names())
+    e.wait("document.querySelectorAll('[data-mcq-system]').length>1", 20000)          # the question bank's list of systems is on screen
+    assert p.evaluate("window.ccuAccess.state().running") is True
+    e.close()
+    f = Fake(); e, p = home(pw, f)
+    p.locator("#bSet").click(); sleep(0.8)
+    p.goto(BASE + "../index.html?open=1", wait_until="domcontentloaded"); e.wait("!!document.querySelector('.ca-pill')", 15000); sleep(1.5)
+    assert f.count("start-trial") == 1, "no second start: " + str(f.names())
+    assert "FREE TRIAL" in pill_text(p) and p.evaluate("window.ccuAccess.state().running") is True
+    e.close()
+
+
+@scenario
 def t42_sweep_every_app_page_counts_after_a_home_tap(pw):
     """SLOW sweep (set CCU_SWEEP=1): start the trial on Home, then open EVERY app page in turn. On each, the clock must be running, with no second start.
     Skipped unless CCU_SWEEP is set."""
