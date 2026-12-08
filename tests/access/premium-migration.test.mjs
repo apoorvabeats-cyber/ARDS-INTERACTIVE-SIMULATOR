@@ -63,7 +63,7 @@ before(async () => {
       if (req.headers.authorization !== 'Bearer ' + KEY || !m) { res.writeHead(401); return res.end('{}'); }
       let k = m[2] + '/' + decodeURIComponent(m[3]); if (fold) k = k.toLowerCase();      // fold: a store that ignores letter case, like macOS or Windows file systems
       if (req.method === 'GET') { if (!store.has(k)) { res.writeHead(400); return res.end('{"statusCode":"404"}'); } res.writeHead(200); return res.end(store.get(k)); }
-      if (req.method === 'POST') { if (store.has(k)) { res.writeHead(409); return res.end('{}'); } store.set(k, Buffer.concat(chunks)); res.writeHead(200); return res.end('{}'); }
+      if (req.method === 'POST') { if (store.has(k) && req.headers['x-upsert'] !== 'true') { res.writeHead(409); return res.end('{}'); } store.set(k, Buffer.concat(chunks)); res.writeHead(200); return res.end('{}'); }
       res.writeHead(405); res.end();
     });
   });
@@ -126,6 +126,24 @@ describe('premium migration (fake private storage)', () => {
     r = await run(d, 'premium-migrate.mjs', ['--upload', ...T], env()); assert.equal(r.code, 1); assert.match(r.out, /DIFFERS; not overwritten/);
     assert.deepEqual([...store.get('ccu-premium/sim/model.glb')], [9, 9, 9, 9, 9, 9, 9, 9], 'the differing object was left alone');
     assert.ok(store.has('ccu-premium/sim/clip.mp4'), 'the missing one was uploaded');
+    rmSync(d, { recursive: true });
+  });
+
+  test('--replace-changed replaces only an existing object whose bytes differ, deletes nothing, and is refused for any project but staging', async () => {
+    reset(); const d = makeRepo();
+    await run(d, 'premium-migrate.mjs', ['--upload', ...T], env());
+    store.set('ccu-premium/sim/model.glb', Buffer.from([9, 9, 9, 9, 9, 9, 9, 9]));
+    const before = store.size; log.length = 0;
+    let r = await run(d, 'premium-migrate.mjs', ['--upload', '--replace-changed', ...T], env());
+    assert.equal(r.code, 0, r.out); assert.match(r.out, /replaced 1/); assert.match(r.out, /already there and identical 5/);
+    assert.equal(store.size, before, 'nothing deleted, nothing extra added');
+    assert.deepEqual(log.filter((l) => l.method === 'POST').map((l) => l.upsert), ['true'], 'only the one differing object was written, with upsert');
+    assert.ok(log.every((l) => l.method !== 'DELETE'));
+    r = await run(d, 'premium-migrate.mjs', ['--verify', ...T], env()); assert.equal(r.code, 0, r.out); assert.match(r.out, /ALL VERIFIED/);
+    const prod = 'ruuvtmdabnmutxxqgfkj';      // the production project: refused before any request is made
+    log.length = 0;
+    r = await run(d, 'premium-migrate.mjs', ['--upload', '--replace-changed', '--project-ref', prod], { SUPABASE_URL: `https://${prod}.supabase.co`, SUPABASE_SERVICE_ROLE_KEY: KEY });
+    assert.equal(r.code, 2); assert.match(r.out, /only allowed for the staging project/); assert.equal(log.length, 0);
     rmSync(d, { recursive: true });
   });
 

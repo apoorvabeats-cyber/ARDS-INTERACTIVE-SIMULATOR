@@ -1,5 +1,5 @@
 # Uploads the premium files to the private bucket of the STAGING Supabase project only, or verifies what is there.
-# Manual run only (workflow_dispatch). The project is fixed below; there is no input that can change it. Nothing is ever overwritten or deleted.
+# Manual run only (workflow_dispatch). The project is fixed below; there is no input that can change it. Nothing is ever deleted. The plain "upload" never overwrites; "upload-and-replace-changed" also replaces an object whose bytes differ from this commit (staging only: the script refuses any other project).
 #   upload: the offline plan is rebuilt from this commit, the plan must have no problems, and every file that is missing from the bucket is uploaded (an existing object that differs is reported, never replaced).
 #   verify: every object is downloaded again and its size and SHA-256 are compared with the file in this commit. Prints "verified N of 897".
 # The service-role key (secret STAGING_SERVICE_ROLE_KEY in the environment "staging") is read from the environment by scripts/premium-migrate.mjs only, which never prints it.
@@ -16,6 +16,7 @@ on:
         options:
           - verify
           - upload
+          - upload-and-replace-changed
 
 permissions:
   contents: read
@@ -55,6 +56,7 @@ jobs:
           test -n "$SUPABASE_SERVICE_ROLE_KEY"
           case "$STEP" in
             upload) node scripts/premium-migrate.mjs --upload --project-ref "$STAGING_PROJECT_REF" ;;
+            upload-and-replace-changed) node scripts/premium-migrate.mjs --upload --replace-changed --project-ref "$STAGING_PROJECT_REF" ;;
             verify) node scripts/premium-migrate.mjs --verify --project-ref "$STAGING_PROJECT_REF" ;;
             *) echo "step not allowed"; exit 1 ;;
           esac

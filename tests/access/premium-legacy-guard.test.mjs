@@ -74,7 +74,8 @@ test('no GitHub workflow can use the service-role key, call a storage upload, or
     assert.match(t, /SUPABASE_URL:\s*https:\/\/thxwbxibircmllyowvzl\.supabase\.co/);
     assert.doesNotMatch(t, /ruuvtmdabnmutxxqgfkj/, 'never the production project');
     for (const bad of [/SUPABASE_SECRET/i, /premium-remove-public-copies/, /storage\/v1/, /x-upsert/i, /--apply/, /--confirm/, /migrate-assets/, /legacy/i, /PRODUCTION/i]) assert.doesNotMatch(t, bad, `${STAGING_UPLOAD} must not match ${bad}`);
-    assert.deepEqual([...t.matchAll(/premium-migrate\.mjs (--[a-z]+)/g)].map((m) => m[1]).sort(), ['--plan', '--upload', '--verify'], 'only plan, upload and verify');
+    assert.deepEqual([...t.matchAll(/premium-migrate\.mjs (--[a-z]+)/g)].map((m) => m[1]).filter((x, i, a) => a.indexOf(x) === i).sort(), ['--plan', '--upload', '--verify'], 'only plan, upload and verify');
+    assert.deepEqual([...t.matchAll(/premium-migrate\.mjs --upload (--[a-z-]+)/g)].map((m) => m[1]).filter((x, i, a) => a.indexOf(x) === i).sort(), ['--project-ref', '--replace-changed'], 'upload takes only the staging project and the staging-only replace flag');
     assert.deepEqual([...t.matchAll(/\w*SERVICE_ROLE\w*/gi)].map((m) => m[0]).filter((x, i, a) => a.indexOf(x) === i).sort(), ['STAGING_SERVICE_ROLE_KEY', 'SUPABASE_SERVICE_ROLE_KEY'], 'only the staging key');
   }
   // the old workflow is kept for history, but outside the only folder GitHub executes
@@ -114,6 +115,7 @@ test('the reviewed tool still has its safety properties (so the guard is not pro
   assert.match(t, /--project-ref/);
   assert.match(t, /assetKey/);
   assert.match(t, /'x-upsert': 'false'/);
+  assert.match(t, /--replace-changed is only allowed for the staging project/, 'replacing is refused for any other project');
   assert.match(t, /sha256/i);
   assert.match(t, /bytesOf/);
 });

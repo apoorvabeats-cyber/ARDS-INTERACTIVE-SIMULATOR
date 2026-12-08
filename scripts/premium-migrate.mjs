@@ -1,8 +1,9 @@
 // Moves premium files into the PRIVATE Supabase Storage bucket and proves each copy is intact. It never deletes anything.
 //   node scripts/premium-migrate.mjs --plan                      dry run (default): offline, writes supabase/premium/upload-plan.json and MIGRATION-DRY-RUN.md
 //   node scripts/premium-migrate.mjs --upload --project-ref <ref>   uploads what is missing (needs SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY in the environment)
+//   node scripts/premium-migrate.mjs --upload --replace-changed --project-ref <ref>   as --upload, and ALSO replaces an existing object whose bytes differ from the file in this commit. Allowed ONLY for the staging project (never production); nothing is ever deleted.
 //   node scripts/premium-migrate.mjs --verify --project-ref <ref>   downloads every object and compares size and SHA-256; writes supabase/premium/verified-upload.json when ALL match
-// Safety: --project-ref must equal the reference inside SUPABASE_URL, so a wrong or production project cannot be hit by accident. Nothing is overwritten (x-upsert false).
+// Safety: --project-ref must equal the reference inside SUPABASE_URL, so a wrong or production project cannot be hit by accident. Nothing is overwritten (x-upsert false) except with --replace-changed, which is refused for every project but staging.
 // The service-role key is read from the environment only; it is never printed, logged or written. Do not run this against production without the owner's explicit approval.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -42,13 +43,22 @@ async function api(t, method, path, { body, headers = {} } = {}) {
 }
 const pool = async (items, n, fn) => { let i = 0; const w = Array.from({ length: n }, async () => { while (i < items.length) { const it = items[i++]; await fn(it); } }); await Promise.all(w); };
 async function download(t, bucket, key) { const r = await api(t, 'GET', `/object/authenticated/${bucket}/${key}`); if (r.status === 404 || r.status === 400) return null; if (!r.ok) throw new Error('download failed: HTTP ' + r.status); return Buffer.from(await r.arrayBuffer()); }
+const STAGING_REF = 'thxwbxibircmllyowvzl';
 async function upload(p) {
-  const t = target(), res = { uploaded: 0, alreadyThere: 0, failed: [] };
+  const t = target(), res = { uploaded: 0, replaced: 0, alreadyThere: 0, failed: [] }, replace = has('--replace-changed');
+  if (replace && t.ref !== STAGING_REF && t.ref !== 'test-host') throw new Error('--replace-changed is only allowed for the staging project (' + STAGING_REF + ')');
   if (p.problems.length) throw new Error('the plan has problems; fix them first (run --plan)');
   await pool(p.files, 4, async (f) => {
     const cur = await download(t, p.bucket, f.key).catch(() => undefined);
     if (cur === undefined) { res.failed.push(f.path); return; }
-    if (cur) { if (cur.length === f.size && sha(cur) === f.sha256) res.alreadyThere++; else res.failed.push(f.path + ' (an object with this key already exists and DIFFERS; not overwritten)'); return; }
+    if (cur) {
+      if (cur.length === f.size && sha(cur) === f.sha256) { res.alreadyThere++; return; }
+      if (!replace) { res.failed.push(f.path + ' (an object with this key already exists and DIFFERS; not overwritten)'); return; }
+      const fresh = bytesOf(f.path); if (sha(fresh) !== f.sha256) { res.failed.push(f.path + ' (changed since the plan)'); return; }
+      const rr = await api(t, 'POST', `/object/${p.bucket}/${f.key}`, { body: fresh, headers: { 'content-type': f.contentType, 'x-upsert': 'true', 'cache-control': 'private, max-age=0' } });
+      if (rr.ok) res.replaced++; else res.failed.push(f.path + ' (replace failed, HTTP ' + rr.status + ')');
+      return;
+    }
     const data = bytesOf(f.path); if (sha(data) !== f.sha256) { res.failed.push(f.path + ' (changed since the plan)'); return; }
     const r = await api(t, 'POST', `/object/${p.bucket}/${f.key}`, { body: data, headers: { 'content-type': f.contentType, 'x-upsert': 'false', 'cache-control': 'private, max-age=0' } });
     if (r.ok) res.uploaded++; else res.failed.push(f.path + ' (HTTP ' + r.status + ')');
@@ -64,7 +74,7 @@ async function verify(p) {
 if (process.argv[1] && process.argv[1].endsWith('premium-migrate.mjs')) {
   try {
     const p = plan();
-    if (has('--upload')) { const r = await upload(p); console.log(`uploaded ${r.uploaded}, already there and identical ${r.alreadyThere}, failed ${r.failed.length}`); r.failed.forEach((x) => console.log('  FAILED ' + x)); console.log('Now run --verify.'); process.exit(r.failed.length ? 1 : 0); }
+    if (has('--upload')) { const r = await upload(p); console.log(`uploaded ${r.uploaded}, already there and identical ${r.alreadyThere}, failed ${r.failed.length}` + (has('--replace-changed') ? `, replaced ${r.replaced}` : '')); r.failed.forEach((x) => console.log('  FAILED ' + x)); console.log('Now run --verify.'); process.exit(r.failed.length ? 1 : 0); }
     else if (has('--verify')) { const r = await verify(p); console.log(`verified ${r.verified} of ${p.count}`); r.bad.forEach((x) => console.log('  BAD ' + x)); console.log(r.bad.length ? 'NOT VERIFIED: verified-upload.json was not written.' : 'ALL VERIFIED: supabase/premium/verified-upload.json written.'); process.exit(r.bad.length ? 1 : 0); }
     else { writeFileSync(join(OUT, 'upload-plan.json'), JSON.stringify(p, null, 1) + '\n'); writeFileSync(join(OUT, 'MIGRATION-DRY-RUN.md'), dryRunMd(p)); console.log(dryRunMd(p)); process.exit(p.problems.length ? 1 : 0); }
   } catch (e) { console.error('REFUSED: ' + e.message); process.exit(2); }
