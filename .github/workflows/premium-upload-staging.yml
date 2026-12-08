@@ -1,0 +1,60 @@
+# Uploads the premium files to the private bucket of the STAGING Supabase project only, or verifies what is there.
+# Manual run only (workflow_dispatch). The project is fixed below; there is no input that can change it. Nothing is ever overwritten or deleted.
+#   upload: the offline plan is rebuilt from this commit, the plan must have no problems, and every file that is missing from the bucket is uploaded (an existing object that differs is reported, never replaced).
+#   verify: every object is downloaded again and its size and SHA-256 are compared with the file in this commit. Prints "verified N of 897".
+# The service-role key (secret STAGING_SERVICE_ROLE_KEY in the environment "staging") is read from the environment by scripts/premium-migrate.mjs only, which never prints it.
+# scripts/premium-migrate.mjs also refuses unless --project-ref equals the project in SUPABASE_URL.
+name: Premium files to staging bucket
+
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: "What to do on the STAGING bucket (project thxwbxibircmllyowvzl)"
+        required: true
+        type: choice
+        options:
+          - verify
+          - upload
+
+permissions:
+  contents: read
+
+concurrency:
+  group: premium-upload-staging
+  cancel-in-progress: false
+
+env:
+  STAGING_PROJECT_REF: thxwbxibircmllyowvzl
+  SUPABASE_URL: https://thxwbxibircmllyowvzl.supabase.co
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Rebuild the plan (offline) and show what it covers
+        run: |
+          set -euo pipefail
+          node scripts/premium-migrate.mjs --plan | head -5
+          node -e "const p=JSON.parse(require('fs').readFileSync('supabase/premium/upload-plan.json'));if(p.bucket!=='ccu-premium'||p.problems.length||p.count<1){console.error('plan not usable');process.exit(1)};console.log('files',p.count,'bytes',p.bytes)"
+
+      - name: Run the step on the staging bucket
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SERVICE_ROLE_KEY }}
+          STEP: ${{ inputs.step }}
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_SERVICE_ROLE_KEY"
+          case "$STEP" in
+            upload) node scripts/premium-migrate.mjs --upload --project-ref "$STAGING_PROJECT_REF" ;;
+            verify) node scripts/premium-migrate.mjs --verify --project-ref "$STAGING_PROJECT_REF" ;;
+            *) echo "step not allowed"; exit 1 ;;
+          esac
