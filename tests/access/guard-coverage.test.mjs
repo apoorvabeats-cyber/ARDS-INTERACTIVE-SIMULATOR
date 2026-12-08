@@ -11,7 +11,6 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const GUARD = join(ROOT, 'critical-care-universe/auth/guard.js');
 const NO_GUARD = new Map([
   ['404.html', 'a missing address: a plain "not found" page'],
-  ['index.html', 'the Human Atlas front page at the site root; left as it was (see the pull request)'],
   ['critical-care-universe/index.html', 'the sign-in and start page: it loads the access client itself'],
   ['critical-care-universe/admin/index.html', 'the admin dashboard: it has its own sign-in and admin check'],
   ['critical-care-universe/legal/delete-account.html', 'legal page, public'],
@@ -39,4 +38,12 @@ test('every app page loads the access check, and its path reaches guard.js', () 
 
 test('the pages left without the check are exactly the listed ones', () => {
   for (const f of NO_GUARD.keys()) assert.ok(pages.includes(f), `${f} is listed but is not a tracked page`);
+});
+
+test('the Home screen\'s MCQs button opens the MCQ tab, and the ICU door opens the Human Atlas, which counts the trial clock', () => {
+  const home = readFileSync(join(ROOT, 'critical-care-universe/home/home.js'), 'utf8');
+  assert.match(home, /name: "MCQs"[^\n]*href: R \+ "index\.html\?tab=test"/);
+  assert.match(home, /id: "icu"[^\n]*href: R \+ "index\.html\?open=1/);
+  const atlas = readFileSync(join(ROOT, 'index.html'), 'utf8');
+  assert.match(atlas, /<head>\s*<script src="critical-care-universe\/auth\/guard\.js"><\/script>/);
 });
