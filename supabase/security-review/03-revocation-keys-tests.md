@@ -14,11 +14,11 @@ Evidence legend: see `README.md`.
 
 ## 3.2 Canonical asset-key mapping (details: `PREMIUM-KEY-MAPPING.md`, `premium/KEY-MAPPING.csv`)
 
-- Rule (`assetKey`): lower-case letters, digits and `/ _ . -` unchanged; an upper-case letter becomes `~~` + lower-case letter; any other allowed character (a space) becomes `~` + two hex digits; non-ASCII throws. `~` itself is not a legal path character, so `~~` cannot appear by accident. Reversible by `assetPathOf`.
+- Rule (`assetKey`): lower-case letters, digits and `/ _ . -` unchanged; an upper-case letter becomes `!!` + lower-case letter; any other allowed character (a space) becomes `!` + two hex digits; non-ASCII throws. `!` itself is not a legal path character, so `!!` cannot appear by accident. Reversible by `assetPathOf`.
 - Result for the 897 premium paths: 782 keys equal the path, 115 differ; no key contains an upper-case letter, so **no two keys collide even on a case-insensitive store** (round trip and uniqueness verified for all files by `scripts/premium-keys.mjs --check`, LOCAL).
 - Case-colliding repository paths: `Cardiac_Rhythm_Decision_Simulator_V2.html` / `..._v2.html` and `..._V3.html` / `..._v3.html`. Keys are distinct. On a case-insensitive checkout only one of each pair exists on disk, so upload and removal read bytes from git objects (`git cat-file blob :<path>`) for those names (LOCAL + SIMULATED fake case-insensitive store, mutant M9 caught). The repository still contains both names; they were **not** renamed or deleted.
 - The 15 videos from the earlier protected-asset mechanism have all-lower-case paths; their keys are unchanged.
-- Not verified: how real Supabase storage treats `~` in object names and how it normalises keys (UNVERIFIED, staging upload will show).
+- Found on staging (run 48002072604): Supabase storage rejects `~` in object names (HTTP 400), so the escape was changed to `!`. Not yet verified: that `!` is accepted (the next staging upload will show) and how storage normalises keys.
 
 ## 3.3 Mutation-test results (`PREMIUM-MUTATION-RESULTS.md`, runner `tests/security/mutation-runner.mjs`)
 

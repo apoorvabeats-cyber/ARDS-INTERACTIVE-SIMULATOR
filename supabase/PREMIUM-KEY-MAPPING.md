@@ -2,7 +2,7 @@
 
 Every premium file is stored in the private bucket under a **canonical key** derived from its repository path by a fixed, reversible rule. The full table is `supabase/premium/KEY-MAPPING.csv` (897 rows).
 
-**Rule.** Lower-case letters, digits and `/ _ . -` are kept. An upper-case letter becomes `~~` plus the lower-case letter. Any other allowed character (a space) becomes `~` plus two hex digits. `~` itself is never allowed in a path, so `~~` cannot occur by accident and the mapping can be reversed exactly.
+**Rule.** Lower-case letters, digits and `/ _ . -` are kept. An upper-case letter becomes `!!` plus the lower-case letter. Any other allowed character (a space) becomes `!` plus two hex digits. `!` itself is never allowed in a path, so `!!` cannot occur by accident and the mapping can be reversed exactly.
 
 **Result.**
 - Files: 897. Keys equal to the path (nothing to encode): 782. Keys that differ: 115.
@@ -10,7 +10,7 @@ Every premium file is stored in the private bucket under a **canonical key** der
 - The 15 videos already served through the earlier protected-asset mechanism have all-lower-case paths, so their keys are unchanged.
 
 **Case-colliding repository paths** (distinct files; distinct keys; only one of each pair survives a checkout on a case-insensitive file system, so the migration reads file contents from git objects, never from the working tree):
-- group 1: `Cardiac_Rhythm_Decision_Simulator_V2.html` -> `~~cardiac_~~rhythm_~~decision_~~simulator_~~v2.html` / `Cardiac_Rhythm_Decision_Simulator_v2.html` -> `~~cardiac_~~rhythm_~~decision_~~simulator_v2.html`
-- group 2: `Cardiac_Rhythm_Decision_Simulator_V3.html` -> `~~cardiac_~~rhythm_~~decision_~~simulator_~~v3.html` / `Cardiac_Rhythm_Decision_Simulator_v3.html` -> `~~cardiac_~~rhythm_~~decision_~~simulator_v3.html`
+- group 1: `Cardiac_Rhythm_Decision_Simulator_V2.html` -> `!!cardiac_!!rhythm_!!decision_!!simulator_!!v2.html` / `Cardiac_Rhythm_Decision_Simulator_v2.html` -> `!!cardiac_!!rhythm_!!decision_!!simulator_v2.html`
+- group 2: `Cardiac_Rhythm_Decision_Simulator_V3.html` -> `!!cardiac_!!rhythm_!!decision_!!simulator_!!v3.html` / `Cardiac_Rhythm_Decision_Simulator_v3.html` -> `!!cardiac_!!rhythm_!!decision_!!simulator_v3.html`
 
 No original file is renamed, moved or deleted by this change. Whether to rename one file of each pair in the repository is a separate decision (it changes the public URL of that page and every link to it).

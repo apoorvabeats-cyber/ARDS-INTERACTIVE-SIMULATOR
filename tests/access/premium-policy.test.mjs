@@ -108,7 +108,7 @@ describe('private bucket and server function (source level)', () => {
   test('path validation rejects traversal, hidden files, backslashes, query tricks and non-premium shapes', () => {
     for (const bad of ['../x.js', 'a/../b.js', '/etc/passwd', 'a//b.js', '.env', 'a/.git/config', 'a\\b.js', 'a.js?x=1', 'a.js#h', '', ' ', 'a/b.js ', 'x'.repeat(201), 'a/%2e%2e/b', 'a b/..%2f']) assert.ok(!ASSET_PATH_OK(bad), JSON.stringify(bad));
     for (const good of ['neuro/Brain Lab v2.html', 'assets/models/ARTLINE.glb']) assert.ok(ASSET_PATH_OK(good), good);
-    assert.equal(assetKey('a b/c.js'), 'a~20b/c.js');
+    assert.equal(assetKey('a b/c.js'), 'a!20b/c.js');
   });
 });
 

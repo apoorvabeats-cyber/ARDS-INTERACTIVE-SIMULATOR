@@ -1,6 +1,6 @@
 // Canonical storage keys for every premium file, and the report mapping old (repository) paths to them. Offline; changes nothing but the two generated files.
 //   node scripts/premium-keys.mjs [--write] [--check]
-// Rules (supabase/functions/_shared/assets.mjs): lower-case letters, digits and / _ . - stay; an UPPER-case letter becomes ~~ + lower-case; anything else becomes ~hex.
+// Rules (supabase/functions/_shared/assets.mjs): lower-case letters, digits and / _ . - stay; an UPPER-case letter becomes !! + lower-case; anything else becomes !hex.
 // A key therefore never contains an upper-case letter, so it is unique even on a case-insensitive store, and the mapping is reversible. The repository paths are NOT renamed here:
 // the two case-colliding pairs below stay exactly as they are in the tree (they cannot both be checked out on macOS or Windows, which is a repository hygiene problem, not a storage one).
 import { writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -26,7 +26,7 @@ export function mapping() {
 
 Every premium file is stored in the private bucket under a **canonical key** derived from its repository path by a fixed, reversible rule. The full table is \`supabase/premium/KEY-MAPPING.csv\` (${rows.length} rows).
 
-**Rule.** Lower-case letters, digits and \`/ _ . -\` are kept. An upper-case letter becomes \`~~\` plus the lower-case letter. Any other allowed character (a space) becomes \`~\` plus two hex digits. \`~\` itself is never allowed in a path, so \`~~\` cannot occur by accident and the mapping can be reversed exactly.
+**Rule.** Lower-case letters, digits and \`/ _ . -\` are kept. An upper-case letter becomes \`!!\` plus the lower-case letter. Any other allowed character (a space) becomes \`!\` plus two hex digits. \`!\` itself is never allowed in a path, so \`!!\` cannot occur by accident and the mapping can be reversed exactly.
 
 **Result.**
 - Files: ${rows.length}. Keys equal to the path (nothing to encode): ${rows.length - changed}. Keys that differ: ${changed}.
