@@ -20,7 +20,7 @@ Stop rule: if an item cannot be verified, stop at that integration and write dow
 
 ## 3. Staging-only Edge Function secrets (names only; values come from the sources in `STAGING-GUIDE.md` section 2)
 - [ ] `TRIAL_PEPPER` (new random 40+ characters, not the production value)
-- [ ] `ADMIN_EMAILS` (a test administrator on the test e-mail domain), `ALLOWED_ORIGINS` (the staging origin only)
+- [ ] `ADMIN_EMAILS` (a test administrator on the test e-mail domain), `ALLOWED_ORIGINS` (the staging origin only; an optional second site goes in `ALLOWED_ORIGINS_2`)
 - [ ] `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_PLAN_ID`
 - [ ] `GOOGLE_PACKAGE_NAME`, `GOOGLE_SERVICE_ACCOUNT_JSON`, `GOOGLE_PRODUCT_ID`, `GOOGLE_PUBSUB_AUDIENCE`, `GOOGLE_PUBSUB_SERVICE_ACCOUNT`
 - [ ] `APPLE_BUNDLE_ID`, `APPLE_ISSUER_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`, `APPLE_PRODUCT_ID` (leave `APPLE_ENVIRONMENTS` unset; if set it must be exactly `Sandbox`)

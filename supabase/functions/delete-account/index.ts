@@ -67,7 +67,7 @@ function parseAdmins(raw: string | undefined | null): string[] | null {
   return out;
 }
 const ADMINS = parseAdmins(Deno.env.get("ADMIN_EMAILS"));
-const ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") ?? "").split(",").map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
+const ORIGINS = ["ALLOWED_ORIGINS", "ALLOWED_ORIGINS_2", "ALLOWED_ORIGINS_3", "ALLOWED_ORIGINS_4"].flatMap((k) => (Deno.env.get(k) ?? "").split(/[,;\s]+/)).map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
 const MAX_PW = 256;
 const MAX_BODY = 2048;
 const MAX_TOKEN = 4096;
