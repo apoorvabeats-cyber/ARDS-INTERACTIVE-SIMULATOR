@@ -1,24 +1,32 @@
-# Deploys the checked-in admin-access bundle to the PRODUCTION Supabase project only.
-# Manual run only (workflow_dispatch). It deploys ONE function (admin-access) to ONE fixed project; there are no inputs that can change either.
+# Deploys ONE approved, hash-locked Edge Function bundle to the PRODUCTION Supabase project only.
+# Manual run only (workflow_dispatch). The project is fixed below. The function can only be one of the two listed, and each has the one SHA-256 the owner approved.
 # Safety checks before anything is sent:
 #   1. the checked-in bundle must equal a fresh build of the sources;
-#   2. its SHA-256 must equal the value approved by the owner (EXPECTED_SHA256 below); any other content stops the run.
-# The environment "production" holds the secret SUPABASE_PRODUCTION_ACCESS_TOKEN and should require a reviewer's approval.
-name: Deploy admin-access to production
+#   2. its SHA-256 must equal the approved value for that function (the "approved" step below); any other content stops the run.
+# The environment "production" holds the secret SUPABASE_PRODUCTION_ACCESS_TOKEN and requires a reviewer's approval.
+name: Deploy access function to production
 
 on:
   workflow_dispatch:
+    inputs:
+      function:
+        description: "Function to deploy to PRODUCTION (project ruuvtmdabnmutxxqgfkj)"
+        required: true
+        type: choice
+        options:
+          - get-entitlement
+          - admin-access
 
 permissions:
   contents: read
 
 concurrency:
-  group: deploy-admin-access-production
+  group: deploy-access-function-production
   cancel-in-progress: false
 
 env:
   PRODUCTION_PROJECT_REF: ruuvtmdabnmutxxqgfkj
-  EXPECTED_SHA256: 493046a4a0104622d8c12e83e073f2af27fd18d9cdb5506ffa3034371f8df9bc
+  FUNCTION: ${{ inputs.function }}
 
 jobs:
   deploy:
@@ -38,11 +46,17 @@ jobs:
 
       - name: Check the file is the approved one
         run: |
-          f="supabase/functions-bundled/admin-access.ts"
+          set -euo pipefail
+          case "$FUNCTION" in
+            admin-access)    want=493046a4a0104622d8c12e83e073f2af27fd18d9cdb5506ffa3034371f8df9bc ;;
+            get-entitlement) want=6317fba45940e77f1926190d1b74f3d67a3d504a0b4f3e42ec2211229aeb632e ;;
+            *) echo "function not allowed"; exit 1 ;;
+          esac
+          f="supabase/functions-bundled/$FUNCTION.ts"
           test -f "$f"
           sha256sum "$f"
           wc -c "$f"
-          test "$(sha256sum "$f" | cut -d' ' -f1)" = "$EXPECTED_SHA256"
+          test "$(sha256sum "$f" | cut -d' ' -f1)" = "$want"
 
       - name: Deploy the bundle to production (JWT check off, the function authenticates callers itself)
         env:
@@ -50,11 +64,12 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$SUPABASE_ACCESS_TOKEN"
+          case "$FUNCTION" in admin-access|get-entitlement) ;; *) echo "function not allowed"; exit 1 ;; esac
           work="$(mktemp -d)"
-          mkdir -p "$work/supabase/functions/admin-access"
-          cp "supabase/functions-bundled/admin-access.ts" "$work/supabase/functions/admin-access/index.ts"
+          mkdir -p "$work/supabase/functions/$FUNCTION"
+          cp "supabase/functions-bundled/$FUNCTION.ts" "$work/supabase/functions/$FUNCTION/index.ts"
           cd "$work"
           printf 'project_id = "production"\n' > supabase/config.toml
-          npx --yes supabase@latest functions deploy admin-access \
+          npx --yes supabase@latest functions deploy "$FUNCTION" \
             --project-ref "$PRODUCTION_PROJECT_REF" --no-verify-jwt --use-api --yes
-          sha256sum "supabase/functions/admin-access/index.ts"
+          sha256sum "supabase/functions/$FUNCTION/index.ts"
