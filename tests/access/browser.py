@@ -552,6 +552,21 @@ def t26_tap_on_home_then_module_page_opens_and_counts_without_a_second_start(pw)
 
 
 @scenario
+def t41_simulator_pages_outside_the_shell_keep_the_trial_clock_running(pw):
+    """From Home into a simulator that sits in the top folder (OSCE World, a premium page): the clock keeps counting there, with no second start.
+    Before the access check was added to those pages the clock stopped as soon as the person left Home."""
+    f = Fake(); e, p = home(pw, f)
+    p.locator("#bSet").click(); sleep(0.8)
+    assert f.count("start-trial") == 1
+    p.goto(BASE + "../osce.html", wait_until="domcontentloaded"); e.wait("!!document.querySelector('.ca-pill')", 12000); sleep(1.5)
+    assert f.count("start-trial") == 1, "no second start: " + str(f.names())
+    assert "FREE TRIAL" in pill_text(p)
+    b = f.count("heartbeat-trial"); sleep(2.5)
+    assert p.evaluate("window.ccuAccess.state().running") is True, "the clock is running on the simulator page"
+    e.close()
+
+
+@scenario
 def t27_refresh_keeps_the_balance_and_never_resets_it(pw):
     f = Fake(); e, p = home(pw, f)
     p.locator("#bSet").click(); sleep(4)
