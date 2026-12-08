@@ -29,11 +29,16 @@ function load(flagValue, fetchImpl) {
   return { A: win.ccuAccess, calls, cfg: win.CCU_AUTH_CONFIG };
 }
 
-test("production config declares the access functions as not deployed", () => {
-  assert.match(read("auth/config.js"), /accessFunctions:\s*false/);
+test("production config turns the access functions on (the flag is not false)", () => {
+  assert.doesNotMatch(read("auth/config.js"), /accessFunctions:\s*false/);
+});
+test("with the production config as it is, entitle() asks the server (get-entitlement)", async () => {
+  const { A, calls } = load("config", async () => ({ ok: true, status: 200, json: async () => ({ ok: true, access: "beta" }) }));
+  assert.equal((await A.entitle()).access, "beta");
+  assert.equal(calls.length, 1); assert.match(calls[0], /\/functions\/v1\/get-entitlement$/);
 });
 test("with accessFunctions:false entitle() answers legacy and makes no network call", async () => {
-  const { A, calls } = load("config", async () => { throw new TypeError("preflight failed"); });
+  const { A, calls } = load(false, async () => { throw new TypeError("preflight failed"); });
   assert.deepEqual(plain(await A.entitle()), { legacy: true });
   assert.equal(calls.length, 0);
 });
@@ -45,8 +50,8 @@ test("when the flag is absent or true, entitle() still asks the server (404 mean
     const r = await b.A.entitle(); assert.equal(r.error, true); assert.equal(r.network, true);
   }
 });
-test("the admin page does not call admin-access while accessFunctions is false, and the page versions of config.js and access.js were bumped", () => {
+test("the admin page does not call admin-access while accessFunctions is false, and the page version of config.js was bumped with the flag change", () => {
   const admin = read("admin/index.html");
   assert.match(admin, /C\.accessFunctions === false\) \{ legacyOnly = true/);
-  assert.ok(/auth\/config\.js\?v=20261208a/.test(admin) && /auth\/config\.js\?v=20261208a/.test(read("index.html")) && /auth\/access\.js\?v=20261208a/.test(read("index.html")));
+  assert.ok(/auth\/config\.js\?v=20261208b/.test(admin) && /auth\/config\.js\?v=20261208b/.test(read("index.html")) && /auth\/access\.js\?v=20261208a/.test(read("index.html")));
 });
