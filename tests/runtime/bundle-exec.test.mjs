@@ -325,7 +325,7 @@ for (const [label, bin] of bins) describe('bundles under Deno ' + label, { concu
     const fetchLink = async (u) => { const r = await fetch(world.origin + u); return { status: r.status, text: await r.text() }; };
     before(async () => {
       world.serviceKey = SECRETS.service; put('ABG_Photo_Interpreter_Simulator.html'); put(ENGINE); put(GLB); put('critical-care-universe/universe/videos/9ae30927.mp4'); put('xrays/aneurysm.jpg');
-      put('Hypoxic Patient Respiratory Critical Care Simulator v22.html', '~~hypoxic~20~~patient~20~~respiratory~20~~critical~20~~care~20~~simulator~20v22.html'); world.objects.set('receipts/private.pdf', 'SECRET OTHER BUCKET'); world.objects.set(K + '/users/other-person/notes.txt', 'other person');
+      put('Hypoxic Patient Respiratory Critical Care Simulator v22.html', '!!hypoxic!20!!patient!20!!respiratory!20!!critical!20!!care!20!!simulator!20v22.html'); world.objects.set('receipts/private.pdf', 'SECRET OTHER BUCKET'); world.objects.set(K + '/users/other-person/notes.txt', 'other person');
       ga = await start('get-asset-url', {});
     });
     const noBytes = () => assert.equal(world.signLog.length, 0, 'an unentitled caller must never cause a link to be signed');
@@ -407,7 +407,7 @@ for (const [label, bin] of bins) describe('bundles under Deno ' + label, { concu
       const mixed = await ask(u.tok, [ENGINE, 'sim/ards-cxr.jpg']); assert.equal(mixed.status, 200); assert.deepEqual(Object.keys(mixed.body.urls), [ENGINE]); assert.deepEqual(mixed.body.missing, ['sim/ards-cxr.jpg']);
     });
     test('a repository path with a space maps to a plain storage key', async () => {
-      const u = await mk(); await pay(u.id); const r = await ask(u.tok, 'Hypoxic Patient Respiratory Critical Care Simulator v22.html'); assert.equal(r.status, 200); assert.ok(world.signLog.some((x) => x.key === '~~hypoxic~20~~patient~20~~respiratory~20~~critical~20~~care~20~~simulator~20v22.html'));
+      const u = await mk(); await pay(u.id); const r = await ask(u.tok, 'Hypoxic Patient Respiratory Critical Care Simulator v22.html'); assert.equal(r.status, 200); assert.ok(world.signLog.some((x) => x.key === '!!hypoxic!20!!patient!20!!respiratory!20!!critical!20!!care!20!!simulator!20v22.html'));
     });
     test('only files on the premium list are ever signed: a path that merely looks valid (another folder, a guess, a different case) gets the same "not found" as a missing file and storage is not asked', async () => {
       const u = await mk(); await pay(u.id); fresh();

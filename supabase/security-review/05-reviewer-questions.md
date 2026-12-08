@@ -24,7 +24,7 @@ Believes: worker and JSON responses are `no-store`; storage/CDN behaviour for si
 Believes: about one link lifetime (60 s default, 300 s maximum), plus in-flight transfers. Look: `PREMIUM-REVOCATION-WINDOW.md`. Evidence: UNVERIFIED, no measurement. Test: the protocol in that document, including a long video held open.
 
 **Q8. Are canonical keys collision-free?**
-Believes: yes (no upper-case letters in a key; reversible). Look: `assetKey`, `assetPathOf`, `scripts/premium-keys.mjs`, `premium/KEY-MAPPING.csv`. Evidence: LOCAL (all 897, fuzz, fake case-insensitive store). Test: round trip every path and a large random set; check how real storage treats `~`, `.`, spaces-as-`~20`, and key length; confirm the two case-colliding pairs upload and read back distinct bytes.
+Believes: yes (no upper-case letters in a key; reversible). Look: `assetKey`, `assetPathOf`, `scripts/premium-keys.mjs`, `premium/KEY-MAPPING.csv`. Evidence: LOCAL (all 897, fuzz, fake case-insensitive store). Test: round trip every path and a large random set; check how real storage treats `!`, `.`, spaces-as-`!20`, and key length; confirm the two case-colliding pairs upload and read back distinct bytes.
 
 **Q9. Can another user access an asset using a manipulated path?**
 Believes: no. There are no per-user folders; every entitled user may fetch every premium file, and only listed paths are signed. Look: `ASSET_PATH_OK`, `PREMIUM_PATHS`, `assetKey`. Evidence: LOCAL. Test: fuzz traversal, encodings, Unicode normalisation, case, trailing dots/spaces, very long paths, JSON type confusion (arrays, objects, numbers, duplicate keys), `paths` plus `path` together. Question for the reviewer: is "all-or-nothing entitlement" acceptable, or must individual files be gated?

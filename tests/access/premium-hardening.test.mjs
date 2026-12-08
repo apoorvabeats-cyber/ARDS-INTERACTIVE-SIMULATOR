@@ -17,7 +17,7 @@ test('canonical keys: every premium path maps to a lower-case key that decodes b
   const folded = new Map();
   for (const p of manifest.paths) {
     const k = assetKey(p);
-    assert.equal(k, k.toLowerCase(), 'no upper-case letter in a key: ' + p); assert.equal(assetPathOf(k), p, 'round trip: ' + p); assert.ok(/^[a-z0-9/_.~-]+$/.test(k), k);
+    assert.equal(k, k.toLowerCase(), 'no upper-case letter in a key: ' + p); assert.equal(assetPathOf(k), p, 'round trip: ' + p); assert.ok(/^[a-z0-9/_.!-]+$/.test(k), k);
     assert.ok(!folded.has(k), `key shared by ${p} and ${folded.get(k)}`); folded.set(k, p);
   }
   assert.equal(folded.size, manifest.paths.length);
@@ -31,7 +31,7 @@ test('the V2/v2 and V3/v3 pairs are exactly the case-colliding paths, and each p
 test('the key rule is injective on random allowed strings (so no two different paths can ever share a key), and refuses non-ASCII instead of guessing', () => {
   const alpha = 'abcXYZ019 /_.-', seen = new Map(); let r = 12345; const rnd = () => (r = (r * 1103515245 + 12345) & 0x7fffffff);
   for (let i = 0; i < 20000; i++) { let s = ''; const n = 1 + (rnd() % 12); for (let j = 0; j < n; j++) s += alpha[rnd() % alpha.length]; const k = assetKey(s); assert.equal(assetPathOf(k), s); if (seen.has(k)) assert.equal(seen.get(k), s); seen.set(k, s); }
-  for (const bad of ['é', 'é', 'á', '．', 'a~b']) { if (bad === 'a~b') { assert.equal(assetKey(bad), 'a~7eb'); assert.equal(assetPathOf('a~7eb'), 'a~b'); } else assert.throws(() => assetKey(bad), RangeError); }
+  for (const bad of ['é', 'é', 'á', '．', 'a~b']) { if (bad === 'a~b') { assert.equal(assetKey(bad), 'a!7eb'); assert.equal(assetPathOf('a!7eb'), 'a~b'); } else assert.throws(() => assetKey(bad), RangeError); }
 });
 test('the 15 videos served by the earlier protected-asset mechanism keep their storage keys', () => {
   assert.ok(protectedAssets.protected.length === 15);

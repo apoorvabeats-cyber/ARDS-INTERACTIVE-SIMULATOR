@@ -80,7 +80,7 @@ describe('premium migration (fake private storage)', () => {
     assert.equal(r.code, 0, r.out);
     const plan = JSON.parse(readFileSync(join(d, 'supabase/premium/upload-plan.json'), 'utf8'));
     assert.deepEqual(plan.files.map((f) => f.path).sort(), [...PREM].sort());
-    assert.equal(plan.files.find((f) => f.path.includes('Brain')).key, 'neuro/~~brain~20~~lab~20v2.html');
+    assert.equal(plan.files.find((f) => f.path.includes('Brain')).key, 'neuro/!!brain!20!!lab!20v2.html');
     assert.equal(log.length, 0, 'no network call');
     assert.ok(existsSync(join(d, 'supabase/premium/MIGRATION-DRY-RUN.md')));
     rmSync(d, { recursive: true });
@@ -106,7 +106,7 @@ describe('premium migration (fake private storage)', () => {
     reset(); const d = makeRepo();
     let r = await run(d, 'premium-migrate.mjs', ['--upload', ...T], env()); assert.equal(r.code, 0, r.out); assert.match(r.out, /uploaded 6/);
     assert.equal(store.size, 6);
-    assert.ok(store.has('ccu-premium/neuro/~~brain~20~~lab~20v2.html'));
+    assert.ok(store.has('ccu-premium/neuro/!!brain!20!!lab!20v2.html'));
     assert.ok(log.filter((l) => l.method === 'POST').every((l) => l.upsert === 'false'), 'x-upsert false on every write');
     r = await run(d, 'premium-migrate.mjs', ['--upload', ...T], env()); assert.equal(r.code, 0); assert.match(r.out, /uploaded 0, already there and identical 6/);
     r = await run(d, 'premium-migrate.mjs', ['--verify', ...T], env()); assert.equal(r.code, 0, r.out); assert.match(r.out, /ALL VERIFIED/);
@@ -138,24 +138,24 @@ describe('premium migration (fake private storage)', () => {
 
   test('the plan keys are collision-free, and the plan blocks a path the server would refuse to sign', async () => {
     reset(); const d = makeRepo();
-    writeFileSync(join(d, 'sim/a b.glb'), 'x'); writeFileSync(join(d, 'sim/a~20b.glb'), 'y'); execFileSync('git', ['add', '-A'], { cwd: d }); execFileSync('git', ['commit', '-qm', 'c'], { cwd: d });
+    writeFileSync(join(d, 'sim/a b.glb'), 'x'); writeFileSync(join(d, 'sim/a!20b.glb'), 'y'); execFileSync('git', ['add', '-A'], { cwd: d }); execFileSync('git', ['commit', '-qm', 'c'], { cwd: d });
     const r = await run(d, 'premium-migrate.mjs', ['--plan']);
     assert.equal(r.code, 1); assert.doesNotMatch(r.out, /key collision/, 'the encoding is injective, so two names never share a key');
-    assert.match(r.out, /would refuse to sign.*a~20b\.glb/);
+    assert.match(r.out, /would refuse to sign.*a!20b\.glb/);
     rmSync(d, { recursive: true });
   });
 
   test('case-colliding names: two keys, no overwrite, even when the store itself ignores letter case; each object holds its own bytes', async () => {
     reset(); fold = true; const d = makeRepo();
     const r = await run(d, 'premium-migrate.mjs', ['--upload', ...T], env()); assert.equal(r.code, 0, r.out); assert.equal(store.size, 6, 'six distinct objects even in a case-folding store');
-    assert.equal(store.get('ccu-premium/' + '~~cardiac_~~sim_~~v2.html').toString(), '<html>capital V two</html>');
-    assert.equal(store.get('ccu-premium/' + '~~cardiac_~~sim_v2.html').toString(), '<html>small v two</html>');
+    assert.equal(store.get('ccu-premium/' + '!!cardiac_!!sim_!!v2.html').toString(), '<html>capital V two</html>');
+    assert.equal(store.get('ccu-premium/' + '!!cardiac_!!sim_v2.html').toString(), '<html>small v two</html>');
     const v = await run(d, 'premium-migrate.mjs', ['--verify', ...T], env()); assert.equal(v.code, 0, v.out);
     rmSync(d, { recursive: true });
   });
 
   test('the OLD key scheme would have lost one of the pair in a case-folding store (so the new scheme is what prevents it)', () => {
-    const old = (p) => p.replace(/[^A-Za-z0-9/_.\-]/g, (c) => '~' + c.charCodeAt(0).toString(16).padStart(2, '0')), m = new Map();
+    const old = (p) => p.replace(/[^A-Za-z0-9/_.\-]/g, (c) => '!' + c.charCodeAt(0).toString(16).padStart(2, '0')), m = new Map();
     for (const p of ['Cardiac_Sim_V2.html', 'Cardiac_Sim_v2.html']) m.set(old(p).toLowerCase(), p);
     assert.equal(m.size, 1, 'under the old rule the two keys are equal when case is ignored');
   });
@@ -167,7 +167,7 @@ describe('premium migration (fake private storage)', () => {
     const plan = JSON.parse(readFileSync(join(d, 'supabase/premium/upload-plan.json'), 'utf8'));
     assert.equal(plan.files.find((f) => f.path === 'Cardiac_Sim_v2.html').sha256, sha(FILES['Cardiac_Sim_v2.html']), 'hash is of the committed bytes');
     const r = await run(d, 'premium-migrate.mjs', ['--upload', ...T], env()); assert.equal(r.code, 0, r.out);
-    assert.equal(store.get('ccu-premium/~~cardiac_~~sim_v2.html').toString(), FILES['Cardiac_Sim_v2.html'], 'the small-v object holds the small-v file');
+    assert.equal(store.get('ccu-premium/!!cardiac_!!sim_v2.html').toString(), FILES['Cardiac_Sim_v2.html'], 'the small-v object holds the small-v file');
     rmSync(d, { recursive: true });
   });
 });

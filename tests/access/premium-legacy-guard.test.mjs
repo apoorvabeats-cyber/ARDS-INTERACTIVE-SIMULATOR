@@ -59,9 +59,23 @@ test('with the exact override only the dry run is exercised here: it warns that 
 test('no GitHub workflow can use the service-role key, call a storage upload, or run any migration or removal tool', () => {
   const dir = '.github/workflows';
   const files = existsSync(join(ROOT, dir)) ? walk(dir) : [];
+  const STAGING_UPLOAD = '.github/workflows/premium-upload-staging.yml';       // the ONE reviewed exception: staging project only, manual run, protected environment, never removes anything
   for (const f of files) {
     const t = read(f);
+    if (f === STAGING_UPLOAD) continue;
     for (const bad of [/SERVICE_ROLE/i, /SUPABASE_SECRET/i, /migrate-assets/, /premium-migrate/, /premium-remove-public-copies/, /storage\/v1/, /x-upsert/i, /legacy/i]) assert.doesNotMatch(t, bad, `${f} must not match ${bad}`);
+  }
+  if (files.includes(STAGING_UPLOAD)) {
+    const t = read(STAGING_UPLOAD);
+    assert.match(t, /environment:\s*staging\b/);
+    assert.match(t, /workflow_dispatch:/);
+    assert.doesNotMatch(t, /^\s*(push|pull_request|pull_request_target|schedule|workflow_run):/m, 'manual runs only');
+    assert.match(t, /STAGING_PROJECT_REF:\s*thxwbxibircmllyowvzl/);
+    assert.match(t, /SUPABASE_URL:\s*https:\/\/thxwbxibircmllyowvzl\.supabase\.co/);
+    assert.doesNotMatch(t, /ruuvtmdabnmutxxqgfkj/, 'never the production project');
+    for (const bad of [/SUPABASE_SECRET/i, /premium-remove-public-copies/, /storage\/v1/, /x-upsert/i, /--apply/, /--confirm/, /migrate-assets/, /legacy/i, /PRODUCTION/i]) assert.doesNotMatch(t, bad, `${STAGING_UPLOAD} must not match ${bad}`);
+    assert.deepEqual([...t.matchAll(/premium-migrate\.mjs (--[a-z]+)/g)].map((m) => m[1]).sort(), ['--plan', '--upload', '--verify'], 'only plan, upload and verify');
+    assert.deepEqual([...t.matchAll(/\w*SERVICE_ROLE\w*/gi)].map((m) => m[0]).filter((x, i, a) => a.indexOf(x) === i).sort(), ['STAGING_SERVICE_ROLE_KEY', 'SUPABASE_SERVICE_ROLE_KEY'], 'only the staging key');
   }
   // the old workflow is kept for history, but outside the only folder GitHub executes
   assert.ok(existsSync(join(ROOT, '.github/legacy-disabled/migrate-premium-assets.yml.disabled')), 'the original workflow is preserved');
