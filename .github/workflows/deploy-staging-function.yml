@@ -1,0 +1,67 @@
+# Deploys ONE generated Edge Function bundle to the STAGING Supabase project only.
+# Manual run only (workflow_dispatch). There is no production option: the project ref below is fixed.
+# The deployed file is the checked-in bundle itself, and its SHA-256 is printed so it can be compared with the repo copy.
+name: Deploy function to staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      function:
+        description: "Function to deploy to STAGING (project thxwbxibircmllyowvzl)"
+        required: true
+        type: choice
+        options:
+          - admin-access
+          - get-asset-url
+          - get-trial-status
+          - start-trial
+          - heartbeat-trial
+          - pause-trial
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging-function
+  cancel-in-progress: false
+
+env:
+  STAGING_PROJECT_REF: thxwbxibircmllyowvzl
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check the checked-in bundle is current
+        run: |
+          node scripts/bundle-edge-functions.mjs
+          git diff --exit-code -- supabase/functions-bundled
+
+      - name: Print the hash of the file that will be deployed
+        run: |
+          f="supabase/functions-bundled/${{ inputs.function }}.ts"
+          test -f "$f"
+          sha256sum "$f"
+          wc -c "$f"
+
+      - name: Deploy the bundle to staging
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_STAGING_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          work="$(mktemp -d)"
+          mkdir -p "$work/supabase/functions/${{ inputs.function }}"
+          cp "supabase/functions-bundled/${{ inputs.function }}.ts" "$work/supabase/functions/${{ inputs.function }}/index.ts"
+          cd "$work"
+          printf 'project_id = "staging"\n' > supabase/config.toml
+          npx --yes supabase@latest functions deploy "${{ inputs.function }}" \
+            --project-ref "$STAGING_PROJECT_REF" --no-verify-jwt --use-api
+          sha256sum "supabase/functions/${{ inputs.function }}/index.ts"
