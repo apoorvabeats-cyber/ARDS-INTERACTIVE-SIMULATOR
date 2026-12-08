@@ -1,0 +1,60 @@
+# Deploys the checked-in admin-access bundle to the PRODUCTION Supabase project only.
+# Manual run only (workflow_dispatch). It deploys ONE function (admin-access) to ONE fixed project; there are no inputs that can change either.
+# Safety checks before anything is sent:
+#   1. the checked-in bundle must equal a fresh build of the sources;
+#   2. its SHA-256 must equal the value approved by the owner (EXPECTED_SHA256 below); any other content stops the run.
+# The environment "production" holds the secret SUPABASE_PRODUCTION_ACCESS_TOKEN and should require a reviewer's approval.
+name: Deploy admin-access to production
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-admin-access-production
+  cancel-in-progress: false
+
+env:
+  PRODUCTION_PROJECT_REF: ruuvtmdabnmutxxqgfkj
+  EXPECTED_SHA256: 493046a4a0104622d8c12e83e073f2af27fd18d9cdb5506ffa3034371f8df9bc
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check the checked-in bundle is current
+        run: |
+          node scripts/bundle-edge-functions.mjs
+          git diff --exit-code -- supabase/functions-bundled
+
+      - name: Check the file is the approved one
+        run: |
+          f="supabase/functions-bundled/admin-access.ts"
+          test -f "$f"
+          sha256sum "$f"
+          wc -c "$f"
+          test "$(sha256sum "$f" | cut -d' ' -f1)" = "$EXPECTED_SHA256"
+
+      - name: Deploy the bundle to production (JWT check off, the function authenticates callers itself)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_PRODUCTION_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          work="$(mktemp -d)"
+          mkdir -p "$work/supabase/functions/admin-access"
+          cp "supabase/functions-bundled/admin-access.ts" "$work/supabase/functions/admin-access/index.ts"
+          cd "$work"
+          printf 'project_id = "production"\n' > supabase/config.toml
+          npx --yes supabase@latest functions deploy admin-access \
+            --project-ref "$PRODUCTION_PROJECT_REF" --no-verify-jwt --use-api --yes
+          sha256sum "supabase/functions/admin-access/index.ts"
