@@ -21,7 +21,7 @@ function pickServiceKey(): string {
 }
 const SERVICE_KEY = pickServiceKey();
 const ADMINS = (Deno.env.get("ADMIN_EMAILS") ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
-const ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") ?? "").split(",").map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
+const ORIGINS = ["ALLOWED_ORIGINS", "ALLOWED_ORIGINS_2", "ALLOWED_ORIGINS_3", "ALLOWED_ORIGINS_4"].flatMap((k) => (Deno.env.get(k) ?? "").split(/[,;\s]+/)).map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
 const STATUSES = ["pending", "approved", "rejected"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

@@ -37,7 +37,7 @@ The browser never decides. It asks `get-entitlement`, shows the answer, and keep
 Supabase > SQL Editor > New query. Paste all of `supabase/sql/ccu-access-migration.sql` and run it. It is safe to run twice. It creates `ccu_config`, `user_trials`, `trial_email_ledger`, `user_subscriptions`, `payment_transactions`, `payment_events`, `access_audit_log`, and adds `beta_selected` to `beta_access`. Row-level security is on for all of them; a signed-in browser can only read its own rows, and cannot write to any of them. Existing `beta_access` rows and approvals are untouched.
 
 ### 1.2 Secrets
-Supabase > Edge Functions > Secrets. Already set for the beta system: `ADMIN_EMAILS`, `ALLOWED_ORIGINS`. Add:
+Supabase > Edge Functions > Secrets. Already set for the beta system: `ADMIN_EMAILS`, `ALLOWED_ORIGINS`. To allow a second site at the same time, put its address in its own secret `ALLOWED_ORIGINS_2` (then `_3`, `_4`); keep one address per secret rather than a comma-joined value. Add:
 
 | Secret | Value | Needed for |
 |---|---|---|

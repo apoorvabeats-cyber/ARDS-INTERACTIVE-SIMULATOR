@@ -22,7 +22,7 @@ Related: `STAGING-SETUP-CHECKLIST.md` (the step-by-step setup, every box uncheck
    `update public.ccu_deployment set store_mode = 'staging' where id;`
    Production keeps the default (`production`), which accepts only Production store transactions. A staging database accepts only Sandbox and Test store transactions. This setting can be changed only with SQL, never through an API or a browser.
 4. Deploy the **bundled** functions (`supabase/functions-bundled/*.ts`; `admin-beta` and `delete-account` by paste, as in production) to the staging project exactly as production would get them.
-5. Set `ALLOWED_ORIGINS` to the staging web origin only, and `ADMIN_EMAILS` to a test administrator on the test e-mail domain.
+5. Set `ALLOWED_ORIGINS` to the staging web origin only (a second site, such as the sandbox payment page, goes in `ALLOWED_ORIGINS_2`, one address per secret), and `ADMIN_EMAILS` to a test administrator on the test e-mail domain.
 
 ## 2. Secrets (names only) and where they come from
 
